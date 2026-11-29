@@ -1346,6 +1346,54 @@ across the whole external line, boot 464's 128-byte EDID and all eleven boots
 of DPCD `0x202` included, so **638 is the only wrong-port reading in the
 record** and 307's held PHY reset stands.
 
+**3ext-g / BOOT 641: THE GUARD IS NAMED — `createControllerCoreServices`
+RETURNS `0xE00002C9`.** Armed, `csg_routed 1`, `diag_used` **842/1024** so
+nothing dropped. **`csg_pdiret` 0** (`populateDeviceInfo` SUCCEEDED — the
+in-sample control, same hook mechanism, adjacent guard) against
+**`csg_ccsret` `0xE00002C9`**, `csv_verdict` **21 CCS_BAILED**, `csv_mcil` 0.
+The configuration had to be established first: `dalfbpriv_armed` read **0**
+(`oneshot_why 3`) yet the controller is live — **`dalfbpriv_armed` gates the
+private FRAMEBUFFER, and the controller comes up on our own `IOPropertyMatch
+{"RBGPULoad","LoadDisplayController"}`**, independently. **`AmdGpuWrangler` 0
+this boot against 1 in 640, so the controller does NOT need the Wrangler** —
+this card's claim that it "exists only when the Wrangler does" is unsupported.
+Every dereferenced pointer bounds-checked sane (`csg_objp`
+`0xffffff91f039fe00`, `csg_vt` `0xffffff7fac4df7f0`, slot `0x118`
+`0xffffff7fac28fd84`).
+**3ext-h's static read: FOUR NULL guards in `Navi21::createControllerCoreServices`
+(`0xbf5e6d0`, 0 on success), each storing its result UNCONDITIONALLY before
+testing it** — G1 `bf5e6fd` `createDeviceMemoryManager` `0xbfa6d06` -> `+0x78f8`,
+G2 `bf5e774` **`createRegisterAccess`** `0xbf706ca` -> `+0x78f0`, G3 `bf5e7ad`
+**`createBiosParser`** `0xbf6aa4c` -> `+0x7908`, G4 `bf5e7c6` (`cmovel`)
+`createAsicInfo` `0xbf6127c` -> `+0x7900`. `0xE00002C9` comes from **two**
+stores (`bf5e7cc` for G1-G3, `bf5e7c1` for G4), so the return site cannot
+separate them. **G1 IS EXCLUDED FREE** — boot 641 published `+0x78f8` non-NULL
+and the store precedes the test. Three candidates left.
+**TWO CORRECTIONS:** the `+0x78f8` creator was "not located" in 3ext-f — it is
+`AmdDeviceMemoryManagerNavi2::createDeviceMemoryManager`; and **3ext-f's
+five-NULL-check chain (status monitor / boot-mode parser / PowerPlay / DAL
+helper / cursors) belongs to the SIBLING `createControllerServices`
+`0xbf5e7de`, NOT to `createControllerCoreServices` `0xbf5e6d0`** — two
+functions one word and `0x10e` apart, conflated in 3ext-f's own table.
+**THE CHEAP EXPLANATION IS ALREADY DEAD.** If G3 were it, the cause would be
+"Apple's parser has no image" — but **`ATY,bin_image` IS on the IOPCIDevice**,
+44 554 bytes of payload against our `acpivb_len` 44544, `55aa`,
+`ATOMBIOSBK-AMD VER032.017.000.055` / `113-REMBRANDT-X37`, published by us from
+the ACPI VFCT table (`acpivb_how 5`, `vbios_src 3`, `acpivb_sig 1`). So a G3
+failure would be the parser's **init over a present image**, not a missing one.
+`createBiosParser` calls `initWithData` `0xbf6aac4`, **not** `readAtomBios`.
+**AND WE ARE A CANDIDATE FOR THE FIRST TIME IN THIS LINE:** G2 is
+`createRegisterAccess`, and this boot runs **`-rbgpudalremap`** with
+**`rbgpudalenc=dword`** — our own DCN 3.0.2 -> 3.1.2 redirection under Apple's
+driver. If G2 fires, **our remap is a live candidate for the abort**, an
+in-boot-args A/B costing one boot and no code. Every candidate from 300 through
+3ext-f was Apple's or the firmware's; this is the first that could be ours.
+G2/G3/G4 are **not separated yet**. 3ext-h separates them by sampling all four
+fields **on ENTRY and on EXIT** with a per-field CHANGED flag (rule 20 — those
+fields are outside `initializeInternals`' cleared `0xc0..0x118`, so a non-zero
+exit read is not evidence of a store), with a CONTAMINATED code for a later
+field changing while an earlier one did not.
+
 **THE 3ext-e INSTRUMENT (now run — see 3ext-f above).**
 `src/common/rb_fbstubs.h` (read-only, no setter) + two routes in
 `processX6000FB`, installed in **every** configuration the kext loads in (rule

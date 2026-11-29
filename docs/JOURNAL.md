@@ -74079,3 +74079,133 @@ non-zero, and was believed, and the function that sets it had never been
 disassembled. The recurring error's "read the evidence already in hand" form
 has a twin — *read what produces the evidence already in hand* — and the cost
 here was one wrong elimination carried in CLAUDE.md for eleven days.
+
+## 3ext-g / boot 641 — the guard is named: `createControllerCoreServices` returns `0xE00002C9`
+
+2026-11-29. One boot, one answer, and it moves the external-display line off the
+register it has been stuck on for eleven milestones.
+
+### What boot 641 read
+
+Armed (`armed 1`, `arm_why 0`), `csg_routed 1`, `diag_used` **842** of
+**1024** so nothing was dropped (3ext-f's raise doing its job in the boot it was
+raised for):
+
+| key | value | what it says |
+| --- | --- | --- |
+| `csg_pdi` / `csg_pdidone` / `csg_pdiret` | 1 / 1 / **0** | `populateDeviceInfo` **succeeded** |
+| `csg_ccs` / `csg_ccsdone` | 1 / 1 | `createControllerCoreServices` ran and returned |
+| **`csg_ccsret`** | **`0xE00002C9`** | **it FAILED** |
+| `csv_verdict` | **21 CCS_BAILED** | |
+| `csv_mcil` / `csv_calls` | 0 / 0 | MCIL and the override never reached |
+
+`populateDeviceInfo` returning 0 is the in-sample control that makes the
+`0xE00002C9` mean something: the same hook mechanism, the same boot, the
+adjacent guard, reading success. Had both come back non-zero the instrument
+would have been the suspect.
+
+**The configuration had to be established before the number could be believed**,
+because `dalfbpriv_armed` read **0** with `oneshot_why 3` — the one-shot spent —
+and on 3ext-e's reasoning that should have meant no controller at all. The
+controller is nonetheless live: one `AMDRadeonX6000_AmdRadeonControllerNavi21`,
+`registered, matched, active`, `busy 0 (2 ms)`, `IOMatchCategory
+RBDisplayController`, `IOPersonalityPublisher com.rembrandtgpu.plugin`. The
+resolution is that `dalfbpriv_armed` gates the private **framebuffer**; the
+controller comes up on **our own** `IOPropertyMatch {"RBGPULoad"=Yes,
+"LoadDisplayController"=Yes}`, which is published independently. `AmdGpuWrangler`
+read **0** this boot against **1** in boot 640, so the controller does not need
+the Wrangler either — another of this card's standing claims ("the controller
+exists only when the Wrangler does, which publishes `LoadController`") that the
+hardware does not support. Not pursued here; recorded.
+
+Every pointer the hook dereferenced was bounds-checked and sane, which is what
+licences the `+0x78f8` reading used below: `csg_objp` `0xffffff91f039fe00`
+(above the kalloc floor), `csg_vt` `0xffffff7fac4df7f0` and slot `0x118`
+`0xffffff7fac28fd84` (both above the kext floor `0xffffff7f80000000`). All three
+are moot for the verdict — CCS bailed before the `0x118` guard — but they are
+the control that the field read was a read and not garbage.
+
+### 3ext-h's static read: four guards, and the live boot kills one of them free
+
+`Navi21::createControllerCoreServices` (`0xbf5e6d0`, 0 on success) has **four**
+NULL guards, each storing its result **unconditionally before** testing it:
+
+| # | guard | creator | field |
+| --- | --- | --- | --- |
+| G1 | `bf5e6fd` | `createDeviceMemoryManager` `0xbfa6d06` | `+0x78f8` |
+| G2 | `bf5e774` | `createRegisterAccess` `0xbf706ca` | `+0x78f0` |
+| G3 | `bf5e7ad` | `createBiosParser` `0xbf6aa4c` | `+0x7908` |
+| G4 | `bf5e7c6` (`cmovel`) | `createAsicInfo` `0xbf6127c` | `+0x7900` |
+
+`0xE00002C9` comes from **two** stores, not one — `bf5e7cc` shared by G1-G3 and
+`bf5e7c1` for G4 — so the return site cannot separate them.
+
+**G1 is excluded by a value boot 641 already published.** The hook read
+`+0x78f8` non-NULL, and since the store precedes the test, a non-NULL there
+means `createDeviceMemoryManager` returned an object. Three candidates left, and
+that elimination cost nothing: the field was being read for an unrelated reason
+(my brief had wrongly described `this+0x118` as a field, and the pointer
+bounds-check that correction produced is what made `+0x78f8` readable at all).
+
+**Two corrections to the record, both from this static pass.** The
+`+0x78f8` creator was listed as "not located" in 3ext-f — it is
+`AmdDeviceMemoryManagerNavi2::createDeviceMemoryManager`. And 3ext-f's
+five-NULL-check chain (status monitor, boot-mode parser, PowerPlay, DAL helper,
+cursors) belongs to the **sibling** `createControllerServices` at `0xbf5e7de`,
+**not** to `createControllerCoreServices` at `0xbf5e6d0`. I conflated two
+functions whose names differ by one word and whose addresses differ by `0x10e`,
+and the journal entry for 3ext-f carries that conflation in its guard table.
+The two are now distinguished by address everywhere.
+
+`createBiosParser` -> `+0x7908` is **confirmed** (`bf5e79e` call, `bf5e7a3`
+store), so 3ext-d's `AmdBiosParserHelper` is real and sits at G3. It calls
+`initWithData` (`0xbf6aac4`), **not** `readAtomBios` directly, so a one-level
+follow does not reach the ROM read.
+
+### THE CHEAP EXPLANATION IS ALREADY DEAD, MEASURED IN THE SAME BOOT
+
+If G3 were the failure, the obvious cause is "Apple's parser has no image".
+**It has one.** `ATY,bin_image` is present on the IOPCIDevice, **44 554 bytes of
+payload** against our own `acpivb_len` **44544**, signature `55aa`, carrying
+`ATOMBIOSBK-AMD VER032.017.000.055` and `113-REMBRANDT-X37` — this board's own
+VBIOS, published by us out of the ACPI VFCT table (`acpivb_how 5`,
+`vbios_src 3`, `acpivb_sig 1`, `acpivb_imgs 1`, 3vb-e's route, working). So the
+cheap fix is unavailable and the candidate narrows rather than closing: if G3
+still fails it is the parser's **init** over a present image, not a missing one.
+
+### AND WE ARE A CANDIDATE FOR THE FIRST TIME IN THIS LINE
+
+G2 is `createRegisterAccess`. This boot runs **`-rbgpudalremap`** with
+**`rbgpudalenc=dword`** — our own DCN 3.0.2 -> 3.1.2 register redirection,
+installed underneath Apple's driver. If G2 is the guard that fires, **our remap
+is a live candidate for causing the abort**, and that is an in-boot-args A/B
+costing one boot with no code. Rule 16's shape at a scale this line has not had
+to consider: every candidate from 300 through 3ext-f was Apple's or the
+firmware's, and this is the first one that could be ours. It is a candidate and
+nothing more — G2, G3 and G4 are not separated yet.
+
+### What 3ext-h instruments, and why it needs no new route
+
+The surviving three are separated by reading `+0x78f0`, `+0x7908` and `+0x7900`
+in the hook that already exists. **But not on exit alone**, because 3ext-h
+raised the hazard itself: those fields are outside the range
+`initializeInternals` clears (`0xc0..0x118`), so a non-zero exit read could be
+pre-existing rather than a store. So all four fields are sampled **on entry and
+on exit** with a per-field CHANGED flag — rule 20 exactly, `changed` beside the
+value — and a field that changed was stored by this call. Since the stores are
+sequential and a bail stops them, a later field changing while an earlier one
+did not is a contradiction, and `csh_stage` carries a CONTAMINATED code for it
+rather than a positive finding.
+
+### The one thing worth carrying
+
+Eleven milestones (300 through 310d) read the RDPCS PHY block register by
+register, three surveys deep, and the conclusion each time was that the state
+making PHY2 drivable is in none of the registers we can see. That was true and
+it was the wrong question. **Apple's controller aborts four functions before
+the BIOS parser is built, which is itself upstream of the connector list, which
+is upstream of the links, which is upstream of the framebuffer that would have
+performed the link enable.** 3rmb named the architecture on 2026-11-14; 3ext-f
+and 3ext-g found where it actually breaks, and it is a NULL from one of three
+named creators — not a register, not a firmware command, and not a mailbox that
+will not answer.
