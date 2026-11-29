@@ -59,7 +59,18 @@ OSDefineMetaClassAndStructors(RembrandtGPUPeer, IOService)
 // A capture whose `diag_used` equals `diag_max` is a capture in which absence
 // means nothing - readable from the data, not only from a log line nobody
 // captured.
-#define RBGPU_MAX_DIAGS 768
+// 3ext-f: and boot 639 WAS exactly that capture - `diag_used` 768 against
+// `diag_max` 768, the fourth cap in this file's history to fill to the slot
+// (96, 192, ..., 768). It was read BEFORE the boot that would have spent
+// itself on 3ext-f's twenty-one new `csv_*` keys, every one of which is a NEW
+// key and would therefore have dropped in silence and read back as absent -
+// rule 14's own trap, sprung by the table built to prevent it. Note what the
+// occupancy pair does and does not buy: it makes the saturation READABLE, it
+// does not make the dropped key recoverable. Raised to 1024. An EXISTING
+// key's update always lands (the match loop precedes the bound), so a
+// saturated table degrades only for keys published for the first time, which
+// is precisely what a new instrument consists of.
+#define RBGPU_MAX_DIAGS 1024
 #define RBGPU_BUF_SIZE  4096
 
 struct LogEntry {

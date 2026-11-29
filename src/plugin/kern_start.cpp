@@ -26,6 +26,7 @@
 #include "rb_vfct.h"     /* 3vb-c: find our image inside the ACPI VFCT     */
 #include "rb_osver.h"    /* 3vb-e: RB_OSD_KEXTOFF gates the 0x150 offset   */
 #include "rb_fbstubs.h"  /* 3ext-e: why there is no Apple framebuffer       */
+#include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
 
 #ifndef RB_HWID_MP1
 #define RB_HWID_MP1 1
@@ -10392,6 +10393,9 @@ static t_rbClk  orig_clk_3exte = nullptr;
 static t_rbCfs  orig_cfs_3exte = nullptr;
 static uint32_t g_clk_calls    = 0;
 static uint32_t g_cfs_calls    = 0;
+/* 3ext-f reads this so the verdict knows whether createLinks was measured at
+ * all: a zero count from an unrouted createLinks is not a contradiction. */
+static uint32_t g_clk_routed   = 0;
 
 static void rbgpu_fbstubs_probe(uintptr_t self, int osOk) {
     const int selfOk = rb_fbstubs_obj_ok(static_cast<uint64_t>(self));
@@ -10486,6 +10490,146 @@ static uint32_t hooked_createfbstubs_3exte(void *self, uint8_t count) {
     const uint32_t ret = orig_cfs_3exte(self, count);
     rbgpu_diag_set_num("cfs_ret", ret);
     rbgpu_diag_set_num("cfs_ok",  (ret == RB_FBSTUBS_IORET_OK) ? 1 : 0);
+    return ret;
+}
+
+/* 3ext-f: WHICH STAGE OF Navi21's createControllerServices STOPS BEFORE
+ * createLinks.
+ *
+ * 3ext-e read zero createLinks calls beside start() returning TRUE. The static
+ * reading (build/re/3ext-f-createlinks-xref.md, sections 6 and 9) shows start
+ * returns TRUE on almost every bail, so the return value cannot say whether the
+ * chain reached createControllerServices. Nine routes localise it, each on a
+ * function `nm -m` shows DEFINED in this kext (rule 1), none routed anywhere
+ * else in the tree (rule 3), and each with no rel8/rel32 branch in its first
+ * five bytes (rule 2):
+ *
+ *   start() upstream, base class
+ *     createAmdLogger                        csv_log,  csv_lognull
+ *     createFeatureManager                   csv_fm,   csv_fmnull
+ *     createMCILHelper                       csv_mcil, csv_mcilnull
+ *   createControllerServices, Navi21 override
+ *     csv_calls (entries), csv_done (returns), csv_ret (last IOReturn)
+ *     createGpuStatusMonitor                 csv_gsm,  csv_gsmnull
+ *     createBootModeParser                   csv_bmp,  csv_bmpnull
+ *     createPowerPlayHelper                  csv_ppl,  csv_pplnull
+ *     createDalHelper                        csv_dal,  csv_dalnull
+ *     createCursor, six calls                csv_cur,  csv_curnull
+ *
+ * createLinks is NOT routed again here (rule 3): its entry count is 3ext-e's
+ * g_clk_calls, and whether it was routed is g_clk_routed.
+ *
+ * Every stage's verdict is recomputed by rb_csv_verdict() and published as
+ * csv_verdict from EVERY hook, not only the CS hook. A wedge inside CS therefore
+ * shows as CS_NOT_RETURNED, not as the stale verdict of an earlier stage.
+ *
+ * Counting: entries are incremented BEFORE the original runs and NULL returns
+ * and CS returns are recorded AFTER it. The entry counter cannot change what the
+ * original does, and placing it after would report a boot that wedged inside a
+ * stage as "never called" (rule 14). Each hook is otherwise a pointer test and
+ * a diag write.
+ */
+using t_rbCsvCS  = uint32_t (*)(void *);
+using t_rbCsvObj = void *(*)(void *);
+using t_rbCsvCur = void *(*)(uint8_t, void *);
+
+static t_rbCsvCS  orig_csv_cs   = nullptr;
+static t_rbCsvObj orig_csv_log  = nullptr;
+static t_rbCsvObj orig_csv_fm   = nullptr;
+static t_rbCsvObj orig_csv_mcil = nullptr;
+static t_rbCsvObj orig_csv_gsm  = nullptr;
+static t_rbCsvObj orig_csv_bmp  = nullptr;
+static t_rbCsvObj orig_csv_ppl  = nullptr;
+static t_rbCsvObj orig_csv_dal  = nullptr;
+static t_rbCsvCur orig_csv_cur  = nullptr;
+
+static rb_csv_counts g_csv;
+
+static void rbgpu_csv_publish(void) {
+    g_csv.linkE      = g_clk_calls;
+    g_csv.linkRouted = g_clk_routed;
+    rbgpu_diag_set_num("csv_verdict", rb_csv_verdict(&g_csv));
+}
+
+/* A NULL return is counted after the original has returned. The count is
+ * published whether or not this call was NULL, so an absent key cannot be read
+ * as an unrecorded zero (rule 14). */
+static void rbgpu_csv_null(const void *ret, uint32_t *nulls, const char *key) {
+    if (ret == nullptr) { ++*nulls; }
+    rbgpu_diag_set_num(key, *nulls);
+}
+
+static uint32_t hooked_csv_cs(void *self) {
+    rbgpu_diag_set_num("csv_calls", ++g_csv.csE);
+    const uint32_t ret = orig_csv_cs(self);
+    g_csv.csRet = ret;
+    rbgpu_diag_set_num("csv_ret", static_cast<uint64_t>(ret & 0xffffffffL));
+    rbgpu_diag_set_num("csv_done", ++g_csv.csDone);
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_log(void *pci) {
+    rbgpu_diag_set_num("csv_log", ++g_csv.logE);
+    void *ret = orig_csv_log(pci);
+    rbgpu_csv_null(ret, &g_csv.logN, "csv_lognull");
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_fm(void *ctrl) {
+    rbgpu_diag_set_num("csv_fm", ++g_csv.fmE);
+    void *ret = orig_csv_fm(ctrl);
+    rbgpu_csv_null(ret, &g_csv.fmN, "csv_fmnull");
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_mcil(void *ctrl) {
+    rbgpu_diag_set_num("csv_mcil", ++g_csv.mcilE);
+    void *ret = orig_csv_mcil(ctrl);
+    rbgpu_csv_null(ret, &g_csv.mcilN, "csv_mcilnull");
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_gsm(void *ctrl) {
+    rbgpu_diag_set_num("csv_gsm", ++g_csv.gsmE);
+    void *ret = orig_csv_gsm(ctrl);
+    rbgpu_csv_null(ret, &g_csv.gsmN, "csv_gsmnull");
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_bmp(void *ctrl) {
+    rbgpu_diag_set_num("csv_bmp", ++g_csv.bmpE);
+    void *ret = orig_csv_bmp(ctrl);
+    rbgpu_csv_null(ret, &g_csv.bmpN, "csv_bmpnull");
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_ppl(void *ctrl) {
+    rbgpu_diag_set_num("csv_ppl", ++g_csv.pplE);
+    void *ret = orig_csv_ppl(ctrl);
+    rbgpu_csv_null(ret, &g_csv.pplN, "csv_pplnull");
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_dal(void *ctrl) {
+    rbgpu_diag_set_num("csv_dal", ++g_csv.dalE);
+    void *ret = orig_csv_dal(ctrl);
+    rbgpu_csv_null(ret, &g_csv.dalN, "csv_dalnull");
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static void *hooked_csv_cur(uint8_t i, void *ctrl) {
+    rbgpu_diag_set_num("csv_cur", ++g_csv.curE);
+    void *ret = orig_csv_cur(i, ctrl);
+    rbgpu_csv_null(ret, &g_csv.curN, "csv_curnull");
+    rbgpu_csv_publish();
     return ret;
 }
 
@@ -10676,6 +10820,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     };
     if (patcher.routeMultiple(id, clk, 2, address, size)) {
         rbgpu_diag_set_num("clk_routed", 1);
+        g_clk_routed = 1;
         rbgpu_diag_set_num("clk_calls",  0);
         rbgpu_diag_set_num("cfs_calls",  0);
         rbgpu_log("3ext-e: routed createLinks and createFbStubs - the connector "
@@ -10688,6 +10833,66 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                   "by this; the measurement is simply absent.");
         rbgpu_diag_set_num("clk_routed", 0);
     }
+
+    /* 3ext-f: the stage localiser. Installed in every configuration this kext
+     * loads in, for the same reason as 3ext-e (rule 39). Every counter is
+     * seeded here, so a boot that routes and never enters a stage is
+     * distinguishable from one where the route refused (rule 14). csv_ret is
+     * NOT seeded: it is an IOReturn, and 0 is success, so it is only read when
+     * csv_done is non-zero. */
+    KernelPatcher::RouteRequest csv[] = {
+        { "__ZN40AMDRadeonX6000_AmdRadeonControllerNavi2124createControllerServicesEv",
+          hooked_csv_cs, orig_csv_cs },
+        { "__ZN24AMDRadeonX6000_AmdLogger15createAmdLoggerEP11IOPCIDevice",
+          hooked_csv_log, orig_csv_log },
+        { "__ZN33AMDRadeonX6000_AmdProjectFeatures20createFeatureManagerEP35AMDRadeonX6000_IAmdRadeonController",
+          hooked_csv_fm, orig_csv_fm },
+        { "__ZN28AMDRadeonX6000_AmdMCILHelper16createMCILHelperEP35AMDRadeonX6000_IAmdRadeonController",
+          hooked_csv_mcil, orig_csv_mcil },
+        { "__ZN34AMDRadeonX6000_AmdGpuStatusMonitor22createGpuStatusMonitorEP35AMDRadeonX6000_IAmdRadeonController",
+          hooked_csv_gsm, orig_csv_gsm },
+        { "__ZN32AMDRadeonX6000_AmdBootModeParser20createBootModeParserEP35AMDRadeonX6000_IAmdRadeonController",
+          hooked_csv_bmp, orig_csv_bmp },
+        { "__ZN33AMDRadeonX6000_AmdPowerPlayHelper21createPowerPlayHelperEP35AMDRadeonX6000_IAmdRadeonController",
+          hooked_csv_ppl, orig_csv_ppl },
+        { "__ZN27AMDRadeonX6000_AmdDalHelper15createDalHelperEP35AMDRadeonX6000_IAmdRadeonController",
+          hooked_csv_dal, orig_csv_dal },
+        { "__ZN24AMDRadeonX6000_AmdCursor12createCursorEhP35AMDRadeonX6000_IAmdRadeonController",
+          hooked_csv_cur, orig_csv_cur },
+    };
+    if (patcher.routeMultiple(id, csv, 9, address, size)) {
+        g_csv.routed = 1;
+        rbgpu_diag_set_num("csv_routed", 1);
+        rbgpu_diag_set_num("csv_calls",   0);
+        rbgpu_diag_set_num("csv_done",    0);
+        rbgpu_diag_set_num("csv_log",     0);
+        rbgpu_diag_set_num("csv_lognull", 0);
+        rbgpu_diag_set_num("csv_fm",      0);
+        rbgpu_diag_set_num("csv_fmnull",  0);
+        rbgpu_diag_set_num("csv_mcil",    0);
+        rbgpu_diag_set_num("csv_mcilnull", 0);
+        rbgpu_diag_set_num("csv_gsm",     0);
+        rbgpu_diag_set_num("csv_gsmnull", 0);
+        rbgpu_diag_set_num("csv_bmp",     0);
+        rbgpu_diag_set_num("csv_bmpnull", 0);
+        rbgpu_diag_set_num("csv_ppl",     0);
+        rbgpu_diag_set_num("csv_pplnull", 0);
+        rbgpu_diag_set_num("csv_dal",     0);
+        rbgpu_diag_set_num("csv_dalnull", 0);
+        rbgpu_diag_set_num("csv_cur",     0);
+        rbgpu_diag_set_num("csv_curnull", 0);
+        rbgpu_log("3ext-f: routed nine stages of the Navi21 controller chain "
+                  "(CS, logger, feature manager, MCIL, four creators, cursor) - "
+                  "the stage that stops before createLinks is readable this boot");
+    } else {
+        patcher.clearError();
+        g_csv.routed = 0;
+        rbgpu_log("3ext-f: FAILED to route the stage localiser - which stage "
+                  "aborts CANNOT be read this boot. Nothing is broken by this; "
+                  "the measurement is simply absent.");
+        rbgpu_diag_set_num("csv_routed", 0);
+    }
+    rbgpu_csv_publish();
 
     rbgpu_dal_mark(700);   /* every DAL route installed; the remap is in force */
     KernelPatcher::RouteRequest st(
