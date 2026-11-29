@@ -73863,3 +73863,219 @@ own encoder and the call's negotiated ceiling are all untested here, and
 nothing has yet shown that publishing the booleans makes
 `VTIsHardwareDecodeSupported` return YES — that is link 4 of 3gvb's chain and
 still unmeasured.
+
+## 3ext-f / boots 638-640 — the controller starts, bails in a three-guard window, and `start()` returning TRUE never meant anything
+
+2026-11-29. Three boots. The first ran 3ext-e's instrument armed for the first
+time; the second was the sentinel's, by design; the third localized the abort
+to a three-function window. One correction of a recorded conclusion, one trap
+sprung by the very table built to prevent it, and one instrument of mine that
+was wrong in a way that would have gone unnoticed.
+
+### Boot 638 — the arm was real and the controller DOES start
+
+3ext-e built `rb_fbstubs.h` on 2026-11-15 and never ran it. Boot 638 armed it
+properly:
+
+    dalfbpriv_armed          1
+    dalfbpriv_oneshot_why    0
+    dalfb_start              1
+    dalfb_start_ret          1
+    clk_routed               1
+    clk_calls                0
+    cfs_calls                0
+    AmdRadeonFramebuffer     0 instances
+
+3ext-e's recorded prediction was `clk_calls 1`, `clk_ret 0`, `clk_links 0`,
+`cfs_count 0`, **`clk_verdict 4 V_NO_CONNECTOR`** with `clk_conncount 0`. The
+prediction is **wrong in its first term**, which is the one that matters:
+`createLinks` was **never called at all**. So `getConnectorList` writing back
+n = 0 — 3ext-e's one surviving candidate, the end of 3ext-d's named chain — was
+never even reached, and no reading of the connector count was available to take.
+
+**AND MY OWN INSTRUMENT WAS WRONG, IN THE DIRECTION THAT LOOKS LIKE A FINDING.**
+I first counted controller instances with `ioreg -rl -c AmdRadeonControllerNavi21`
+and got **0**, against `AmdRadeonController` **1**, and reported that the live
+object was the BASE class — which, with the static read that followed, would have
+been a complete and self-consistent explanation (the base class's
+`createControllerServices` vtable slot resolves to a stub outside the image, so
+`createLinks` is unreachable on a base object). It was rule 26: the real class
+names carry an `AMDRadeonX6000_` prefix and my query had none, so every
+subclass name matched nothing. Re-queried:
+
+    AMDRadeonX6000_AmdRadeonController        1
+    AMDRadeonX6000_AmdRadeonControllerNavi2   1
+    AMDRadeonX6000_AmdRadeonControllerNavi21  1
+    AMDRadeonX6000_AmdRadeonControllerNavi23  0
+    AMDRadeonX6000_AmdRadeonControllerNavi10  0
+
+One object, and it **is** Navi21 — `registered, matched, active, busy 0 (5 ms)`.
+The three counts are the same object seen through its own class and two
+ancestors, which is how `ioreg -rl -c` works and is the control I should have
+read it against. The wrong answer was the plausible one; nothing but the prefix
+separated them.
+
+The same node carries **Apple's own second source on the same fact**:
+
+    "FB_Boot_ControllerStarted" = No
+    "IOPersonalityPublisher"    = "com.rembrandtgpu.plugin"
+    "IOPCIMatch"                = "0x16811002 0x164d1002"
+    "IOPropertyMatch"           = {"RBGPULoad"=Yes,"LoadDisplayController"=Yes}
+
+Apple's driver publishes **ControllerStarted No** on a controller whose `start`
+our own route recorded returning **1**. Two instruments, same boot, apparently
+opposite. The static read below resolves it, and the resolution is that ours was
+the uninformative one. The `IOPCIMatch` also disposes of a note from the static
+pass: Apple's own `Info.plist` has no `0x1681`, and the object exists because
+**our** injected personality supplies it.
+
+### Boot 639 — the sentinel's, by design, and it is where the trap was caught
+
+`armed 0`, `arm_why 6`, `rbgpu-boot` not advanced. Not a failure: the
+`-rbgpudalfb` path calls `rbgpu_sentinel_hold`, so the following boot comes up
+stock as that arm's own rescue. Both one-shots read spent afterwards
+(`rbgpu-safe 0`, `rbgpu-dalfb 0`), which is what made the next boot armable.
+
+**AND THE TABLE BUILT TO PREVENT RULE 14 HAD SPRUNG IT.** Read in this boot,
+before spending the next one:
+
+    diag_used   768
+    diag_max    768
+
+Saturated — the fourth cap in that file's history to fill to the slot (96, then
+192, then two more, then 768), each raise carrying a note that absence had to
+mean absence. `rbgpu_diag_set_num_locked` matches an existing key *before* the
+bound check, so a full table keeps accepting **updates** and silently drops
+**new** keys. Every one of 3ext-f's twenty-one `csv_*` keys is a new key. Had
+the boot been spent as built, all twenty-one would have read back absent —
+`0xffffffff` — which rule 14 says is indistinguishable from a measurement, and
+the instrument would have returned a clean, confident nothing. Raised to 1024.
+Note precisely what the occupancy pair buys: it makes saturation **readable**,
+it does not make a dropped key recoverable. The only reason this was caught is
+that the subagent that built the instrument listed "did not check that the new
+keys fit the diag table" among the things it had not established — rule 14 held
+because the gap was *stated* rather than assumed closed.
+
+### The static read: `start()` returns TRUE on nearly every bail
+
+`AmdRadeonController::start` (`0xbf9f6d8`) has **exactly one** edge that sets AL
+to 1, at `bf9face`, and nearly every failure edge falls into it. FALSE is
+returned from only two places: `bf9f722` (provider `*0x5d0` returned 0) and
+`bf9f735` (stub `0x103ea` returned 0). TRUE is returned on a NULL logger, a NULL
+feature manager, a nonzero `populateDeviceInfo`, a nonzero
+`createControllerCoreServices`, the `0x118` check, a NULL MCIL helper, a nonzero
+`createControllerServices` **and** a nonzero `createFbStubs`.
+
+**So 3ext-e's conclusion is WITHDRAWN.** That entry read `dal_start_ret 1` and
+concluded it "also eliminates 'createLink failed'". It eliminates nothing: the 1
+is consistent with a bail anywhere before the virtual call at `bf9fa63`, with a
+bail at it, or with full success. This is rule 13's shape — a return code is not
+a result until the code that sets it has been read — and the counter had been
+sitting in the capture since 2ph, so the eliminating claim was made against a
+value nobody had traced. It also dissolves the apparent conflict with
+`FB_Boot_ControllerStarted No`: Apple's flag was right and ours carried no
+information.
+
+`createLinks` has **five** direct callers, each inside a per-ASIC
+`createControllerServices` override (Navi10/12/14/21/23). Nothing in `start()`,
+the base class or Navi2 calls it, and **no data vtable slot points at it** — the
+route is the `createControllerServices` virtual slot, `callq *0xa80(%rax)` at
+`bf9fa63`, dump offset `0xa90`, rule 7's `dump = call + 0x10` holding. On a base
+or Navi2 object that slot resolves to a default stub at `0x40000000ab77f0`,
+outside this image; on our Navi21 object it resolves to the override, so that
+branch does not apply to this machine. Navi21's override (`0xbf5e7de`) guards
+`createLinks` (`bf5e869`) behind five NULL checks in order — status monitor
+`bf5e803`, boot-mode parser `bf5e817`, PowerPlay helper `bf5e82b`, DAL helper
+`bf5e83f`, cursor 0..5 `bf5e85b` — each bailing to `bf5e881` with `0xE00002C9`.
+
+Nine helpers could therefore explain `clk_calls 0`, and **the disassembly cannot
+say which**. The subagent said so explicitly rather than picking the likely one:
+the helpers may not be IORegistry services, so an `ioreg` absence would not have
+been a proof of absence. Only a runtime read localizes it.
+
+### `rb_csvstages.h` — the runtime read, and boot 640
+
+Nine routes, all nine `nm -m`-DEFINED, each appearing once in the tree (rule 3)
+and each prologue checked for a rel8/rel32 (rule 2). Per creator, **two** keys —
+entries and NULL returns — plus `csv_calls`/`csv_done`/`csv_ret` for the override
+and `csv_verdict` naming the stage across 16 codes, with CONTAMINATED checked
+before any positive finding (a `csv_ret` of 0 beside `clk_calls 0` is a
+contradiction, not a reading). Two deliberate inversions of the brief, both for
+rule 14: entry counters increment **before** the original, so a boot that wedges
+inside a stage is not reported as "never called", while NULL and return values
+are recorded after. 28 break-it guards; **one fired nothing on the first draft**
+because another guard caught its case first — the same defect this project has
+hit repeatedly, a conjunction correct while one term carries no information — and
+was re-run isolated, where it failed as it should. Two first-draft cases were
+also found to be testing the wrong guard. `error:` count 0 in every sweep row,
+so the `-Werror` trap did not fire this time.
+
+**Boot 640, armed, `csv_routed 1`:**
+
+| key | value | what it says |
+| --- | --- | --- |
+| `csv_log` / `csv_lognull` | 1 / 0 | `createAmdLogger` returned non-NULL |
+| `csv_fm` / `csv_fmnull` | 1 / 0 | `createFeatureManager` returned non-NULL |
+| **`csv_mcil`** | **0** | `createMCILHelper` **never entered** |
+| `csv_calls` / `csv_done` | 0 / 0 | the override never called |
+| `csv_gsm/bmp/ppl/dal/cur` | all 0 | the five Navi21 creators never reached |
+| `csv_verdict` | **5 MCIL_NOT_RUN** | the window, not a function |
+| `diag_used` / `diag_max` | **832 / 1024** | no key was dropped |
+
+`AmdRadeonController::start` bails **between `createFeatureManager` and
+`createMCILHelper`**. Nine candidates to three, and the verdict names a window
+rather than a function because the three guards in it are unrouted:
+
+- `bf9f79e` — `populateDeviceInfo` returned nonzero
+- `bf9f93d` — **`createControllerCoreServices` returned nonzero**
+- `bf9f9bd` — the `this+0x118` check
+
+**The middle one is 3ext-d's chain, upstream of where 3ext-d looked.**
+`createControllerCoreServices` is where `createBiosParser(AtomBiosInitData&)`
+builds the `AmdBiosParserHelper` at `controller + 0x7908` whose slot `0x190`
+`getConnectorList` was the last surviving candidate for the zero links. If
+CoreServices fails, that parser is never built and `getConnectorList` is never
+called. That is a **different failure** from the one 300-310 and 3ext-a..e were
+chasing, and it is reachable: it sits three functions away, all three now
+nameable.
+
+Not established: which of the three guards fires; whether the `0x118` field is
+even readable at that point; and whether `createControllerCoreServices` on this
+object is the base or the Navi21 override. 3ext-g routes all three.
+
+Unchanged and worth recording for the two-boots-per-side rule: `AmdGpuWrangler`
+1 instance, `AmdRadeonFramebuffer` **0**, `RBAMDFramebuffer` 1,
+`FB_Boot_ControllerStarted` **No**, `fdb_calls 0`, `dal_trail` ending `703 704`
+— identical to boots 586 and 588 in three configurations now.
+
+### The port, and a configuration fact that was nearly a disaster
+
+Mid-session the user realized the HDMI adapter had been in the **wrong socket** —
+not the Type-C port that reaches the 680M. Rule 47's exact form, asked by the
+person rather than the code. Boot 638 read it:
+
+    RBFBAuxEn        1              only AUX0, the panel's
+    RBFBHpd2Status   0xff000013     the sick shape; the 0x000ff000 field absent
+
+which is 2FB's signature for a port whose firmware connect path never ran. After
+the swap, boots 639 and 640:
+
+    RBFBAuxEn        5              AUX0 + AUX2, boot 464's exact value
+    RBFBHpd2Status   0xff0ba013 / 0xff0bd013
+
+**The audit says 300-310 is NOT voided**, and the audit was worth doing rather
+than assuming either way: the journal records `RBFBAuxEn` 5 and HPD2
+`0xff0b3013` / `0xff0ff013` with sink mask 5 across that line, including boot
+464's 128-byte EDID and all eleven boots of DPCD `0x202`. `0xff0ba013` is the
+same healthy family as 2DD's restored `0xff0b3013`. Boot 638 is the only
+wrong-port reading in the record. 307's held PHY reset stands.
+
+### What 3ext-f costs the reader who takes only one thing
+
+The three-guard window is the finding. The thing worth carrying is smaller: **a
+counter that had been in every capture since 2ph was used to eliminate a
+candidate, and it could not eliminate anything.** `dal_start_ret` was read, was
+non-zero, and was believed, and the function that sets it had never been
+disassembled. The recurring error's "read the evidence already in hand" form
+has a twin — *read what produces the evidence already in hand* — and the cost
+here was one wrong elimination carried in CLAUDE.md for eleven days.
