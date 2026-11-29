@@ -49,6 +49,10 @@ int csvstages_tests(void) {
             RB_CSV_V_PPL_NULL, RB_CSV_V_DAL_NULL, RB_CSV_V_CUR_NULL,
             RB_CSV_V_CS_NOT_RETURNED, RB_CSV_V_CS_BAILED, RB_CSV_V_NOTHING,
             RB_CSV_V_CONTAMINATED,
+            RB_CSV_V_PDI_NOT_ENTERED, RB_CSV_V_PDI_NOT_RETURNED,
+            RB_CSV_V_PDI_BAILED, RB_CSV_V_CCS_NOT_ENTERED,
+            RB_CSV_V_CCS_NOT_RETURNED, RB_CSV_V_CCS_BAILED,
+            RB_CSV_V_F118_ELIMINATED,
         };
         int distinct = 1;
         for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
@@ -285,6 +289,193 @@ int csvstages_tests(void) {
         c.routed = 1; c.logE = 1; c.csE = 0; c.csDone = 1;
         ck(v(c) == RB_CSV_V_CONTAMINATED,
            "CS returned without an entry (G12)");
+    }
+
+    /* ================= 3ext-g: the window, with the 3ext-g routes ========
+     * window() is the state just after createFeatureManager returned clean:
+     * the logger and FM entered, nothing else. Each case adds exactly the
+     * stage it names. */
+    {
+        rb_csv_counts c = clean();
+        c.csgRouted = 1; c.pdiE = 1; c.pdiDone = 1; c.ccsE = 1; c.ccsDone = 1;
+        ck(v(c) == RB_CSV_V_NOTHING,
+           "the full chain with the 3ext-g routes is NOTHING: K1-K4 hold on a "
+           "clean path, so none of them is a false contradiction");
+    }
+    /* The brief's premise, tested: CoreServices returned zero and MCIL never
+     * entered is the 0x118 guard's reading (B8), NOT a contradiction. */
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = 0;
+        c.ccsE = 1; c.ccsDone = 1; c.ccsRet = 0;
+        ck(v(c) == RB_CSV_V_F118_ELIMINATED,
+           "CoreServices returned zero with MCIL never entered is the 0x118 "
+           "guard's window, not CONTAMINATED (W7)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 0;
+        ck(v(c) == RB_CSV_V_PDI_NOT_ENTERED,
+           "feature manager clean, populateDeviceInfo never entered (W1)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 0;
+        ck(v(c) == RB_CSV_V_PDI_NOT_RETURNED,
+           "populateDeviceInfo entered, no return (W2)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = RB_CSV_IORET_BAIL;
+        ck(v(c) == RB_CSV_V_PDI_BAILED,
+           "populateDeviceInfo returned non-zero: B6 (W3)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = 0; c.ccsE = 0;
+        ck(v(c) == RB_CSV_V_CCS_NOT_ENTERED,
+           "populateDeviceInfo returned zero, CoreServices never entered (W4)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = 0;
+        c.ccsE = 1; c.ccsDone = 0;
+        ck(v(c) == RB_CSV_V_CCS_NOT_RETURNED,
+           "CoreServices entered, no return (W5)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = 0;
+        c.ccsE = 1; c.ccsDone = 1; c.ccsRet = 0xE00002BCu;
+        ck(v(c) == RB_CSV_V_CCS_BAILED,
+           "CoreServices returned non-zero: B7 (W6)");
+    }
+    /* Contradictions on the 3ext-g counters (K1-K4). Each is isolated: the
+     * other stage counters are set so that no EARLIER check can fire first. */
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 2;
+        ck(v(c) == RB_CSV_V_CONTAMINATED,
+           "populateDeviceInfo returned more often than it was entered (K1)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = 0;
+        c.ccsE = 1; c.ccsDone = 2;
+        ck(v(c) == RB_CSV_V_CONTAMINATED,
+           "CoreServices returned more often than it was entered (K2)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 0; c.ccsE = 1;
+        ck(v(c) == RB_CSV_V_CONTAMINATED,
+           "CoreServices entered while populateDeviceInfo has not returned (K3)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = RB_CSV_IORET_BAIL; c.ccsE = 1;
+        ck(v(c) == RB_CSV_V_CONTAMINATED,
+           "CoreServices entered after populateDeviceInfo bailed (K3, return)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.mcilE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = 0;
+        c.ccsE = 1; c.ccsDone = 1; c.ccsRet = RB_CSV_IORET_BAIL;
+        ck(v(c) == RB_CSV_V_CONTAMINATED,
+           "MCIL entered after CoreServices bailed (K4, return)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.mcilE = 1; c.csgRouted = 1;
+        c.pdiE = 1; c.pdiDone = 1; c.pdiRet = 0; c.ccsE = 0;
+        ck(v(c) == RB_CSV_V_CONTAMINATED,
+           "MCIL entered with CoreServices never entered (K4, entry)");
+    }
+    /* The gates. With csgRouted 0 the csg counters are zero in production, so
+     * these pin the gate by setting the counters the gate is there to ignore. */
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.mcilE = 1; c.csgRouted = 0;
+        ck(v(c) == RB_CSV_V_CS_NOT_RUN,
+           "MCIL entered, unrouted csg: K4 must not read the csg counters, so "
+           "the window answers as 3ext-f did (K4 gate)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 0;
+        c.ccsE = 1; c.pdiDone = 0;
+        ck(v(c) == RB_CSV_V_MCIL_NOT_RUN,
+           "unrouted csg with CoreServices counts set: K3 must not read them "
+           "(K3 gate)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 0;
+        c.pdiDone = 1;
+        ck(v(c) == RB_CSV_V_MCIL_NOT_RUN,
+           "unrouted csg with a populateDeviceInfo return set: K1 must not "
+           "read it (K1 gate)");
+    }
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 0;
+        c.ccsE = 1; c.ccsDone = 2;
+        ck(v(c) == RB_CSV_V_MCIL_NOT_RUN,
+           "unrouted csg with a CoreServices return count set: K2 must not "
+           "read it (K2 gate)");
+    }
+    /* The window answers 5 when the csg routes are absent, as before. */
+    {
+        rb_csv_counts c = {0};
+        c.routed = 1; c.logE = 1; c.fmE = 1; c.csgRouted = 0;
+        ck(v(c) == RB_CSV_V_MCIL_NOT_RUN,
+           "csgRouted 0 keeps 3ext-f's MCIL_NOT_RUN as the fallback");
+    }
+
+    /* ================= 3ext-g: the pointer bounds ============================
+     * rule 19: a NULL check is not a pointer check. These pin the floors the
+     * 0x118 read depends on, in the sense the read needs them (heap bounded
+     * below; the vtable band bounded both ways, the whole slot inside it). */
+    {
+        ck(!rb_csg_heap_ok(0), "NULL is not a heap object (rule 19)");
+        ck(rb_csg_heap_ok(0xffffff8000000000ULL),
+           "the kalloc floor itself is a heap object");
+        ck(!rb_csg_heap_ok(0xffffff7f80000000ULL),
+           "a kext text address is not a heap object");
+        ck(!rb_csg_heap_ok(0xffffff8000000004ULL),
+           "a misaligned heap pointer is refused");
+    }
+    {
+        ck(!rb_csg_vtable_ok(0), "NULL vtable refused");
+        ck(rb_csg_vtable_ok(0xffffff7f80000000ULL),
+           "the bottom of the kext band is a vtable");
+        ck(!rb_csg_vtable_ok(0xffffff7f7ffffff8ULL),
+           "below the kext band is refused");
+        ck(!rb_csg_vtable_ok(0xffffff8000000000ULL),
+           "the kalloc floor is not a vtable");
+        ck(!rb_csg_vtable_ok(0xffffff7fffffff00ULL),
+           "a vtable whose 0x118 slot would cross the kalloc floor is refused");
+        ck(!rb_csg_vtable_ok(0xffffffffffffff00ULL),
+           "a vtable near the top of the address space is refused: vt+0x11f "
+           "wraps to a small value, so only the vt < kalloc floor term stops it");
+    }
+    {
+        ck(RB_CSG_F118_SLOT == 0x118ULL,
+           "the vcall slot is 0x118 (bf9f9b5)");
+        ck(RB_CSG_OBJ_OFFSET == 0x78f8ULL,
+           "the object is at +0x78f8 (bf9f9ab)");
     }
 
     if (fails == 0) { printf("csvstages: ok\n"); }

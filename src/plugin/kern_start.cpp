@@ -10543,6 +10543,13 @@ static t_rbCsvObj orig_csv_ppl  = nullptr;
 static t_rbCsvObj orig_csv_dal  = nullptr;
 static t_rbCsvCur orig_csv_cur  = nullptr;
 
+/* 3ext-g: populateDeviceInfo(DeviceInfo*) returns a 32-bit IOReturn (start
+ * tests eax), and createControllerCoreServices is the Navi21 override, called
+ * through vtable slot 0xa78 (base start, bf9f935). */
+using t_rbCsgPdi = uint32_t (*)(void *, void *);
+static t_rbCsgPdi orig_csg_pdi = nullptr;
+static t_rbCsvCS  orig_csg_ccs = nullptr;
+
 static rb_csv_counts g_csv;
 
 static void rbgpu_csv_publish(void) {
@@ -10561,6 +10568,10 @@ static void rbgpu_csv_null(const void *ret, uint32_t *nulls, const char *key) {
 
 static uint32_t hooked_csv_cs(void *self) {
     rbgpu_diag_set_num("csv_calls", ++g_csv.csE);
+    /* Published on ENTRY as well (3ext-g): the header comment promises that a
+     * wedge inside CS reads as CS_NOT_RETURNED, and without this publish the
+     * last verdict is the stale one from the stage before it. */
+    rbgpu_csv_publish();
     const uint32_t ret = orig_csv_cs(self);
     g_csv.csRet = ret;
     rbgpu_diag_set_num("csv_ret", static_cast<uint64_t>(ret & 0xffffffffL));
@@ -10631,6 +10642,78 @@ static void *hooked_csv_cur(uint8_t i, void *ctrl) {
     rbgpu_csv_null(ret, &g_csv.curN, "csv_curnull");
     rbgpu_csv_publish();
     return ret;
+}
+
+/* 3ext-g, the 0x118 window (B8). Base start (bf9f9ab) loads the object at
+ * this+0x78f8, reads its vtable and calls slot 0x118. This reads the same three
+ * things without calling anything: the object pointer, the vtable pointer and
+ * the slot value. Pointers read from memory this code did not allocate are
+ * bounded BEFORE each dereference (rule 19), and a refusal publishes the raw
+ * value it refused. `self` is the controller the framework passed in, not a
+ * value read from memory, so it is not bounded. The slot's return value is
+ * NOT read: nothing here calls it. */
+static void rbgpu_csg_read_f118(void *self) {
+    const uint64_t objp = *reinterpret_cast<const uint64_t *>(
+        reinterpret_cast<const uint8_t *>(self) + RB_CSG_OBJ_OFFSET);
+    rbgpu_diag_set_num("csg_objp", objp);
+    if (objp == 0u) {
+        rbgpu_diag_set_num("csg_f118st", RB_CSG_ST_OBJ_NULL);
+        return;
+    }
+    if (!rb_csg_heap_ok(objp)) {
+        rbgpu_diag_set_num("csg_f118st", RB_CSG_ST_OBJ_REFUSED);
+        return;
+    }
+    const uint64_t vt = *reinterpret_cast<const uint64_t *>(objp);
+    rbgpu_diag_set_num("csg_vt", vt);
+    if (!rb_csg_vtable_ok(vt)) {
+        rbgpu_diag_set_num("csg_f118st", RB_CSG_ST_VT_REFUSED);
+        return;
+    }
+    const uint64_t slot = *reinterpret_cast<const uint64_t *>(vt + RB_CSG_F118_SLOT);
+    rbgpu_diag_set_num("csg_f118", slot);
+    rbgpu_diag_set_num("csg_f118st", RB_CSG_ST_OK);
+}
+
+static uint32_t hooked_csg_pdi(void *self, void *info) {
+    rbgpu_diag_set_num("csg_pdi", ++g_csv.pdiE);
+    rbgpu_csv_publish();  /* on entry: a wedge inside reads as entered */
+    const uint32_t ret = orig_csg_pdi(self, info);
+    g_csv.pdiRet = ret;
+    rbgpu_diag_set_num("csg_pdiret", static_cast<uint64_t>(ret & 0xffffffffL));
+    rbgpu_diag_set_num("csg_pdidone", ++g_csv.pdiDone);
+    rbgpu_csv_publish();
+    return ret;
+}
+
+static uint32_t hooked_csg_ccs(void *self) {
+    rbgpu_diag_set_num("csg_ccs", ++g_csv.ccsE);
+    rbgpu_csv_publish();  /* on entry, as hooked_csg_pdi */
+    const uint32_t ret = orig_csg_ccs(self);
+    g_csv.ccsRet = ret;
+    rbgpu_diag_set_num("csg_ccsret", static_cast<uint64_t>(ret & 0xffffffffL));
+    rbgpu_diag_set_num("csg_ccsdone", ++g_csv.ccsDone);
+    rbgpu_csg_read_f118(self);
+    rbgpu_csv_publish();
+    return ret;
+}
+
+/* Every 3ext-g key is written at route time, in BOTH outcomes (rule 14): an
+ * unpublished key reads as 0xffffffff, which is indistinguishable from a
+ * reading. `routed` is 1 only when the route stood. */
+static void rbgpu_csg_seed(uint64_t routed) {
+    rbgpu_diag_set_num("csg_routed", routed);
+    rbgpu_diag_set_num("csg_ccsbase_routed", 0);
+    rbgpu_diag_set_num("csg_pdi", 0);
+    rbgpu_diag_set_num("csg_pdidone", 0);
+    rbgpu_diag_set_num("csg_pdiret", 0);
+    rbgpu_diag_set_num("csg_ccs", 0);
+    rbgpu_diag_set_num("csg_ccsdone", 0);
+    rbgpu_diag_set_num("csg_ccsret", 0);
+    rbgpu_diag_set_num("csg_objp", 0);
+    rbgpu_diag_set_num("csg_vt", 0);
+    rbgpu_diag_set_num("csg_f118", 0);
+    rbgpu_diag_set_num("csg_f118st", RB_CSG_ST_NOTREAD);
 }
 
 __attribute__((noinline))
@@ -10891,6 +10974,39 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                   "aborts CANNOT be read this boot. Nothing is broken by this; "
                   "the measurement is simply absent.");
         rbgpu_diag_set_num("csv_routed", 0);
+    }
+    rbgpu_csv_publish();
+
+    /* 3ext-g: the window between createFeatureManager and createMCILHelper.
+     * A SEPARATE routeMultiple, not added to the csv list above, so a refusal
+     * here cannot take 3ext-f's nine routes down with it. Rule 1: both symbols
+     * are DEFINED in this image (nm -m). There is NO base-class
+     * createControllerCoreServices symbol, only the five per-ASIC overrides, so
+     * only Navi21's is routed and csg_ccsbase_routed is published as 0. Rule 2:
+     * no rel8/rel32 in either prologue's first five bytes (populateDeviceInfo
+     * bf9fdd2: 55 48 89 e5 41; Navi21 CoreServices bf5e6d0: 55 48 89 e5 41).
+     * Rule 3: neither symbol is routed anywhere else in src/ or tools/. */
+    rbgpu_csg_seed(0);
+    KernelPatcher::RouteRequest csg[] = {
+        { "__ZN34AMDRadeonX6000_AmdRadeonController18populateDeviceInfoEPNS_10DeviceInfoE",
+          hooked_csg_pdi, orig_csg_pdi },
+        { "__ZN40AMDRadeonX6000_AmdRadeonControllerNavi2128createControllerCoreServicesEv",
+          hooked_csg_ccs, orig_csg_ccs },
+    };
+    if (patcher.routeMultiple(id, csg, 2, address, size)) {
+        g_csv.csgRouted = 1;
+        /* Only the flag here. The counters were seeded to 0 BEFORE the route
+         * went live; re-seeding now could erase a hook that already fired. */
+        rbgpu_diag_set_num("csg_routed", 1);
+        rbgpu_log("3ext-g: routed populateDeviceInfo and Navi21 "
+                  "createControllerCoreServices - the window between the "
+                  "feature manager and MCIL is readable this boot");
+    } else {
+        patcher.clearError();
+        g_csv.csgRouted = 0;
+        rbgpu_log("3ext-g: FAILED to route populateDeviceInfo / CoreServices - "
+                  "the window verdict falls back to 3ext-f's. Nothing is broken "
+                  "by this; the measurement is simply absent.");
     }
     rbgpu_csv_publish();
 
