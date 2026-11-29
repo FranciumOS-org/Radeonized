@@ -254,4 +254,131 @@ static inline uint32_t rb_csv_verdict(const rb_csv_counts *c) {
     return RB_CSV_V_NOTHING;
 }
 
+/* ===== 3ext-h: the four fields of Navi21's createControllerCoreServices ====
+ *
+ * The CoreServices bail (csg_ccsret 0xE00002C9, boot 641) has four NULL guards,
+ * and its result cannot say which one fired. The fields are stored in this
+ * order on the success path, each UNCONDITIONALLY before its guard is tested:
+ *
+ *   path 0  +0x78f8  createDeviceMemoryManager   G1  bf5e6f3 store, bf5e6fd test
+ *   path 1  +0x78f0  createRegisterAccess        G2  bf5e76a store, bf5e774 test
+ *   path 2  +0x7908  createBiosParser            G3  bf5e7a3 store, bf5e7ad test
+ *   path 3  +0x7900  createAsicInfo              G4  bf5e7b7 store, bf5e7c6 cmov
+ *
+ * So a field the call REACHED is stored by it, and a bail at guard b leaves
+ * every later field unreached. The hook reads the four fields BEFORE the
+ * original and AFTER it: the fields are outside initializeInternals' cleared
+ * range, so an exit read alone cannot tell a store from pre-existing contents.
+ * `chg` (exit != entry) is the store test; the guard tests use the exit value.
+ *
+ * A field that did NOT change was either not reached or stored the same value.
+ * The derivation below resolves that with the path order, and names the
+ * states the path cannot produce as CONTAMINATED (rule 20).
+ *
+ * The field values are only compared and classified, never dereferenced. The
+ * controller `this` is the only pointer the hook dereferences, and it is bounded
+ * by rb_csg_heap_ok before the first read. */
+#define RB_CSH_OFF_F8   0x78f8ULL   /* path 0, G1 */
+#define RB_CSH_OFF_F0   0x78f0ULL   /* path 1, G2 */
+#define RB_CSH_OFF_G8   0x7908ULL   /* path 2, G3 */
+#define RB_CSH_OFF_G0   0x7900ULL   /* path 3, G4 */
+
+/* Per-read class of a field value. Refusal publishes the raw value beside it
+ * (the hook does that); the class itself is the code (rule 14). */
+#define RB_CSH_C_NOTREAD  0u   /* the read did not run                    */
+#define RB_CSH_C_NULL     1u   /* zero: the creator returned NULL         */
+#define RB_CSH_C_OK       2u   /* a kalloc'd pointer, 8-aligned           */
+#define RB_CSH_C_REFUSED  3u   /* non-zero and not a kalloc pointer       */
+
+/* csh_<field>st packs both reads: entry class * 4 + exit class. Decode as
+ * `st >> 2` (entry) and `st & 3` (exit). A seeded 0 is NOTREAD / NOTREAD. */
+#define RB_CSH_ST(entc, exitc) ((uint32_t)((entc) * 4u + (exitc)))
+
+/* csh_stage: which guard the call stopped at, or why no guard can be named.
+ * 0 is never published by the hook; it is the seed (rule 14). */
+#define RB_CSH_S_UNSET        0u   /* seeded at route time, hook never returned */
+#define RB_CSH_S_NOTRET       1u   /* CoreServices entered, no exit reads yet   */
+#define RB_CSH_S_CTL_REFUSED  2u   /* the controller `this` is not a heap object */
+#define RB_CSH_S_OK           3u   /* all four stored, all non-NULL, return 0   */
+#define RB_CSH_S_G1           4u   /* DMM NULL: bail at +0x78f8                 */
+#define RB_CSH_S_G2           5u   /* RegisterAccess NULL: bail at +0x78f0      */
+#define RB_CSH_S_G3           6u   /* BiosParser NULL: bail at +0x7908          */
+#define RB_CSH_S_G4           7u   /* AsicInfo NULL: bail at +0x7900            */
+#define RB_CSH_S_REFUSED      8u   /* a reached field holds a non-pointer value;
+                                      the guard is still decidable but the stage
+                                      is not named, so no guard is claimed      */
+#define RB_CSH_S_CONTAM       9u   /* the readings cannot both be true          */
+
+typedef struct {
+    uint32_t chg;    /* 1 when exit != entry, both reads having run          */
+    uint32_t entc;   /* RB_CSH_C_* of the entry read                         */
+    uint32_t exitc;  /* RB_CSH_C_* of the exit read                          */
+} rb_csh_field;
+
+/* rb_csh_class: classify a field value. Bounded below by the kalloc floor, the
+ * same test as the controller pointer (rule 19: a NULL check is not a pointer
+ * check, so the non-zero case must still pass the floor). */
+static inline uint32_t rb_csh_class(uint64_t v) {
+    if (v == 0u) { return RB_CSH_C_NULL; }
+    if (rb_csg_heap_ok(v)) { return RB_CSH_C_OK; }
+    return RB_CSH_C_REFUSED;
+}
+
+/* rb_csh_stage: the verdict. `ctlOk` is rb_csg_heap_ok(controller). `ccsRet`
+ * is the CoreServices return, 0 or the bail code. `f` is in PATH order. */
+static inline uint32_t rb_csh_stage(uint32_t ctlOk, uint32_t ccsRet,
+                                    const rb_csh_field f[4]) {
+    uint32_t nNot = 0u;
+    uint32_t j;
+    uint32_t m = 0u;
+    uint32_t b = 4u;      /* the first NULL exit, 4 = none */
+    uint32_t hasRef = 0u;
+
+    if (!ctlOk) { return RB_CSH_S_CTL_REFUSED; }                          /* H1 */
+
+    for (j = 0u; j < 4u; j++) {                                           /* H2 */
+        if (f[j].exitc == RB_CSH_C_NOTREAD) { nNot++; }
+        if (f[j].entc == RB_CSH_C_NOTREAD && f[j].exitc != RB_CSH_C_NOTREAD) {
+            return RB_CSH_S_CONTAM;                                       /* H3 */
+        }
+    }
+    if (nNot == 4u) { return RB_CSH_S_NOTRET; }                           /* H4 */
+    if (nNot != 0u) { return RB_CSH_S_CONTAM; }                           /* H5 */
+
+    if (ccsRet != 0u && ccsRet != RB_CSV_IORET_BAIL) {                    /* H6 */
+        return RB_CSH_S_CONTAM;
+    }
+
+    while (m < 4u && f[m].chg) { m++; }                                   /* H7 */
+    for (j = m; j < 4u; j++) {
+        if (f[j].chg) { return RB_CSH_S_CONTAM; }
+    }
+
+    for (j = 0u; j < 4u; j++) {
+        if (b == 4u && f[j].exitc == RB_CSH_C_NULL) { b = j; }
+    }
+
+    if (ccsRet == 0u) {                                                   /* H8 */
+        if (m != 4u) { return RB_CSH_S_CONTAM; }
+        for (j = 0u; j < 4u; j++) {                                       /* H9 */
+            if (f[j].exitc == RB_CSH_C_NULL) { return RB_CSH_S_CONTAM; }
+            if (f[j].exitc == RB_CSH_C_REFUSED) { hasRef = 1u; }
+        }
+        return hasRef ? RB_CSH_S_REFUSED : RB_CSH_S_OK;
+    }
+
+    if (b == 4u) { return RB_CSH_S_CONTAM; }                              /* H10 */
+    for (j = 0u; j < b; j++) {                                            /* H11 */
+        if (!f[j].chg) { return RB_CSH_S_CONTAM; }
+    }
+    for (j = b + 1u; j < 4u; j++) {                                       /* H12 */
+        if (f[j].chg) { return RB_CSH_S_CONTAM; }
+    }
+    for (j = 0u; j < b; j++) {                                            /* H13 */
+        if (f[j].exitc == RB_CSH_C_REFUSED) { hasRef = 1u; }
+    }
+    if (hasRef) { return RB_CSH_S_REFUSED; }
+    return RB_CSH_S_G1 + b;                                               /* H14 */
+}
+
 #endif /* RB_CSVSTAGES_H */

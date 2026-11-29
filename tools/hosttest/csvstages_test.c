@@ -478,6 +478,158 @@ int csvstages_tests(void) {
            "the object is at +0x78f8 (bf9f9ab)");
     }
 
+    /* ================= 3ext-h: the CoreServices field derivation ============
+     * Each case is a state the path can produce, or one it cannot. Fields are in
+     * PATH order: [0] +0x78f8 G1, [1] +0x78f0 G2, [2] +0x7908 G3, [3] +0x7900 G4.
+     * `chg` is exit != entry. A NULL entry with a NULL exit is chg 0: the call
+     * stored NULL over NULL, which is the case the derivation has to resolve. */
+    {
+        const uint32_t N = RB_CSH_C_NULL, O = RB_CSH_C_OK, R = RB_CSH_C_REFUSED;
+        const uint32_t X = RB_CSH_C_NOTREAD;
+        const uint32_t BAIL = RB_CSV_IORET_BAIL;
+        rb_csh_field f[4];
+#define CSH_SET(a,b,c,d) do { \
+            rb_csh_field t_[4] = { a, b, c, d }; \
+            for (int k_ = 0; k_ < 4; k_++) { f[k_] = t_[k_]; } } while (0)
+#define CSH_F(chg_, ent_, exi_) ((rb_csh_field){ (chg_), (ent_), (exi_) })
+
+        /* success: every field stored, every exit non-NULL, CS returns 0 */
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O));
+        ck(rb_csh_stage(1, 0, f) == RB_CSH_S_OK,
+           "success: all four stored and non-NULL, return 0, is OK");
+
+        /* G1: the DMM returned NULL over a NULL entry (chg 0), or over garbage */
+        CSH_SET(CSH_F(0,N,N), CSH_F(0,N,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G1,
+           "bail at G1: +0x78f8 NULL over NULL, later fields unreached");
+        CSH_SET(CSH_F(1,O,N), CSH_F(0,N,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G1,
+           "bail at G1: +0x78f8 changed to NULL, later fields unreached");
+
+        /* G2: RegisterAccess NULL, after a non-NULL DMM store */
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G2,
+           "bail at G2: +0x78f0 NULL, DMM stored non-NULL, later unreached");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,O,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G2,
+           "bail at G2: +0x78f0 changed to NULL from a garbage entry");
+
+        /* G3: BiosParser NULL, after two non-NULL stores */
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G3,
+           "bail at G3: +0x7908 NULL after two non-NULL stores");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G3,
+           "bail at G3: +0x7908 NULL over NULL (chg 0), later unreached");
+
+        /* G4: AsicInfo NULL, after three non-NULL stores */
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,O,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G4,
+           "bail at G4: +0x7900 changed to NULL after three non-NULL stores");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G4,
+           "bail at G4: +0x7900 NULL over NULL (chg 0)");
+
+        /* CONTAMINATED: the states the path cannot produce */
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_CONTAM,
+           "ccsRet nonzero but all four changed and non-NULL is CONTAMINATED");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,N));
+        ck(rb_csh_stage(1, 0, f) == RB_CSH_S_CONTAM,
+           "ccsRet 0 with a NULL exit is CONTAMINATED: success has no NULL");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(0,O,O));
+        ck(rb_csh_stage(1, 0, f) == RB_CSH_S_CONTAM,
+           "success with an unchanged last field is CONTAMINATED (a fresh "
+           "allocation cannot equal its entry)");
+        CSH_SET(CSH_F(0,O,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O));
+        ck(rb_csh_stage(1, 0, f) == RB_CSH_S_CONTAM,
+           "a later field changed while +0x78f8 did not is CONTAMINATED");
+        CSH_SET(CSH_F(0,O,O), CSH_F(0,N,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_CONTAM,
+           "bail with an unchanged +0x78f8 that is non-NULL and no changed "
+           "field is CONTAMINATED: a bail needs a NULL store");
+        CSH_SET(CSH_F(1,N,O), CSH_F(0,N,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_G2,
+           "bail with a NULL that is unchanged at +0x78f0 (NULL over NULL) is G2");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,N), CSH_F(1,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_CONTAM,
+           "a field changed after the first NULL exit is CONTAMINATED");
+        CSH_SET(CSH_F(0,O,O), CSH_F(0,N,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_CONTAM,
+           "an unchanged non-NULL +0x78f8 before a NULL +0x78f0 is CONTAMINATED: "
+           "the earlier store must have happened to reach G2");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O));
+        ck(rb_csh_stage(1, 0xE00002BCu, f) == RB_CSH_S_CONTAM,
+           "a CoreServices return that is neither 0 nor the bail code is CONTAMINATED");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,O,N));
+        ck(rb_csh_stage(1, 0xE00002BCu, f) == RB_CSH_S_CONTAM,
+           "a G4 bail carrying the createLinks code is CONTAMINATED: CS only returns the bail constant");
+
+        /* REFUSED: a reached field holds a non-pointer; the stage is not named */
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,R), CSH_F(1,N,O), CSH_F(1,N,O));
+        ck(rb_csh_stage(1, 0, f) == RB_CSH_S_REFUSED,
+           "success with a refused (non-pointer) exit is REFUSED, not OK");
+        CSH_SET(CSH_F(1,N,R), CSH_F(1,N,N), CSH_F(0,N,N), CSH_F(0,N,N));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_REFUSED,
+           "a refused exit before the NULL is REFUSED, not G2");
+
+        /* NOTREAD: the entry/exit reads are not both present */
+        CSH_SET(CSH_F(0,O,X), CSH_F(0,O,X), CSH_F(0,O,X), CSH_F(0,O,X));
+        ck(rb_csh_stage(1, 0, f) == RB_CSH_S_NOTRET,
+           "all four exit reads not run is NOTRET (CS entered, not returned)");
+        CSH_SET(CSH_F(1,X,O), CSH_F(1,X,O), CSH_F(1,X,O), CSH_F(1,X,O));
+        ck(rb_csh_stage(1, 0, f) == RB_CSH_S_CONTAM,
+           "an entry read not run with the exit read run is CONTAMINATED");
+        CSH_SET(CSH_F(1,N,O), CSH_F(1,N,O), CSH_F(1,N,N), CSH_F(0,X,X));
+        ck(rb_csh_stage(1, BAIL, f) == RB_CSH_S_CONTAM,
+           "a partial exit read (one NOTREAD) is CONTAMINATED: the exit reads are one block");
+
+        /* controller `this` not a heap object */
+        CSH_SET(CSH_F(0,X,X), CSH_F(0,X,X), CSH_F(0,X,X), CSH_F(0,X,X));
+        ck(rb_csh_stage(0, 0, f) == RB_CSH_S_CTL_REFUSED,
+           "a controller that fails the heap bound is CTL_REFUSED");
+#undef CSH_F
+#undef CSH_SET
+    }
+    {
+        /* the classes: NULL, a kalloc pointer, and two refusals */
+        ck(rb_csh_class(0) == RB_CSH_C_NULL, "zero is NULL");
+        ck(rb_csh_class(0xffffff8000000000ULL) == RB_CSH_C_OK,
+           "the kalloc floor is an OK pointer");
+        ck(rb_csh_class(0xffffff8000000008ULL) == RB_CSH_C_OK,
+           "an aligned kalloc pointer is OK");
+        ck(rb_csh_class(0xffffff7ffffffff8ULL) == RB_CSH_C_REFUSED,
+           "a value just below the kalloc floor is REFUSED, not OK (rule 19)");
+        ck(rb_csh_class(0xffffff7f80000000ULL) == RB_CSH_C_REFUSED,
+           "a kext text address is REFUSED");
+        ck(rb_csh_class(0xffffff8000000004ULL) == RB_CSH_C_REFUSED,
+           "a misaligned pointer is REFUSED");
+        ck(rb_csh_class(1ULL) == RB_CSH_C_REFUSED, "a small non-zero value is REFUSED");
+    }
+    {
+        ck(RB_CSH_ST(RB_CSH_C_OK, RB_CSH_C_NULL) == 9u,
+           "st packs entry * 4 + exit: OK/NULL is 9");
+        ck(RB_CSH_ST(RB_CSH_C_NOTREAD, RB_CSH_C_NOTREAD) == 0u,
+           "the seed 0 is NOTREAD/NOTREAD");
+        ck(RB_CSH_OFF_F8 == 0x78f8ULL && RB_CSH_OFF_F0 == 0x78f0ULL &&
+           RB_CSH_OFF_G8 == 0x7908ULL && RB_CSH_OFF_G0 == 0x7900ULL,
+           "the four field offsets are the ones the disassembly stores to");
+    }
+    {
+        const uint32_t codes[] = {
+            RB_CSH_S_UNSET, RB_CSH_S_NOTRET, RB_CSH_S_CTL_REFUSED, RB_CSH_S_OK,
+            RB_CSH_S_G1, RB_CSH_S_G2, RB_CSH_S_G3, RB_CSH_S_G4,
+            RB_CSH_S_REFUSED, RB_CSH_S_CONTAM,
+        };
+        int distinct = 1;
+        for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+            for (unsigned j = i + 1; j < sizeof(codes) / sizeof(codes[0]); j++) {
+                if (codes[i] == codes[j]) { distinct = 0; }
+            }
+        }
+        ck(distinct, "csh_stage codes are distinct");
+    }
+
     if (fails == 0) { printf("csvstages: ok\n"); }
     return fails;
 }
