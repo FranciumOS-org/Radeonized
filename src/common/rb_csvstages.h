@@ -42,14 +42,67 @@
  * `csRet` is a return value only when `csDone` is non-zero: an unset csRet is
  * otherwise indistinguishable from success.
  *
- * WHAT IS NOT MEASURED. populateDeviceInfo, the CoreServices vcall, the 0x118
- * check, and readProjectName / the 0x120 vcall are not routed. A verdict that
- * names one of those windows names a WINDOW, not a function.
+ * 3ext-g: THE WINDOW BETWEEN createFeatureManager AND createMCILHelper, NARROWED.
+ * Boot 640 read csv_mcil 0 with both upstream creators clean, so the abort is in
+ * base start's three guards in that window (build/re/3ext-f-createlinks-xref.md,
+ * section 6, B6-B8). Measured now, in the same file's counters:
+ *
+ *   populateDeviceInfo (base, direct call)      csg_pdi / csg_pdidone / csg_pdiret
+ *     bf9f79e  je -> success; nonzero bails (B6)
+ *   createControllerCoreServices (Navi21, vcall 0xa78)
+ *                                               csg_ccs / csg_ccsdone / csg_ccsret
+ *     bf9f93d  je -> success; nonzero bails (B7)
+ *   the 0x118 check (B8). NOT A FIELD OF THIS: bf9f9ab loads 0x78f8(%rbx), then
+ *     calls slot 0x118 of THAT OBJECT. The object is written by the Navi21
+ *     CoreServices at bf5e6f3 (createDeviceMemoryManager). Its return value is
+ *     not measured: no routed function, no return to read. What is measured is
+ *     the object pointer and its vtable slot, read through bounds checks.
+ *
+ * Between CoreServices returning zero and createMCILHelper there is NO code
+ * but the 0x118 vcall and its guard (bf9f93d -> bf9f9ab -> bf9f9bd -> bf9fa23),
+ * so `ccsRet == 0` with MCIL never entered is the B8 reading, not a
+ * contradiction. A contradiction is `ccsRet != 0` with MCIL entered.
+ *
+ * WHAT IS NOT MEASURED. readProjectName / the 0x120 vcall, and the 0x118
+ * call's return value. A verdict naming those names a WINDOW, not a function.
  */
 #ifndef RB_CSVSTAGES_H
 #define RB_CSVSTAGES_H
 
 #include <stdint.h>
+
+/* Kernel pointer floors, the same two rb_fbstubs.h uses (rule 19). A heap
+ * object is bounded BELOW by the kalloc floor. A kext vtable is bounded to the
+ * band [kext floor, kalloc floor): the inverse of the text check's sense, since
+ * a heap value must be above the floor and a text value below it. There is no
+ * established ceiling for kalloc'd memory, so none is applied. */
+#define RB_CSG_HEAP_FLOOR   0xffffff8000000000ULL
+#define RB_CSG_TEXT_FLOOR   0xffffff7f80000000ULL
+/* The vcall at bf9f9b5 is `callq *0x118(%rax)` on the object at +0x78f8. */
+#define RB_CSG_F118_SLOT    0x118ULL
+#define RB_CSG_OBJ_OFFSET   0x78f8ULL
+
+/* csg_f118st: what the 0x118 read reached. Each value is distinct from every
+ * valid pointer, and a refusal also publishes the raw value it refused. */
+#define RB_CSG_ST_NOTREAD      0u  /* the read never ran (CoreServices not returned) */
+#define RB_CSG_ST_OK           1u  /* slot value read and published                  */
+#define RB_CSG_ST_OBJ_NULL     2u  /* the object pointer at +0x78f8 is NULL          */
+#define RB_CSG_ST_OBJ_REFUSED  3u  /* object pointer below the kalloc floor          */
+#define RB_CSG_ST_VT_REFUSED   4u  /* vtable pointer outside the kext band          */
+
+/* rb_csg_heap_ok: a kalloc'd object pointer. Bounded below only (see above). */
+static inline int rb_csg_heap_ok(uint64_t v) {
+    return v >= RB_CSG_HEAP_FLOOR && (v & 7u) == 0u;
+}
+/* rb_csg_vtable_ok: a kext vtable. The whole slot must sit inside the band, so
+ * `vt + 0x118 + 7` is checked as well as `vt`: a vtable at the top of the band
+ * would otherwise read its slot across the kalloc floor. */
+static inline int rb_csg_vtable_ok(uint64_t vt) {
+    return vt >= RB_CSG_TEXT_FLOOR
+        && vt < RB_CSG_HEAP_FLOOR
+        && (vt & 7u) == 0u
+        && vt + RB_CSG_F118_SLOT + 7u < RB_CSG_HEAP_FLOOR;
+}
 
 /* Every bail in Navi21's createControllerServices returns this, because r14d
  * is loaded with it before the first guard (bf5e7fa). createLinks's own
@@ -82,10 +135,39 @@
 #define RB_CSV_V_CS_BAILED      13u  /* every creator clean, CS returned non-zero */
 #define RB_CSV_V_NOTHING        14u  /* every creator clean, CS returned zero   */
 #define RB_CSV_V_CONTAMINATED   15u  /* the counts contradict the path          */
+/* 3ext-g: the three windows of base start between createFeatureManager and
+ * createMCILHelper. Reached only when csgRouted is 1; with it 0, the window
+ * answers 5 as before. Each is a stage that was ENTERED or a return that was
+ * recorded, so none is a bare "not run" (rule 14). */
+#define RB_CSV_V_PDI_NOT_ENTERED 16u /* upstream clean, populateDeviceInfo never
+                                        entered. No guard lies between them, so
+                                        this is a publish in transit or a path
+                                        the disassembly does not show           */
+#define RB_CSV_V_PDI_NOT_RETURNED 17u /* populateDeviceInfo entered, no return  */
+#define RB_CSV_V_PDI_BAILED      18u /* populateDeviceInfo returned non-zero (B6) */
+#define RB_CSV_V_CCS_NOT_ENTERED 19u /* populateDeviceInfo returned zero and the
+                                        CoreServices vcall never entered our
+                                        hook. No guard lies between them: the
+                                        vtable slot went elsewhere, or a publish
+                                        is in transit                          */
+#define RB_CSV_V_CCS_NOT_RETURNED 20u /* CoreServices entered, no return          */
+#define RB_CSV_V_CCS_BAILED      21u /* CoreServices returned non-zero (B7)      */
+#define RB_CSV_V_F118_ELIMINATED 22u /* CoreServices returned zero and MCIL never
+                                        entered: the 0x118 guard (B8) is the ONLY
+                                        code left in the window. Its return is
+                                        NOT measured; this is by elimination, and
+                                        a wedge inside the 0x118 call publishes
+                                        the same state                          */
 
 typedef struct {
     uint32_t routed;      /* 1 = every hook installed, 0 = the route refused */
     uint32_t linkRouted;  /* 1 = 3ext-e's createLinks route is installed     */
+    uint32_t csgRouted;   /* 3ext-g: 1 = populateDeviceInfo and CoreServices
+                             routes installed. The window verdict and the K
+                             contradictions below read only when this is 1  */
+    uint32_t pdiE, pdiDone, pdiRet;  /* populateDeviceInfo: entries, returns,
+                                        last return (masked to 32 bits)      */
+    uint32_t ccsE, ccsDone, ccsRet;  /* createControllerCoreServices (Navi21) */
     uint32_t logE,  logN;     /* createAmdLogger           */
     uint32_t fmE,   fmN;      /* createFeatureManager      */
     uint32_t mcilE, mcilN;    /* createMCILHelper          */
@@ -97,6 +179,22 @@ typedef struct {
     uint32_t curE,  curN;     /* createCursor              */
     uint32_t linkE;           /* createLinks entries       */
 } rb_csv_counts;
+
+/* The window between createFeatureManager and createMCILHelper, for a boot
+ * where the 3ext-g routes stand. Called only when no CS-stage counter moved and
+ * MCIL was never entered, so every guard tested here is one the path reaches.
+ * Each finding is the FIRST guard whose entry or return is missing, in path
+ * order. The order matters: a later guard cannot be reached past an earlier
+ * one, so reporting the later one would name a window that was never open. */
+static inline uint32_t rb_csv_csg_window(const rb_csv_counts *c) {
+    if (c->pdiE == 0u)                  { return RB_CSV_V_PDI_NOT_ENTERED; }   /* W1 */
+    if (c->pdiDone == 0u)               { return RB_CSV_V_PDI_NOT_RETURNED; }  /* W2 */
+    if (c->pdiRet != 0u)                { return RB_CSV_V_PDI_BAILED; }        /* W3 */
+    if (c->ccsE == 0u)                  { return RB_CSV_V_CCS_NOT_ENTERED; }   /* W4 */
+    if (c->ccsDone == 0u)               { return RB_CSV_V_CCS_NOT_RETURNED; }  /* W5 */
+    if (c->ccsRet != 0u)                { return RB_CSV_V_CCS_BAILED; }        /* W6 */
+    return RB_CSV_V_F118_ELIMINATED;                                           /* W7 */
+}
 
 /* Each guard line carries its tag, so a break-it sweep can remove exactly one
  * (rule 48). Each guard is one line for the same reason. */
@@ -123,12 +221,28 @@ static inline uint32_t rb_csv_verdict(const rb_csv_counts *c) {
     if (c->csDone != 0u && c->csRet == 0u && anyNull) { return RB_CSV_V_CONTAMINATED; } /* G13 */
     if (c->linkRouted && c->csDone != 0u && !anyNull && c->linkE == 0u) { return RB_CSV_V_CONTAMINATED; } /* G14 */
     if (c->curN != 0u && c->linkE != 0u) { return RB_CSV_V_CONTAMINATED; }          /* G15 */
+    /* 3ext-g contradictions. Every one holds at ANY publish, not only the last:
+     * entries are counted before their originals run and returns after, and
+     * each hook publishes after its own counter moves. So none can be tripped
+     * by a verdict that was published between two stages. Gated on csgRouted
+     * because an unrouted counter stays 0, and K5 would then fire on every boot
+     * where MCIL ran. */
+    if (c->csgRouted && c->pdiDone > c->pdiE) { return RB_CSV_V_CONTAMINATED; }     /* K1 */
+    if (c->csgRouted && c->ccsDone > c->ccsE) { return RB_CSV_V_CONTAMINATED; }     /* K2 */
+    if (c->csgRouted && c->ccsE != 0u && (c->pdiDone == 0u || c->pdiRet != 0u)) {
+        return RB_CSV_V_CONTAMINATED;                                               /* K3 */
+    }
+    if (c->csgRouted && c->mcilE != 0u && (c->ccsDone == 0u || c->ccsRet != 0u)) {
+        return RB_CSV_V_CONTAMINATED;                                               /* K4 */
+    }
 
     if (c->logE == 0u) { return RB_CSV_V_NOT_RUN; }                                  /* G16 */
     if (c->logN != 0u) { return RB_CSV_V_LOG_NULL; }                                 /* G17 */
     if (c->fmN != 0u) { return RB_CSV_V_FM_NULL; }                                   /* G18 */
     if (c->mcilN != 0u) { return RB_CSV_V_MCIL_NULL; }                               /* G19 */
-    if (c->csE == 0u && c->mcilE == 0u) { return RB_CSV_V_MCIL_NOT_RUN; }            /* G20 */
+    if (c->csE == 0u && c->mcilE == 0u) {                                            /* G20 */
+        return c->csgRouted ? rb_csv_csg_window(c) : RB_CSV_V_MCIL_NOT_RUN;
+    }
     if (c->csE == 0u) { return RB_CSV_V_CS_NOT_RUN; }                                /* G21 */
     if (c->gsmN != 0u) { return RB_CSV_V_GSM_NULL; }                                 /* G22 */
     if (c->bmpN != 0u) { return RB_CSV_V_BMP_NULL; }                                 /* G23 */
