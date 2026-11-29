@@ -10686,14 +10686,76 @@ static uint32_t hooked_csg_pdi(void *self, void *info) {
     return ret;
 }
 
+/* 3ext-h: the four fields of createControllerCoreServices, read before and
+ * after the original. Path order (rb_csvstages.h): index 0 = +0x78f8 (G1),
+ * 1 = +0x78f0 (G2), 2 = +0x7908 (G3), 3 = +0x7900 (G4). Field VALUES are
+ * classified and compared, never dereferenced. The controller `this` is the
+ * only pointer dereferenced here, and it is bounded before the first read. */
+static const uint64_t kCshOff[4] = {
+    RB_CSH_OFF_F8, RB_CSH_OFF_F0, RB_CSH_OFF_G8, RB_CSH_OFF_G0 };
+static const char *const kCshEnt[4] = {
+    "csh_f8ent", "csh_f0ent", "csh_g8ent", "csh_g0ent" };
+static const char *const kCshExi[4] = {
+    "csh_f8exi", "csh_f0exi", "csh_g8exi", "csh_g0exi" };
+static const char *const kCshChg[4] = {
+    "csh_f8chg", "csh_f0chg", "csh_g8chg", "csh_g0chg" };
+static const char *const kCshSt[4] = {
+    "csh_f8st", "csh_f0st", "csh_g8st", "csh_g0st" };
+
+static inline uint64_t rbgpu_csh_rd(void *self, uint64_t off) {
+    return *reinterpret_cast<const uint64_t *>(
+        reinterpret_cast<const uint8_t *>(self) + off);
+}
+
+/* One field's four keys. st packs entry and exit classes (RB_CSH_ST). */
+static void rbgpu_csh_publish_field(int i, const rb_csh_field &f,
+                                    uint64_t ent, uint64_t exi) {
+    rbgpu_diag_set_num(kCshEnt[i], ent);
+    rbgpu_diag_set_num(kCshExi[i], exi);
+    rbgpu_diag_set_num(kCshChg[i], f.chg);
+    rbgpu_diag_set_num(kCshSt[i], RB_CSH_ST(f.entc, f.exitc));
+}
+
 static uint32_t hooked_csg_ccs(void *self) {
     rbgpu_diag_set_num("csg_ccs", ++g_csv.ccsE);
+    /* Pre-read. Bounded before the first dereference of `this` (rule 19). */
+    const uint32_t ctlOk = rb_csg_heap_ok(reinterpret_cast<uint64_t>(self)) ? 1u : 0u;
+    uint64_t ent[4] = { 0u, 0u, 0u, 0u };
+    rb_csh_field f[4];
+    for (int i = 0; i < 4; i++) {
+        f[i].chg = 0u;
+        f[i].entc = RB_CSH_C_NOTREAD;
+        f[i].exitc = RB_CSH_C_NOTREAD;
+        if (ctlOk) {
+            ent[i] = rbgpu_csh_rd(self, kCshOff[i]);
+            f[i].entc = rb_csh_class(ent[i]);
+        }
+    }
+    /* Published on entry, with the exit reads marked NOTREAD, so a wedge inside
+     * the original reads as "entered, not returned" (rule 14). */
+    for (int i = 0; i < 4; i++) { rbgpu_csh_publish_field(i, f[i], ent[i], 0u); }
+    rbgpu_diag_set_num("csh_stage", RB_CSH_S_NOTRET);
     rbgpu_csv_publish();  /* on entry, as hooked_csg_pdi */
+
     const uint32_t ret = orig_csg_ccs(self);
     g_csv.ccsRet = ret;
     rbgpu_diag_set_num("csg_ccsret", static_cast<uint64_t>(ret & 0xffffffffL));
     rbgpu_diag_set_num("csg_ccsdone", ++g_csv.ccsDone);
     rbgpu_csg_read_f118(self);
+
+    /* Post-read. Same bound: the controller pointer is unchanged by the call. */
+    uint64_t exi[4] = { 0u, 0u, 0u, 0u };
+    for (int i = 0; i < 4; i++) {
+        f[i].exitc = RB_CSH_C_NOTREAD;
+        f[i].chg = 0u;
+        if (ctlOk) {
+            exi[i] = rbgpu_csh_rd(self, kCshOff[i]);
+            f[i].exitc = rb_csh_class(exi[i]);
+            f[i].chg = (exi[i] != ent[i]) ? 1u : 0u;
+        }
+        rbgpu_csh_publish_field(i, f[i], ent[i], exi[i]);
+    }
+    rbgpu_diag_set_num("csh_stage", rb_csh_stage(ctlOk, ret, f));
     rbgpu_csv_publish();
     return ret;
 }
@@ -10714,6 +10776,15 @@ static void rbgpu_csg_seed(uint64_t routed) {
     rbgpu_diag_set_num("csg_vt", 0);
     rbgpu_diag_set_num("csg_f118", 0);
     rbgpu_diag_set_num("csg_f118st", RB_CSG_ST_NOTREAD);
+    /* 3ext-h: every csh key is seeded, so an unpublished key reads as the seed
+     * (0 = NOTREAD/NOTREAD, stage UNSET), never as a reading (rule 14). */
+    for (int i = 0; i < 4; i++) {
+        rbgpu_diag_set_num(kCshEnt[i], 0);
+        rbgpu_diag_set_num(kCshExi[i], 0);
+        rbgpu_diag_set_num(kCshChg[i], 0);
+        rbgpu_diag_set_num(kCshSt[i], RB_CSH_ST(RB_CSH_C_NOTREAD, RB_CSH_C_NOTREAD));
+    }
+    rbgpu_diag_set_num("csh_stage", RB_CSH_S_UNSET);
 }
 
 __attribute__((noinline))
