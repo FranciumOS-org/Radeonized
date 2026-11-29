@@ -1283,14 +1283,70 @@ does `testl %eax,%eax / je 0xbf9fb80` **into** `setupHwServices` /
 `copyEFIPropertiesToStubs` / `reportBrandingInformation`, with the fall-through
 logging `!!! Could NOT Create`. `createLinks` is the same shape — success 0,
 `createLink` failure **`0xE00002BC`** — and its caller is
-`createControllerServices()` under `start`, so **`dal_start_ret 1` also
-eliminates "createLink failed"**. The whole chain **SUCCEEDS and creates
-nothing**. **ONE candidate is left: `getConnectorList` wrote back n = 0** —
-either the parser has no image (`createBiosParser` non-NULL is not
-`readAtomBios` OK) or it filters on `supporteddevices` / a device tag / a
-revision.
+`createControllerServices()` under `start`. **THE REST OF 3ext-e'S (2) IS
+WITHDRAWN BY 3ext-f, AND `dal_start_ret` ELIMINATES NOTHING.** It claimed
+`dal_start_ret 1` also eliminates "createLink failed"; `start` (`0xbf9f6d8`)
+has **exactly one** edge that sets AL to 1, at `bf9face`, and nearly every
+failure edge falls into it — a NULL logger, a NULL feature manager, a nonzero
+`populateDeviceInfo`, a nonzero `createControllerCoreServices`, the `0x118`
+check, a NULL MCIL helper, a nonzero `createControllerServices` and a nonzero
+`createFbStubs` **all return TRUE**. Only `bf9f722` and `bf9f735` return
+false. Rule 13's shape, against a counter that had been in the capture since
+2ph: **a return code is not a result until the code that sets it has been
+read.** Also resolves the apparent conflict with Apple's own
+`FB_Boot_ControllerStarted` **No** on the same node — Apple's flag was right
+and ours carried no information.
 
-**THE INSTRUMENT IS BUILT AND NOT YET RUN (3ext-e).**
+**3ext-f / BOOTS 638-640: THE CONTROLLER STARTS, AND THE ABORT IS IN A
+THREE-GUARD WINDOW UPSTREAM OF EVERYTHING 3ext-a..e LOOKED AT.** 3ext-e's
+instrument finally ran. Boot 638, genuinely armed (`dalfbpriv_armed 1`,
+`oneshot_why 0`): one **`AMDRadeonX6000_AmdRadeonControllerNavi21`** instance,
+`registered, matched, active`, `dalfb_start_ret 1` — and **`clk_calls 0`**,
+`cfs_calls 0`. So 3ext-e's prediction was wrong in its first term and
+`getConnectorList` was **never reached**; its n = 0 is not the cause and never
+was a reading. (My own first count said the object was the BASE class, which
+would have explained everything via the stub at `0x40000000ab77f0` — it was
+rule 26: the real class names carry an **`AMDRadeonX6000_`** prefix and my
+query had none. The object **is** Navi21, so that branch does not apply.)
+`createLinks` has five direct callers, all per-ASIC `createControllerServices`
+overrides, no vtable data slot — reached through `callq *0xa80(%rax)` at
+`bf9fa63`. **Boot 640 localized the bail with `rb_csvstages.h` (nine routes,
+entry AND null counts per creator, 28 break-it guards, one firing nothing
+first time because another guard caught its case):** `csv_log` 1 / `csv_fm` 1
+both non-NULL, **`csv_mcil` 0 — `createMCILHelper` never entered**,
+`csv_calls` 0, all five Navi21 creators 0, **`csv_verdict` 5 MCIL_NOT_RUN**.
+Three guards left, all returning TRUE on their bail: `bf9f79e`
+`populateDeviceInfo` nonzero, **`bf9f93d` `createControllerCoreServices`
+nonzero**, `bf9f9bd` the `this+0x118` check. **The middle one is 3ext-d's own
+chain, upstream of where 3ext-d looked** — it is where
+`createBiosParser` builds the `AmdBiosParserHelper` at `controller + 0x7908`
+whose `getConnectorList` was the last candidate, so a CoreServices failure
+means that parser is never built and the slot is never called. 3ext-g routes
+all three. **AND THE DIAG TABLE HAD SPRUNG RULE 14 ON ITSELF:** boot 639 read
+**`diag_used` 768 against `diag_max` 768**, saturated — and
+`rbgpu_diag_set_num_locked` matches an existing key *before* the bound check,
+so a full table accepts **updates** and drops **new** keys in silence. All
+twenty-one `csv_*` keys are new and would have read back `0xffffffff`,
+indistinguishable from a measurement. Caught before the boot because the
+builder **listed it among what it had not established**. Raised to **1024**
+(boot 640: `diag_used` 832). The occupancy pair makes saturation readable; it
+does not make a dropped key recoverable. Boot 639 itself was `armed 0`
+`arm_why 6` — the `-rbgpudalfb` path calls `rbgpu_sentinel_hold`, so **that
+arm always costs a following stock boot**; budget two boots per dalfb
+experiment or add `-rbgpunosentinel`.
+
+**THE PORT WAS IN THE WRONG SOCKET FOR BOOT 638 ONLY, AND THE AUDIT CLEARS
+300-310.** The user noticed the adapter was not in the Type-C port that reaches
+the 680M — rule 47 asked by the person, not the code. Boot 638: `RBFBAuxEn`
+**1** (AUX0 alone) and `RBFBHpd2Status` **`0xff000013`**, 2FB's signature for a
+port whose firmware connect path never ran. After the swap, boots 639/640:
+`RBFBAuxEn` **5** and `0xff0ba013` / `0xff0bd013`, the same healthy family as
+2DD's restored `0xff0b3013`. The journal records `AuxEn` 5 with sink mask 5
+across the whole external line, boot 464's 128-byte EDID and all eleven boots
+of DPCD `0x202` included, so **638 is the only wrong-port reading in the
+record** and 307's held PHY reset stands.
+
+**THE 3ext-e INSTRUMENT (now run — see 3ext-f above).**
 `src/common/rb_fbstubs.h` (read-only, no setter) + two routes in
 `processX6000FB`, installed in **every** configuration the kext loads in (rule
 39): `createLinks` -> `clk_*`, `createFbStubs` -> `cfs_*`, both counters
