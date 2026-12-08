@@ -137,15 +137,27 @@ static inline int rb_fbstubs_text_ok(uint64_t v) {
     return v >= RB_FBSTUBS_TEXT_FLOOR && v < RB_FBSTUBS_HEAP_FLOOR;
 }
 
+/* 3ext-j: a kext vtable lives in the kext image band [TEXT_FLOOR, HEAP_FLOOR)
+ * just like its method pointers (confirmed in boot 644: clk_vt =
+ * 0xffffff7fb9594810, csg_vt = 0xffffff7fb95a47f0). 3ext-e checked
+ * rb_fbstubs_obj_ok(vtable) instead, refusing every real vtable with W_VTABLE.
+ * Also ensure the entire connlist slot sits below the heap floor. */
+static inline int rb_fbstubs_vtable_ok(uint64_t vt) {
+    return vt >= RB_FBSTUBS_TEXT_FLOOR
+        && vt < RB_FBSTUBS_HEAP_FLOOR
+        && (vt & 7u) == 0u
+        && vt + RB_FBSTUBS_VT_CONNLIST + 7u < RB_FBSTUBS_HEAP_FLOOR;
+}
+
 static inline uint32_t rb_fbstubs_why(int selfOk, int osOk, uint64_t biosp,
                                       uint64_t vtable, uint64_t fnCount,
                                       uint64_t fnList) {
-    if (!selfOk)                      { return RB_FBSTUBS_W_SELF; }
-    if (!osOk)                        { return RB_FBSTUBS_W_OSVER; }
-    if (!rb_fbstubs_obj_ok(biosp))    { return RB_FBSTUBS_W_BIOSP; }
-    if (!rb_fbstubs_obj_ok(vtable))   { return RB_FBSTUBS_W_VTABLE; }
-    if (!rb_fbstubs_text_ok(fnCount)) { return RB_FBSTUBS_W_SLOTS; }
-    if (!rb_fbstubs_text_ok(fnList))  { return RB_FBSTUBS_W_SLOTS; }
+    if (!selfOk)                         { return RB_FBSTUBS_W_SELF; }
+    if (!osOk)                           { return RB_FBSTUBS_W_OSVER; }
+    if (!rb_fbstubs_obj_ok(biosp))       { return RB_FBSTUBS_W_BIOSP; }
+    if (!rb_fbstubs_vtable_ok(vtable))   { return RB_FBSTUBS_W_VTABLE; }
+    if (!rb_fbstubs_text_ok(fnCount))    { return RB_FBSTUBS_W_SLOTS; }
+    if (!rb_fbstubs_text_ok(fnList))     { return RB_FBSTUBS_W_SLOTS; }
     return RB_FBSTUBS_W_OK;
 }
 

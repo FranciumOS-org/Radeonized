@@ -1400,18 +1400,31 @@ Static trace of `createAsicInfo` (`0xbf6127c`) -> `initWithController` (`0xbf8f9
 **`AmdAsicInfo::populateMemoryConfig` (`0xbf8ff12`)**, the only method in
 `refresh()` that can return non-zero (`0xE00002BC` when VBIOS
 `getVideoMemoryType` `+0x10058` or `getVideoMemoryBitWidth` `+0x1005c` is 0).
-**3ext-i** routes `populateMemoryConfig`, measures `csi_origret` / `csi_vbmtype`
+**3ext-i` routes `populateMemoryConfig`, measures `csi_origret` / `csi_vbmtype`
 / `csi_vbmwidth`, and on `0xE00002BC` supplies the Rembrandt APU fallback
 (`DDR4 = 4`, `128`-bit, preserving any non-zero field; disarm `-rbgpunodalmem`)
-and returns `0`. Built `RembrandtGPU.kext` UUID **0A115AC2** (unbooted;
-7/7 break-it guards firing).
+and returns `0`. **Boot 644 (`0A115AC2` + `00AE5B72`)**: `3iss-d` DDC/EDID over
+AUX0 succeeded on first boot (`RBFBDDCReady=Yes`, `RBFBDDCBlocks=2`, AUO
+`0x06AF`/`0xD2A2`, 34x19 cm). `3ext-i` cleared G4 (`csh_stage=3`, `csg_ccsret=0`,
+`csi_verdict=6`), passed MCIL/GSM/BMP/PPL/DAL/6xCursor, and **reached
+`createLinks()` for the first time** (`clk_calls=1`, `clk_ret=0xE00002BC`,
+`clk_links=0`).
+**3ext-j (static disassembly of `25G342`):** `InnerParser::initDataTables`
+(`0xbfa9250`) constructs 8 AtomBIOS tables and bails on the first NULL before
+reaching `m_objectInfo`: `m_smuInfo` (rev 3.1 < 3.2), `m_pspDirectory` (absent),
+and `m_vramInfo` (absent), leaving `m_objectInfo == NULL` so `getConnectorList`
+returns `0xE00002BC`. `rbgpu_csj_apply()` verifies all three unique 16-byte sites
+at deltas `+0xb68`/`+0xb89`/`+0xbaa` from `setSPINotificationsState` and NOPs
+their 6-byte `je` bails all-or-nothing (`-rbgpunodalobj` disarms). Also fixed
+`rb_fbstubs_vtable_ok()` (`[TEXT_FLOOR, HEAP_FLOOR)`). Built `RembrandtGPU.kext`
+UUID **6F45EEAA** (release **4768A8EA**, unbooted; 7/7 break-it guards firing).
 **3iss-d (Issue #13):** fixed `vblRetOffer()` to pass derived `nativePeriodNs`
 (fallback `kVBLPeriodNsFast`) instead of hardcoded 143.83 Hz so 120/90 Hz panels
-retire on vblank, and added opt-in `-rbgpufbedid` (`src/common/rb_ddc.h`) for
-internal panel DDC/EDID delivery (`hasDDCConnect`, `getDDCBlock` 1-based,
-`kConnectionSupportsHLDDCSense`) from provider property (`RBFBEDID`/`IODisplayEDID`)
-or runtime I2C-over-AUX0 read (no hardcoded panel EDID; 13/13 break-it guards
-firing). Built `RBAMDFramebuffer.kext` UUID **00AE5B72** (unbooted).
+retire on vblank, and added `-rbgpufbedid` (`src/common/rb_ddc.h`) for internal
+panel DDC/EDID delivery (`hasDDCConnect`, `getDDCBlock` 1-based,
+`kConnectionSupportsHLDDCSense`) from provider property or live I2C-over-AUX0
+read (no hardcoded panel EDID; 13/13 break-it guards firing). Boot 644 (`00AE5B72`)
+measured `RBFBDDCReady=Yes` over AUX0.
 
 **THE 3ext-e INSTRUMENT (now run — see 3ext-f above).**
 `src/common/rb_fbstubs.h` (read-only, no setter) + two routes in

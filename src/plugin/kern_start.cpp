@@ -10405,7 +10405,7 @@ static void rbgpu_fbstubs_probe(uintptr_t self, int osOk) {
         biosp = *reinterpret_cast<volatile uintptr_t *>(self + RB_FBSTUBS_OFF_BIOSP);
         if (rb_fbstubs_obj_ok(biosp)) {
             vtable = *reinterpret_cast<volatile uintptr_t *>(biosp);
-            if (rb_fbstubs_obj_ok(vtable)) {
+            if (rb_fbstubs_vtable_ok(vtable)) {
                 fnCount = *reinterpret_cast<volatile uintptr_t *>(
                     vtable + RB_FBSTUBS_VT_CONNCOUNT);
                 fnList = *reinterpret_cast<volatile uintptr_t *>(
@@ -10859,6 +10859,83 @@ static uint32_t hooked_csi_memcfg(void *self) {
     return origRet;
 }
 
+/* 3ext-j: InnerParser::initDataTables non-fatal skip for APU-absent/old tables.
+ * In 25G342, initDataTables bails on NULL m_smuInfo (rev 3.1 < 3.2),
+ * m_pspDirectory (absent), and m_vramInfo (absent) BEFORE constructing
+ * m_objectInfo, leaving m_objectInfo == NULL so getConnectorList() returns
+ * 0xE00002BC. NOPing those three 6-byte `je` bails (all-or-nothing after
+ * exact 16-byte verification at each delta from setSPINotificationsState) lets
+ * initDataTables reach m_vramUsage, m_objectInfo, and m_gpioPinLut. */
+static void rbgpu_csj_apply(KernelPatcher &patcher, size_t id) {
+    static const uint64_t kDeltas[RB_CSJ_SITE_COUNT] = {
+        RB_CSJ_DELTA_SMU, RB_CSJ_DELTA_PSP, RB_CSJ_DELTA_VRAM
+    };
+    static const uint8_t kExpect[RB_CSJ_SITE_COUNT][RB_CSJ_PAT_LEN] = {
+        { 0x48, 0x89, 0x83, 0x80, 0x00, 0x00, 0x00, 0x48,
+          0x85, 0xc0, 0x0f, 0x84, 0xb9, 0x00, 0x00, 0x00 },
+        { 0x48, 0x89, 0x83, 0x88, 0x00, 0x00, 0x00, 0x48,
+          0x85, 0xc0, 0x0f, 0x84, 0xa1, 0x00, 0x00, 0x00 },
+        { 0x48, 0x89, 0x83, 0x90, 0x00, 0x00, 0x00, 0x48,
+          0x85, 0xc0, 0x0f, 0x84, 0x89, 0x00, 0x00, 0x00 },
+    };
+
+    const uint32_t armed = checkKernelArgument("-rbgpunodalobj") ? 0u : 1u;
+    const uint32_t osOk  = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+
+    rbgpu_diag_set_num("csj_armed", armed);
+    rbgpu_diag_set_num("csj_osok", osOk);
+    rbgpu_diag_set_num("csj_symok", 0);
+    rbgpu_diag_set_num("csj_matchmask", 0);
+    rbgpu_diag_set_num("csj_patched", 0);
+    rbgpu_diag_set_num("csj_verdict", RB_CSJ_V_UNSET);
+
+    mach_vm_address_t symAddr = patcher.solveSymbol(
+        id,
+        "__ZN30AMDRadeonX6000_AmdAgdcServices24setSPINotificationsStateEP27AGDCAllowSPINotifications_t");
+    if (!symAddr) {
+        patcher.clearError();
+    }
+    const uint32_t symOk =
+        (rb_fbstubs_text_ok(symAddr) &&
+         rb_fbstubs_text_ok(symAddr + RB_CSJ_DELTA_VRAM + RB_CSJ_PAT_LEN - 1u))
+            ? 1u : 0u;
+    rbgpu_diag_set_num("csj_symok", symOk);
+
+    uint32_t matchMask = 0u;
+    if (osOk && symOk) {
+        for (uint32_t i = 0u; i < RB_CSJ_SITE_COUNT; i++) {
+            const uint8_t *live =
+                reinterpret_cast<const uint8_t *>(symAddr + kDeltas[i]);
+            if (rb_csj_match_site(live, kExpect[i], RB_CSJ_PAT_LEN)) {
+                matchMask |= (1u << i);
+            }
+        }
+    }
+    rbgpu_diag_set_num("csj_matchmask", matchMask);
+
+    const uint32_t verdict = rb_csj_decide(armed, osOk, symOk, matchMask);
+    rbgpu_diag_set_num("csj_verdict", verdict);
+
+    if (verdict == RB_CSJ_V_PATCHED) {
+        if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
+            for (uint32_t i = 0u; i < RB_CSJ_SITE_COUNT; i++) {
+                uint8_t *site = reinterpret_cast<uint8_t *>(
+                    symAddr + kDeltas[i] + RB_CSJ_NOP_OFF);
+                memset(site, 0x90, RB_CSJ_NOP_LEN);
+            }
+            MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+            rbgpu_diag_set_num("csj_patched", 1);
+            rbgpu_log("3ext-j: patched 3 AtomBIOS initDataTables bails (mask=0x%x)",
+                      matchMask);
+        } else {
+            rbgpu_log("3ext-j: setKernelWriting failed, no bytes patched");
+        }
+    } else {
+        rbgpu_log("3ext-j: declined initDataTables patch (verdict=%u armed=%u osOk=%u symOk=%u mask=0x%x)",
+                  verdict, armed, osOk, symOk, matchMask);
+    }
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -11171,6 +11248,8 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         patcher.clearError();
         rbgpu_log("3ext-i: FAILED to route AmdAsicInfo::populateMemoryConfig");
     }
+
+    rbgpu_csj_apply(patcher, id);
 
     rbgpu_dal_mark(700);   /* every DAL route installed; the remap is in force */
     KernelPatcher::RouteRequest st(

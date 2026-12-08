@@ -448,4 +448,75 @@ static inline uint32_t rb_csi_decide(uint32_t armed, uint32_t ptrsOk,
     return RB_CSI_V_PATCHED;
 }
 
+/* ===== 3ext-j: AtomBIOS initDataTables non-fatal skip for APU-absent tables =
+ *
+ * Boot 644 (3ext-i) cleared CoreServices (csh_stage 3, csg_ccsret 0), MCIL,
+ * GpuStatusMonitor, BootModeParser, PowerPlayHelper, DalHelper, and all 6
+ * cursors, reaching AmdRadeonController::createLinks() for the first time
+ * (`clk_calls 1`, `clk_ret 0xE00002BC`, `clk_links 0`).
+ *
+ * Disassembly of InnerParser::initDataTables (0xbfa9250 in 25G342) shows a
+ * sequential chain of 8 AtomBIOS data table constructors; the first NULL bails
+ * immediately and leaves all later pointers NULL:
+ *   0x70 m_fwInfo      (md+0x0c, Rembrandt rev 3.4 -> supported)
+ *   0x78 m_dcInfo      (md+0x3a, Rembrandt rev 4.4 -> supported)
+ *   0x80 m_smuInfo     (md+0x14, Rembrandt rev 3.1 -> Apple requires 3.2..3.6 -> NULL, BAILS at 0xbfa92b0)
+ *   0x88 m_pspDirectory(md+0x16, Rembrandt ABSENT  -> NULL, BAILS at 0xbfa92d1)
+ *   0x90 m_vramInfo    (md+0x3c, Rembrandt ABSENT  -> NULL, BAILS at 0xbfa92f2)
+ *   0x98 m_vramUsage   (md+0x1a, Rembrandt rev 2.1 -> supported, never reached)
+ *   0xa8 m_objectInfo  (md+0x30, Rembrandt rev 1.4 -> supported, never reached -> m_objectInfo == NULL!)
+ *   0xa0 m_gpioPinLut  (md+0x1c, Rembrandt rev 2.1 -> supported, never reached)
+ *
+ * Because m_objectInfo stayed NULL, InnerParser::getConnectorList returned
+ * 0xE00002BC without zeroing *n (= 6), and createLinks() ignored the return
+ * value and passed a zeroed AmdLinkDescriptor[0] to AmdLink::createLink -> NULL
+ * -> 0xE00002BC.
+ *
+ * Patching the three 6-byte `je` bails (at deltas +0xb68, +0xb89, +0xbaa from
+ * exported symbol AmdAgdcServices::setSPINotificationsState at 0xbfa873e) to
+ * 6x NOP (0x90) lets initDataTables continue past the three APU-absent/old
+ * tables and construct m_vramUsage, m_objectInfo (all 5 real display
+ * connectors, skipping GENERIC:0x03 device_tag=0), and m_gpioPinLut.
+ * All three 16-byte sequences occur ONCE in the 9.5 MB binary and are verified
+ * byte-for-byte before any byte is written (all-or-nothing).
+ */
+#define RB_CSJ_SITE_COUNT       3u
+#define RB_CSJ_PAT_LEN          16u
+#define RB_CSJ_NOP_OFF          10u
+#define RB_CSJ_NOP_LEN          6u
+#define RB_CSJ_FULL_MASK        0x7u /* (1u << 3) - 1 */
+
+#define RB_CSJ_DELTA_SMU        0xb68ULL /* 0xbfa92a6 - 0xbfa873e */
+#define RB_CSJ_DELTA_PSP        0xb89ULL /* 0xbfa92c7 - 0xbfa873e */
+#define RB_CSJ_DELTA_VRAM       0xbaaULL /* 0xbfa92e8 - 0xbfa873e */
+
+#define RB_CSJ_V_UNSET          0u
+#define RB_CSJ_V_DISARMED       1u
+#define RB_CSJ_V_OS_UNMEASURED  2u
+#define RB_CSJ_V_SYM_FAILED     3u
+#define RB_CSJ_V_MISMATCH       4u
+#define RB_CSJ_V_PATCHED        5u
+
+static inline uint32_t rb_csj_match_site(const uint8_t *live,
+                                         const uint8_t *expect,
+                                         uint32_t len)
+{
+    uint32_t i;
+    if (!live || !expect || len != RB_CSJ_PAT_LEN) { return 0u; }          /* J1 */
+    for (i = 0u; i < len; i++) {
+        if (live[i] != expect[i]) { return 0u; }                           /* J2 */
+    }
+    return 1u;
+}
+
+static inline uint32_t rb_csj_decide(uint32_t armed, uint32_t osOk,
+                                     uint32_t symOk, uint32_t matchMask)
+{
+    if (!armed)                          { return RB_CSJ_V_DISARMED; }      /* J3 */
+    if (!osOk)                           { return RB_CSJ_V_OS_UNMEASURED; } /* J4 */
+    if (!symOk)                          { return RB_CSJ_V_SYM_FAILED; }    /* J5 */
+    if (matchMask != RB_CSJ_FULL_MASK)   { return RB_CSJ_V_MISMATCH; }      /* J6 */
+    return RB_CSJ_V_PATCHED;
+}
+
 #endif /* RB_CSVSTAGES_H */

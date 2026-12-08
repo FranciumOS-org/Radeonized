@@ -7,6 +7,7 @@
  */
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "../../src/common/rb_csvstages.h"
 
@@ -683,6 +684,43 @@ int csvstages_tests(void) {
             }
         }
         ck(vdist, "csi_verdict codes are distinct");
+    }
+
+    /* 3ext-j: AtomBIOS initDataTables non-fatal bail patch decision (J1-J6). */
+    {
+        static const uint8_t pat[RB_CSJ_PAT_LEN] = {
+            0x48, 0x89, 0x83, 0x80, 0x00, 0x00, 0x00, 0x48,
+            0x85, 0xc0, 0x0f, 0x84, 0xb9, 0x00, 0x00, 0x00,
+        };
+        uint8_t badpat[RB_CSJ_PAT_LEN];
+        memcpy(badpat, pat, RB_CSJ_PAT_LEN);
+        badpat[12] ^= 0x01;
+        ck(rb_csj_match_site(pat, pat, RB_CSJ_PAT_LEN) == 1u,
+           "exact 16-byte pattern matches");
+        ck(rb_csj_match_site(NULL, pat, RB_CSJ_PAT_LEN) == 0u &&
+           rb_csj_match_site(pat, NULL, RB_CSJ_PAT_LEN) == 0u &&
+           rb_csj_match_site(pat, pat, 15u) == 0u,
+           "NULL or wrong-length site refused (J1)");
+        ck(rb_csj_match_site(badpat, pat, RB_CSJ_PAT_LEN) == 0u,
+           "single-byte mismatch refused (J2)");
+
+        ck(rb_csj_decide(0, 1, 1, RB_CSJ_FULL_MASK) == RB_CSJ_V_DISARMED,
+           "disarmed refuses (J3)");
+        ck(rb_csj_decide(1, 0, 1, RB_CSJ_FULL_MASK) == RB_CSJ_V_OS_UNMEASURED,
+           "unmeasured OS refuses (J4)");
+        ck(rb_csj_decide(1, 1, 0, RB_CSJ_FULL_MASK) == RB_CSJ_V_SYM_FAILED,
+           "unresolved anchor symbol refuses (J5)");
+        ck(rb_csj_decide(1, 1, 1, 0x3u) == RB_CSJ_V_MISMATCH &&
+           rb_csj_decide(1, 1, 1, 0x5u) == RB_CSJ_V_MISMATCH &&
+           rb_csj_decide(1, 1, 1, 0x6u) == RB_CSJ_V_MISMATCH &&
+           rb_csj_decide(1, 1, 1, 0x0u) == RB_CSJ_V_MISMATCH,
+           "partial match refuses all-or-nothing (J6)");
+        ck(rb_csj_decide(1, 1, 1, RB_CSJ_FULL_MASK) == RB_CSJ_V_PATCHED,
+           "all 3 sites matched + armed + measured OS -> PATCHED");
+        ck(RB_CSJ_DELTA_SMU == 0xb68ULL && RB_CSJ_DELTA_PSP == 0xb89ULL &&
+           RB_CSJ_DELTA_VRAM == 0xbaaULL &&
+           RB_CSJ_NOP_OFF + RB_CSJ_NOP_LEN == RB_CSJ_PAT_LEN,
+           "3ext-j deltas and NOP window match 25G342 disassembly");
     }
 
     if (fails == 0) { printf("csvstages: ok\n"); }

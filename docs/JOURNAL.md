@@ -74308,3 +74308,77 @@ Disassembling `AMDRadeonX6000Framebuffer` (`25G342`) from `AmdAsicInfoNavi21::cr
   `createControllerServices()`, `createLinks()`, and `createFbStubs()`.
 - `RembrandtGPU.kext` UUID `0A115AC2` (0 symbols from `SystemKernelExtensions.kc`,
   `nm -u` 0, `IOGraphicsFamily` 0).
+
+## 3ext-i (boot 644) & 3ext-j — `createLinks()` reached; `initDataTables` bails on SMUInfo/PSP/VRAM before `m_objectInfo`
+
+2026-12-08.
+
+### Boot 644 (`3iss-d` + `3ext-i` live reading: plugin `0A115AC2`, fbkext `00AE5B72`)
+
+Armed (`rbgpu-boot 644`, `armed 1`, `arm_why 0`, `diag_used 880/1024`), USB-C
+HDMI adapter plugged into the 680M-wired Type-C port (`RBFBAuxEn 5`,
+`RBFBHpdSink 5`, `RBFBHpd2Status 0xff0ba013`). Two milestones landed:
+
+1. **`3iss-d` (Issue #13 DDC/EDID over live AUX0) worked on first boot:**
+   `RBFBDDCArmed Yes`, `RBFBDDCReady Yes`, `RBFBDDCSrc 2` (AUX0),
+   `RBFBDDCBlocks 2` (256 B), `RBFBDDCDefers 0`, `RBFBDDCPhysWcm 34`,
+   `RBFBDDCPhysHcm 19`, `RBFBDDCConnectCalls 1`, `RBFBDDCBlockCalls 2`,
+   `RBFBDDCLastBlock 2`. `AppleBacklightDisplay` now reports real
+   `DisplayVendorID 1711` (`0x06AF` AUO), `DisplayProductID 53922` (`0xD2A2`),
+   and full 256-byte `IODisplayEDID` (`B156HAN15.H`).
+2. **`3ext-i` cleared G4 and reached `createLinks()` for the first time:**
+   `csi_origret 0xE00002BC`, `csi_vbmtype 0`, `csi_vbmwidth 0`,
+   `csi_setmtype 4`, `csi_setmwidth 128`, `csi_patched 1`, `csi_verdict 6`;
+   `csh_stage 3` (`OK`), `csg_ccsret 0`; `csv_mcil 1/0`, `csv_calls 1`,
+   `csv_gsm 1/0`, `csv_bmp 1/0`, `csv_ppl 1/0`, `csv_dal 1/0`, `csv_cur 6/0`;
+   `dal_tr_n 9` (`rd31`, `rde3`, `rde7`, `rde8`, `r1a867`, `r1a868`, ...).
+   **`clk_calls 1`**, **`clk_ret 0xE00002BC`**, **`clk_links 0`**,
+   `csv_ret 0xE00002BC`, `csv_verdict 13` (`CS_BAILED`). Also exposed a bug in
+   3ext-e's `rb_fbstubs_why()`: `clk_vt = 0xffffff7fb9594810` was tested with
+   `rb_fbstubs_obj_ok()` (>= `0xffffff8000000000`), refusing every real kext
+   vtable with `clk_why 4` (`W_VTABLE`).
+
+### Static disassembly of `clk_ret = 0xE00002BC` (`25G342`)
+
+Disassembling `AmdBiosParserHelper::getConnectorList` (`0xbf6b240`) ->
+`InnerParser::getConnectorList` (`0xbfa9a90`) -> `InnerParser::initDataTables`
+(`0xbfa9250`) against `firmware/680m-vbios.rom`:
+
+- `InnerParser::initDataTables()` constructs 8 AtomBIOS data tables in strict
+  order and returns `0xE00002C9` on the FIRST NULL (which `initWithData` ignores),
+  leaving all remaining table pointers NULL:
+  1. `+0x70 m_fwInfo` (`md+0x0c`, Rembrandt rev 3.4 -> supported)
+  2. `+0x78 m_dcInfo` (`md+0x3a`, Rembrandt rev 4.4 -> supported)
+  3. `+0x80 m_smuInfo` (`md+0x14`, Rembrandt rev 3.1 -> Apple requires `3.2..3.6` -> NULL -> **`je 0xbfa936f` at `0xbfa92b0` bails**)
+  4. `+0x88 m_pspDirectory` (`md+0x16`, ABSENT `0x0000` on APU -> NULL -> **`je 0xbfa9378` at `0xbfa92d1` bails**)
+  5. `+0x90 m_vramInfo` (`md+0x3c`, ABSENT `0x0000` on APU -> NULL -> **`je 0xbfa9381` at `0xbfa92f2` bails**)
+  6. `+0x98 m_vramUsage` (`md+0x1a`, Rembrandt rev 2.1 -> supported, never reached)
+  7. **`+0xa8 m_objectInfo`** (`md+0x30`, Rembrandt rev 1.4 -> supported, never reached -> **`m_objectInfo == NULL`**)
+  8. `+0xa0 m_gpioPinLut` (`md+0x1c`, Rembrandt rev 2.1 -> supported, never reached)
+- Because `m_objectInfo == NULL`, `InnerParser::getConnectorList` returns
+  `0xE00002BC` without modifying `*n` (`6`). `AmdRadeonController::createLinks()`
+  (`0xbfa0656`) ignores `getConnectorList`'s return value, loops `0..5` over
+  zeroed `AmdLinkDescriptor[0]`, and `AmdLink::initWithInfo` (`0xbf99476`)
+  fails `cmpb $0, (%rax)` -> `createLink` returns NULL -> `createLinks()`
+  returns `0xE00002BC`.
+- `objectInfo::getConnectorCount` (`0xbfabef0`) already skips `GENERIC:0x03`
+  (`device_tag == 0`), so once `m_objectInfo` constructs, Apple's parser yields
+  all 5 real display connectors (eDP + 4 DP including USB-C UNIPHY_C).
+
+### What `3ext-j` adds
+
+- Fixed `rb_fbstubs_vtable_ok()` in `src/common/rb_fbstubs.h` (and `kern_start.cpp`
+  + `tools/hosttest/fbstubs_test.c`) to check `[TEXT_FLOOR, HEAP_FLOOR)` +
+  alignment + slot span instead of `rb_fbstubs_obj_ok()`.
+- Pure decision & byte-match helpers `rb_csj_match_site()` / `rb_csj_decide()` in
+  `src/common/rb_csvstages.h` + tests in `tools/hosttest/csvstages_test.c`.
+- `rbgpu_csj_apply()` in `src/plugin/kern_start.cpp`: anchored off exported
+  symbol `AmdAgdcServices::setSPINotificationsState` (`0xbfa873e`) at deltas
+  `+0xb68` (SMU), `+0xb89` (PSP), `+0xbaa` (VRAM). Verifies all three unique
+  16-byte sequences (`RB_CSJ_FULL_MASK = 0x7`) before writing 6x `0x90` NOPs over
+  the `je` instructions (all-or-nothing, OS-gated by `RB_OSD_KEXTOFF`,
+  disarmable via `-rbgpunodalobj`). Publishes 6 `csj_*` diag keys (Rule 30
+  clean, 0 collisions against 783 keys).
+- 7/7 break-it guards (`J1..J6` + `FBVT`) firing cleanly (`FAIL`, no `-Werror`).
+- `RembrandtGPU.kext` dev UUID `6F45EEAA` (release `4768A8EA`); 0
+  `SystemKernelExtensions` imports, `nm -u` 0, `IOGraphicsFamily` 0.
