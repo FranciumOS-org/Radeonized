@@ -77,6 +77,18 @@ struct rb_retire {
  * a spread-spectrum clock (2y6) and must not fail an exact compare against
  * itself.
  */
+/* Issue #13 (3iss-d): pick the panel's native frame period for the vblank
+ * retire gate. `-rbgpufbnative` (#8) derived `derived_ns` from the panel's own
+ * timing, while `vblRetOffer()` kept passing the reference board's 143.83 Hz
+ * constant `fallback_ns` - rejecting every vblank on a 120 Hz or 90 Hz panel
+ * as sub-native. A non-zero derived period wins; 0 falls back to the constant
+ * (preserving pre-#13 behaviour when `-rbgpufbnative` is off). */
+static inline uint64_t rb_retire_native_ns(uint64_t derived_ns,
+                                           uint64_t fallback_ns)
+{
+    return derived_ns ? derived_ns : fallback_ns;
+}
+
 static inline int rb_retire_vbl_suits(uint64_t period_ns, uint64_t native_ns)
 {
     if (!period_ns || !native_ns) { return 0; }

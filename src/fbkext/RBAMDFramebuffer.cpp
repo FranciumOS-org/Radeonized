@@ -6,6 +6,7 @@
 #include "rb_defaults.h"
 #include "rb_hidpi.h"   /* #9: the HiRes-flag policy */
 #include "rb_vblsrc.h"  /* #8: the frame clock's initial period */
+#include "rb_aux.h"     /* #13: RB_AUX_COUNT */
 #include "rb_osver.h"
 #include <libkern/version.h>
 
@@ -487,6 +488,26 @@ bool RBAMDFramebuffer::start(IOService *provider)
     {
         nativeArmed = argOn("-rbgpufbnative");
     }
+
+    /* #13 (3iss-d): rule 30 - -rbgpufbedid has no prefix neighbour in the
+     * token table. Opt-in until measured on hardware; when disarmed, DDC
+     * stays declined and the panel keeps the existing fallback behaviour. */
+    ddcArmed = false;
+    ddcReady = false;
+    ddcSrc = RB_DDC_SRC_NONE;
+    ddcWhy = RB_DDC_WHY_DISARMED;
+    ddcBlockCount = 0;
+    ddcDefers = 0;
+    ddcInst = RB_AUX_COUNT;
+    ddcPhysWcm = 0;
+    ddcPhysHcm = 0;
+    ddcConnectCalls = 0;
+    ddcBlockCalls = 0;
+    ddcLastBlock = 0;
+    bzero(ddcEdid, sizeof(ddcEdid));
+    {
+        ddcArmed = argOn("-rbgpufbedid");
+    }
     hubpMax = 0;
     hubpRejectAddr = 0;
     hubpRejectWhy = 0;
@@ -921,6 +942,11 @@ bool RBAMDFramebuffer::start(IOService *provider)
             vblPeriodNs = nativePeriodNs;
         }
     }
+
+    /* #13 (3iss-d): AFTER hubpSetup (so BAR5/HPD/AUX are mapped) and BEFORE
+     * IOFramebuffer::start() below, which attaches IODisplayConnect and asks
+     * kConnectionSupportsHLDDCSense / hasDDCConnect / getDDCBlock. */
+    ddcSetup(provider);
 
     /* 2t0: the breadcrumb target. Opened once and retained, because crumb()
      * is also called from the VBL thread_call and fromPath there would be a
@@ -1631,9 +1657,14 @@ IOReturn RBAMDFramebuffer::getAttributeForConnection(IOIndex connectIndex,
         }
         return kIOReturnUnsupported;
     case kConnectionSupportsHLDDCSense:
-        /* We have no DDC path to the internal panel, so decline rather than
-         * claim a sense we cannot perform. This one stays declined in every
-         * configuration: there is no I2C to the eDP panel to answer with. */
+        /* #13 (3iss-d): advertise high-level DDC (hasDDCConnect / getDDCBlock)
+         * only when a validated EDID was cached at start() from property
+         * injection or the internal panel's AUX0 I2C path. When no valid EDID
+         * is available (including when -rbgpufbedid is off), decline so the
+         * existing fallback behaviour stands unchanged. */
+        if (ddcReady && ddcBlockCount > 0) {
+            return kIOReturnSuccess;
+        }
         return kIOReturnUnsupported;
 
     /* 2xs: the backlight parameter. IOFramebufferParameterHandler::
@@ -2215,16 +2246,20 @@ void RBAMDFramebuffer::vblRetOffer(void)
     if (!vblRetArmed || !vblRetPeer || !vblRetSym) {
         return;
     }
-    /* 2zf: ONLY AT A MODE THE VBLANK CAN CARRY. Retirement used to run at a
-     * fixed 6944 us whatever the display did; driving it from here ties it to
-     * the display rate, and boot 267 measured that as +24 % at native and
-     * -42 % at 60 Hz with `fed` pinned at exactly half. Below native the timer
-     * keeps the job - which is every boot's behaviour before 2zd, so this is
-     * the status quo and not a new risk. Checked per offer rather than per
-     * setup because the mode changes at runtime and without a reboot (2z1),
-     * and counted so a boot can say which side of the gate it sat on. */
-    if (!rb_retire_vbl_suits(vblPeriodNs ? vblPeriodNs : kVBLPeriodNsFast,
-                             kVBLPeriodNsFast)) {
+    /* 2zf + #13 (3iss-d): ONLY AT A MODE THE VBLANK CAN CARRY. Retirement
+     * used to run at a fixed 6944 us whatever the display did; driving it
+     * from here ties it to the display rate, and boot 267 measured that as
+     * +24 % at native and -42 % at 60 Hz with `fed` pinned at exactly half.
+     * Below native the timer keeps the job.
+     *
+     * #13 fixed the reference period: passing kVBLPeriodNsFast unconditionally
+     * compared non-143.83 Hz panels (120 Hz, 90 Hz) against the reference
+     * board's 6952507 ns, classifying every native vblank as sub-native and
+     * skipping it. When -rbgpufbnative derived nativePeriodNs, compare against
+     * that panel's own native period; when 0, fall back to kVBLPeriodNsFast. */
+    const uint64_t nativeNs =
+        rb_retire_native_ns(nativePeriodNs, kVBLPeriodNsFast);
+    if (!rb_retire_vbl_suits(vblPeriodNs ? vblPeriodNs : nativeNs, nativeNs)) {
         vblRetModeSkips++;
         return;
     }
@@ -2238,7 +2273,7 @@ void RBAMDFramebuffer::vblRetOffer(void)
      * (2y6), so a mode switch moves the subdivision on the very next offer and
      * there is no second copy of the rate to drift. A zero here is honest -
      * the plugin then places none, which is pre-2CF behaviour. */
-    uint64_t periodNs = vblPeriodNs ? vblPeriodNs : kVBLPeriodNsFast;
+    uint64_t periodNs = vblPeriodNs ? vblPeriodNs : nativeNs;
     const IOReturn r = vblRetPeer->callPlatformFunction(vblRetSym, false,
                                                         &drove, &periodNs,
                                                         nullptr, nullptr);
@@ -2247,4 +2282,143 @@ void RBAMDFramebuffer::vblRetOffer(void)
     } else {
         vblRetRefused++;
     }
+}
+
+/* #13 (3iss-d): populate the internal panel's EDID cache before
+ * IOFramebuffer::start(). Mechanism is kept separate from data: no panel's
+ * EDID is hardcoded. Order of sources:
+ *   1. Provider OSData property (`RBFBEDID`, then `IODisplayEDID`), e.g. from
+ *      OpenCore DeviceProperties;
+ *   2. Runtime I2C-over-AUX read on the AUX engine mapped to HPD 0 (internal
+ *      eDP panel), using auxEdidReadBlockRaw() without arming external DPCD
+ *      writes.
+ * If neither yields a validated EDID, ddcReady stays false and DDC stays
+ * declined. */
+void RBAMDFramebuffer::ddcSetup(IOService *provider)
+{
+    ddcReady = false;
+    ddcSrc = RB_DDC_SRC_NONE;
+    ddcWhy = RB_DDC_WHY_DISARMED;
+    ddcBlockCount = 0;
+    ddcDefers = 0;
+    ddcInst = RB_AUX_COUNT;
+    ddcPhysWcm = 0;
+    ddcPhysHcm = 0;
+    bzero(ddcEdid, sizeof(ddcEdid));
+
+    if (!ddcArmed) {
+        return;
+    }
+
+    /* Source 1: property injection on the provider IOPCIDevice. */
+    if (provider) {
+        OSData *edidProp = OSDynamicCast(OSData, provider->getProperty("RBFBEDID"));
+        if (!edidProp) {
+            edidProp = OSDynamicCast(OSData, provider->getProperty("IODisplayEDID"));
+        }
+        if (edidProp) {
+            const uint8_t *bytes =
+                static_cast<const uint8_t *>(edidProp->getBytesNoCopy());
+            const uint32_t len = edidProp->getLength();
+            uint32_t blocks = 0, why = RB_DDC_WHY_NO_DATA;
+            if (rb_ddc_validate_blob(bytes, len, &blocks, &why)) {
+                bcopy(bytes, ddcEdid, blocks * RB_DDC_BLOCK_LEN);
+                ddcBlockCount = blocks;
+                ddcSrc = RB_DDC_SRC_PROP;
+                ddcWhy = RB_DDC_WHY_OK;
+                ddcReady = true;
+                rb_ddc_phys_cm(ddcEdid, RB_DDC_BLOCK_LEN,
+                               &ddcPhysWcm, &ddcPhysHcm);
+                LOG("3iss-d: DDC EDID loaded from provider property (%u blocks, %ux%u cm)",
+                    ddcBlockCount, ddcPhysWcm, ddcPhysHcm);
+                return;
+            }
+            /* Record why the injected property was rejected, then fall through
+             * to try live AUX0 so a stale/malformed property does not hide a
+             * readable panel (or stands as the refusal if AUX is unavailable). */
+            ddcWhy = why;
+        }
+    }
+
+    /* Source 2: runtime I2C-over-AUX read on HPD 0 (internal eDP panel). */
+    if (!hpdReady || !hubpRegs) {
+        if (ddcWhy == RB_DDC_WHY_DISARMED) { ddcWhy = RB_DDC_WHY_NO_HW; }
+        return;
+    }
+    const unsigned inst = auxEngineFor(0u);
+    if (inst >= RB_AUX_COUNT) {
+        ddcWhy = RB_DDC_WHY_NO_AUX;
+        return;
+    }
+    ddcInst = inst;
+
+    uint32_t got = 0, ref = 0;
+    if (!auxEdidReadBlockRaw(inst, 0u, ddcEdid, &ddcDefers, &got, &ref) ||
+        got < RB_DDC_BLOCK_LEN) {
+        ddcWhy = RB_DDC_WHY_AUX_FAIL;
+        return;
+    }
+
+    uint32_t blocks = 0, why = RB_DDC_WHY_NO_DATA;
+    if (!rb_ddc_validate_blob(ddcEdid, RB_DDC_BLOCK_LEN, &blocks, &why)) {
+        ddcWhy = why;
+        return;
+    }
+
+    ddcBlockCount = 1u;
+    ddcSrc = RB_DDC_SRC_AUX;
+    ddcWhy = RB_DDC_WHY_OK;
+    ddcReady = true;
+    rb_ddc_phys_cm(ddcEdid, RB_DDC_BLOCK_LEN, &ddcPhysWcm, &ddcPhysHcm);
+
+    /* Read declared extension block (up to 1 ext = 256 B via 1-byte I2C off).
+     * If the extension block fails or fails checksum, keep the valid base
+     * block rather than discarding it, and record RB_DDC_WHY_EXT_TRUNC. */
+    const uint32_t extWant = rb_ddc_aux_ext_count(ddcEdid, RB_DDC_BLOCK_LEN);
+    if (extWant >= 1u) {
+        uint8_t extBuf[RB_DDC_BLOCK_LEN];
+        bzero(extBuf, sizeof(extBuf));
+        uint32_t extGot = 0, extRef = 0;
+        if (auxEdidReadBlockRaw(inst, 1u, extBuf, &ddcDefers, &extGot, &extRef) &&
+            extGot == RB_DDC_BLOCK_LEN &&
+            rb_edid_checksum_ok(extBuf, RB_DDC_BLOCK_LEN)) {
+            bcopy(extBuf, ddcEdid + RB_DDC_BLOCK_LEN, RB_DDC_BLOCK_LEN);
+            ddcBlockCount = 2u;
+        } else {
+            ddcWhy = RB_DDC_WHY_EXT_TRUNC;
+        }
+    }
+    LOG("3iss-d: DDC EDID read over AUX%u (%u blocks, defers=%u, %ux%u cm)",
+        ddcInst, ddcBlockCount, ddcDefers, ddcPhysWcm, ddcPhysHcm);
+}
+
+bool RBAMDFramebuffer::hasDDCConnect(IOIndex connectIndex)
+{
+    ddcConnectCalls++;
+    return (connectIndex == 0 && ddcReady && ddcBlockCount > 0);
+}
+
+IOReturn RBAMDFramebuffer::getDDCBlock(IOIndex connectIndex, UInt32 blockNumber,
+                                       IOSelect blockType, IOOptionBits options,
+                                       UInt8 *data, IOByteCount *length)
+{
+    (void)options;
+    ddcBlockCalls++;
+    ddcLastBlock = blockNumber;
+    if (connectIndex != 0 || !ddcReady || ddcBlockCount == 0) {
+        return kIOReturnUnsupported;
+    }
+    if (blockType != kIODDCBlockTypeEDID) {
+        return kIOReturnUnsupported;
+    }
+    if (!data || !length || *length < RB_DDC_BLOCK_LEN) {
+        return kIOReturnBadArgument;
+    }
+    uint32_t off = 0;
+    if (!rb_ddc_block_offset(blockNumber, ddcBlockCount, &off)) {
+        return kIOReturnBadArgument;
+    }
+    bcopy(ddcEdid + off, data, RB_DDC_BLOCK_LEN);
+    *length = RB_DDC_BLOCK_LEN;
+    return kIOReturnSuccess;
 }

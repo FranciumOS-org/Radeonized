@@ -221,6 +221,56 @@ int retire_tests(void)
         }
     }
 
+    /* Issue #13 (3iss-d): non-143.83 Hz panels (119.81 Hz and 90 Hz) plus the
+     * native-period selector helper. Existing 143.83 Hz assertions above stay
+     * intact because 120 Hz IS sub-native on a 143.83 Hz panel; here 119.81 Hz
+     * and 89.86 Hz are the panels' own native periods. */
+    {
+        const uint64_t native120 = 8346548u;   /* 119.81 Hz panel (#13) */
+        const uint64_t native90  = 11127769u;  /* 89.86 Hz panel (#8)   */
+        const uint64_t fallback  = 6952507u;   /* reference board 143.83 Hz */
+        if (rb_retire_native_ns(native120, fallback) != native120) {
+            printf("FAIL retire: derived native period must win over fallback\n");
+            bad++;
+        }
+        if (rb_retire_native_ns(0u, fallback) != fallback) {
+            printf("FAIL retire: zero derived period must fall back to const\n");
+            bad++;
+        }
+        if (!rb_retire_vbl_suits(native120, native120)) {
+            printf("FAIL retire: 119.81 Hz panel refused at its own native\n");
+            bad++;
+        }
+        if (!rb_retire_vbl_suits(native120 - 50000u, native120)) {
+            printf("FAIL retire: faster-than-native refused on 120 Hz panel\n");
+            bad++;
+        }
+        if (!rb_retire_vbl_suits(native120 + (native120 / 32u), native120)) {
+            printf("FAIL retire: spread-spectrum slack refused on 120 Hz panel\n");
+            bad++;
+        }
+        if (rb_retire_vbl_suits(16665556u, native120)) {
+            printf("FAIL retire: 60 Hz accepted on 120 Hz panel\n");
+            bad++;
+        }
+        if (rb_retire_vbl_suits(native120, fallback)) {
+            printf("FAIL retire: regression guard - 120 Hz must fail 144 Hz ref\n");
+            bad++;
+        }
+        if (rb_retire_vbl_suits(0u, native120) || rb_retire_vbl_suits(native120, 0u)) {
+            printf("FAIL retire: zero period accepted on 120 Hz panel\n");
+            bad++;
+        }
+        if (!rb_retire_vbl_suits(native90, native90)) {
+            printf("FAIL retire: 90 Hz panel refused at its own native\n");
+            bad++;
+        }
+        if (rb_retire_vbl_suits(16665556u, native90)) {
+            printf("FAIL retire: 60 Hz accepted on 90 Hz panel\n");
+            bad++;
+        }
+    }
+
     /* 2C2: the retire-drain clamp. The dial decides how many times one
      * offer polls `checkTimestamps()`; a value that escaped the bound would
      * put an unbounded loop on the vblank thread_call (rule 31), and 0 would

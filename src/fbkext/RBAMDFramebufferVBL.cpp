@@ -678,6 +678,20 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBNativePeriodNs", nativePeriodNs, 64);
     setProperty("RBFBNativeDerived",
                 rb_vblsrc_derived(nativeSrc, nativePeriodNs) ? true : false);
+    /* #13 (3iss-d): DDC EDID delivery state & counters, published
+     * unconditionally (rule 14). */
+    setProperty("RBFBDDCArmed", ddcArmed);
+    setProperty("RBFBDDCReady", ddcReady);
+    setProperty("RBFBDDCSrc", (uint64_t)ddcSrc, 32);
+    setProperty("RBFBDDCWhy", (uint64_t)ddcWhy, 32);
+    setProperty("RBFBDDCBlocks", (uint64_t)ddcBlockCount, 32);
+    setProperty("RBFBDDCDefers", (uint64_t)ddcDefers, 32);
+    setProperty("RBFBDDCInst", (uint64_t)ddcInst, 32);
+    setProperty("RBFBDDCPhysWcm", (uint64_t)ddcPhysWcm, 32);
+    setProperty("RBFBDDCPhysHcm", (uint64_t)ddcPhysHcm, 32);
+    setProperty("RBFBDDCConnectCalls", ddcConnectCalls, 64);
+    setProperty("RBFBDDCBlockCalls", ddcBlockCalls, 64);
+    setProperty("RBFBDDCLastBlock", (uint64_t)ddcLastBlock, 32);
     setProperty("RBFBModeBaseMhz", (uint64_t)modeBaseMhz, 32);
     setProperty("RBFBModeHTotal0", (uint64_t)modeHTotal0, 32);
     setProperty("RBFBModeVTotal0", (uint64_t)modeVTotal0, 32);

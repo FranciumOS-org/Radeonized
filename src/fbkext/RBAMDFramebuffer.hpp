@@ -54,6 +54,7 @@ extern "C" {
 #include "rb_otgprog.h"
 #include "rb_frametime.h"
 #include "rb_gpuname.h"
+#include "rb_ddc.h"
 }
 
 #include <IOKit/graphics/IOFramebuffer.h>
@@ -136,6 +137,15 @@ public:
     IOReturn getAppleSense(IOIndex connectIndex, UInt32 *senseType,
                            UInt32 *primary, UInt32 *extended,
                            UInt32 *displayType) APPLE_KEXT_OVERRIDE;
+    /* Issue #13 (3iss-d): internal panel EDID delivery via standard
+     * IOFramebuffer DDC interface. Gated behind -rbgpufbedid and populated
+     * from provider property injection or live I2C-over-AUX0 read (no panel
+     * EDID hardcoded). When no valid EDID is cached, hasDDCConnect returns
+     * false and kConnectionSupportsHLDDCSense stays declined. */
+    bool hasDDCConnect(IOIndex connectIndex) APPLE_KEXT_OVERRIDE;
+    IOReturn getDDCBlock(IOIndex connectIndex, UInt32 blockNumber,
+                         IOSelect blockType, IOOptionBits options,
+                         UInt8 *data, IOByteCount *length) APPLE_KEXT_OVERRIDE;
     IOReturn getAttribute(IOSelect attribute, uintptr_t *value) APPLE_KEXT_OVERRIDE;
     IOReturn setAttribute(IOSelect attribute, uintptr_t value) APPLE_KEXT_OVERRIDE;
 
@@ -901,6 +911,24 @@ private:
     uint32_t           nativeSrc;         /* RB_VBLSRC_*                  */
     uint64_t           hidpiModeAsks;     /* mode-info queries answered   */
     uint64_t           hidpiFlagsGiven;   /* ... of those, with the bit   */
+    /* Issue #13 (3iss-d): internal panel EDID cache & DDC counters.
+     * Opt-in behind -rbgpufbedid. Populated once in start() before
+     * IOFramebuffer::start() via provider OSData property (`RBFBEDID` /
+     * `IODisplayEDID`) or runtime I2C-over-AUX0 read on HPD 0. */
+    bool               ddcArmed;          /* -rbgpufbedid (#13)           */
+    bool               ddcReady;          /* valid EDID cached            */
+    uint32_t           ddcSrc;            /* RB_DDC_SRC_*                 */
+    uint32_t           ddcWhy;            /* RB_DDC_WHY_*                 */
+    uint32_t           ddcBlockCount;     /* valid 128 B blocks (0..4)    */
+    uint32_t           ddcDefers;         /* AUX defers seen during read  */
+    uint32_t           ddcInst;           /* AUX engine used (5 = none)   */
+    uint32_t           ddcPhysWcm;        /* EDID byte 21 (cm), 0 = none  */
+    uint32_t           ddcPhysHcm;        /* EDID byte 22 (cm), 0 = none  */
+    uint64_t           ddcConnectCalls;   /* hasDDCConnect() entries      */
+    uint64_t           ddcBlockCalls;     /* getDDCBlock() entries        */
+    uint32_t           ddcLastBlock;      /* last 1-based block requested */
+    uint8_t            ddcEdid[RB_DDC_MAX_BYTES];
+    void               ddcSetup(IOService *provider);
     bool               otgApertureOk;     /* the BAR covers OTG3_FRAME_COUNT */
     bool               otgReady;          /* a sample exists this boot */
     uint32_t           otgControl[RB_OTGPROG_COUNT];   /* OTGn_CONTROL, live */
@@ -1365,6 +1393,9 @@ private:
                      uint32_t *replyOut, uint32_t *gotOut);
     unsigned auxEngineFor(uint32_t hpd);
     bool auxEdidRead(uint32_t hpd, uint32_t block);
+    bool auxEdidReadBlockRaw(unsigned inst, uint32_t block,
+                             uint8_t *out128, uint32_t *defersOut,
+                             uint32_t *gotOut, uint32_t *refuseOut);
     bool blSetup(void);
     void blTeardown(void);
     /* 2y0: lives in RBAMDBacklightParams.cpp beside the class it creates. */
