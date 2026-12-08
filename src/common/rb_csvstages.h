@@ -381,4 +381,71 @@ static inline uint32_t rb_csh_stage(uint32_t ctlOk, uint32_t ccsRet,
     return RB_CSH_S_G1 + b;                                               /* H14 */
 }
 
+/* ===== 3ext-i: AmdAsicInfo::populateMemoryConfig APU fallback =============
+ *
+ * Boot 642 (3ext-h) separated the CoreServices bail to G4 (`csh_stage 7`):
+ *   +0x78f8 createDeviceMemoryManager  NULL -> OK (chg 1)
+ *   +0x78f0 createRegisterAccess       NULL -> OK (chg 1)
+ *   +0x7908 createBiosParser           NULL -> OK (chg 1)
+ *   +0x7900 createAsicInfo             NULL -> NULL (chg 0)
+ *
+ * Static disassembly of AmdAsicInfoNavi21::createAsicInfo (0xbf6127c) ->
+ * AmdAsicInfo::initWithController (0xbf8f918) -> AmdAsicInfo::refresh
+ * (0xbf8fa82) plus boot 642's own dal_tr0 (`rd31`, `rde3`, `rde7`, `rde8` -
+ * 4 reads stopping before populateFbLocation's 0x1a867) pins the failure to
+ * AmdAsicInfo::populateMemoryConfig (0xbf8ff12):
+ *   - calls BiosParserHelper::getVideoMemoryType (+0x10058) and
+ *     getVideoMemoryBitWidth (+0x1005c);
+ *   - if either is 0, logs "!!! Invalid Memory Type/Width from VBIOS" and
+ *     returns 0xE00002BC (the ONLY method in refresh() that returns non-zero);
+ *   - otherwise stores them to this+0x130 / this+0x134 and returns 0.
+ *
+ * On Rembrandt (unified DDR5/LPDDR5 APU), the VBIOS carries no discrete GDDR6
+ * VRAM info table, so one or both read 0. Supplying DDR4 (VideoMemoryType=4,
+ * verified against AmdStringUtilities::stringifyMemoryType at 0xc17b358:
+ * 1=DDR2, 2=GDDR5, 3=DDR3, 4=DDR4, 5=HBM, 6=GDDR6) and 128-bit width for any
+ * 0 field lets refresh() proceed to populateFbLocation(), createAsicInfo()
+ * return the object, and AmdRadeonController::start() advance into MCIL /
+ * createControllerServices / createLinks / createFbStubs.
+ */
+#define RB_CSI_OFF_BIOS         0x38ULL     /* AmdAsicInfo::m_pBiosParserHelper */
+#define RB_CSI_OFF_MTYPE        0x130ULL    /* AmdAsicInfo::m_memoryType        */
+#define RB_CSI_OFF_MWIDTH       0x134ULL    /* AmdAsicInfo::m_memoryWidth       */
+#define RB_CSI_BIOS_OFF_MTYPE   0x10058ULL  /* AmdBiosParserHelper::m_memType   */
+#define RB_CSI_BIOS_OFF_MWIDTH  0x1005cULL  /* AmdBiosParserHelper::m_memWidth  */
+#define RB_CSI_IORET_ERR        0xE00002BCu /* populateMemoryConfig bail code   */
+#define RB_CSI_FALLBACK_MTYPE   4u          /* VideoMemoryType::DDR4            */
+#define RB_CSI_FALLBACK_MWIDTH  128u        /* Rembrandt 128-bit DDR5 bus       */
+
+#define RB_CSI_V_UNSET          0u  /* seeded at route time, never called       */
+#define RB_CSI_V_ORIG_OK        1u  /* original returned 0; nothing touched     */
+#define RB_CSI_V_DISARMED       2u  /* original failed, patch disarmed          */
+#define RB_CSI_V_PTR_REFUSED    3u  /* self or bios helper failed heap bound    */
+#define RB_CSI_V_UNEXP_ERR      4u  /* original returned unexpected error code  */
+#define RB_CSI_V_CONTAM         5u  /* 0xE00002BC with both VBIOS fields != 0   */
+#define RB_CSI_V_PATCHED        6u  /* 0 field(s) filled, returning 0           */
+
+/* Decide whether hooked_csi_memcfg may apply the APU fallback and return 0.
+ * Pure logic; writes setMtype/setMwidth ONLY on RB_CSI_V_PATCHED (0 otherwise).
+ * Each guard carries a tag for the Rule 48 break-it sweep. */
+static inline uint32_t rb_csi_decide(uint32_t armed, uint32_t ptrsOk,
+                                     uint32_t origRet,
+                                     uint32_t vbMtype, uint32_t vbMwidth,
+                                     uint32_t *setMtypeOut,
+                                     uint32_t *setMwidthOut)
+{
+    if (setMtypeOut)  { *setMtypeOut  = 0u; }
+    if (setMwidthOut) { *setMwidthOut = 0u; }
+
+    if (origRet == 0u)                 { return RB_CSI_V_ORIG_OK; }        /* I1 */
+    if (!armed)                        { return RB_CSI_V_DISARMED; }       /* I2 */
+    if (!ptrsOk)                       { return RB_CSI_V_PTR_REFUSED; }    /* I3 */
+    if (origRet != RB_CSI_IORET_ERR)   { return RB_CSI_V_UNEXP_ERR; }      /* I4 */
+    if (vbMtype != 0u && vbMwidth != 0u) { return RB_CSI_V_CONTAM; }       /* I5 */
+
+    if (setMtypeOut)  { *setMtypeOut  = vbMtype  ? vbMtype  : RB_CSI_FALLBACK_MTYPE; }  /* I6 */
+    if (setMwidthOut) { *setMwidthOut = vbMwidth ? vbMwidth : RB_CSI_FALLBACK_MWIDTH; } /* I7 */
+    return RB_CSI_V_PATCHED;
+}
+
 #endif /* RB_CSVSTAGES_H */

@@ -10787,6 +10787,78 @@ static void rbgpu_csg_seed(uint64_t routed) {
     rbgpu_diag_set_num("csh_stage", RB_CSH_S_UNSET);
 }
 
+/* 3ext-i: AmdAsicInfo::populateMemoryConfig APU fallback.
+ * Boot 642 (3ext-h) localized CoreServices' 0xE00002C9 to G4 (createAsicInfo
+ * returned NULL, csh_stage 7). Static disassembly + boot 642's dal_tr0 (4
+ * reads stopping right before populateFbLocation) isolated it to
+ * AmdAsicInfo::populateMemoryConfig returning 0xE00002BC when the APU VBIOS
+ * yields 0 for memory type or width. Always routes to measure the original
+ * return and VBIOS values; applies the DDR4/128-bit fallback unless disarmed
+ * by -rbgpunodalmem. */
+static t_rbCsvCS orig_csi_memcfg = nullptr;
+static uint32_t  g_csi_armed     = 0;
+static uint32_t  g_csi_calls     = 0;
+
+static void rbgpu_csi_seed(uint64_t routed, uint64_t armed) {
+    rbgpu_diag_set_num("csi_routed", routed);
+    rbgpu_diag_set_num("csi_armed", armed);
+    rbgpu_diag_set_num("csi_calls", 0);
+    rbgpu_diag_set_num("csi_origret", 0);
+    rbgpu_diag_set_num("csi_vbmtype", 0);
+    rbgpu_diag_set_num("csi_vbmwidth", 0);
+    rbgpu_diag_set_num("csi_setmtype", 0);
+    rbgpu_diag_set_num("csi_setmwidth", 0);
+    rbgpu_diag_set_num("csi_patched", 0);
+    rbgpu_diag_set_num("csi_verdict", RB_CSI_V_UNSET);
+}
+
+static uint32_t hooked_csi_memcfg(void *self) {
+    rbgpu_diag_set_num("csi_calls", ++g_csi_calls);
+    const uint32_t origRet = orig_csi_memcfg(self);
+    rbgpu_diag_set_num("csi_origret", static_cast<uint64_t>(origRet & 0xffffffffL));
+
+    const uint64_t selfU = reinterpret_cast<uint64_t>(self);
+    uint32_t ptrsOk = 0u, vbMtype = 0u, vbMwidth = 0u;
+    if (rb_csg_heap_ok(selfU)) {
+        const uint64_t biosU = *reinterpret_cast<const uint64_t *>(
+            reinterpret_cast<const uint8_t *>(self) + RB_CSI_OFF_BIOS);
+        if (rb_csg_heap_ok(biosU)) {
+            ptrsOk = 1u;
+            vbMtype = *reinterpret_cast<const uint32_t *>(
+                reinterpret_cast<const uint8_t *>(biosU) + RB_CSI_BIOS_OFF_MTYPE);
+            vbMwidth = *reinterpret_cast<const uint32_t *>(
+                reinterpret_cast<const uint8_t *>(biosU) + RB_CSI_BIOS_OFF_MWIDTH);
+        }
+    }
+    rbgpu_diag_set_num("csi_vbmtype", vbMtype);
+    rbgpu_diag_set_num("csi_vbmwidth", vbMwidth);
+
+    uint32_t setMtype = 0u, setMwidth = 0u;
+    const uint32_t verdict = rb_csi_decide(g_csi_armed, ptrsOk, origRet,
+                                           vbMtype, vbMwidth,
+                                           &setMtype, &setMwidth);
+    rbgpu_diag_set_num("csi_verdict", verdict);
+
+    if (verdict == RB_CSI_V_PATCHED) {
+        *reinterpret_cast<uint32_t *>(
+            reinterpret_cast<uint8_t *>(self) + RB_CSI_OFF_MTYPE) = setMtype;
+        *reinterpret_cast<uint32_t *>(
+            reinterpret_cast<uint8_t *>(self) + RB_CSI_OFF_MWIDTH) = setMwidth;
+        rbgpu_diag_set_num("csi_setmtype", setMtype);
+        rbgpu_diag_set_num("csi_setmwidth", setMwidth);
+        rbgpu_diag_set_num("csi_patched", 1);
+        rbgpu_log("3ext-i: populateMemoryConfig orig=0x%x (vb type=%u width=%u) "
+                  "-> APU fallback type=%u width=%u, returning 0",
+                  origRet, vbMtype, vbMwidth, setMtype, setMwidth);
+        return 0u;
+    }
+
+    rbgpu_diag_set_num("csi_setmtype", 0);
+    rbgpu_diag_set_num("csi_setmwidth", 0);
+    rbgpu_diag_set_num("csi_patched", 0);
+    return origRet;
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -11080,6 +11152,25 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                   "by this; the measurement is simply absent.");
     }
     rbgpu_csv_publish();
+
+    /* 3ext-i: AmdAsicInfo::populateMemoryConfig. Separate routeMultiple so a
+     * refusal cannot disturb 3ext-f/3ext-g. Rule 1: defined in nm -m at
+     * 0xbf8ff12. Rule 2: prologue 55 48 89 e5 41 56 has zero rel8/rel32
+     * branches. Rule 3: 0 other routes in src/ or tools/. Armed whenever
+     * processX6000FB runs unless -rbgpunodalmem is set (rule 30 clean). */
+    g_csi_armed = checkKernelArgument("-rbgpunodalmem") ? 0u : 1u;
+    rbgpu_csi_seed(0, g_csi_armed);
+    KernelPatcher::RouteRequest csi(
+        "__ZN26AMDRadeonX6000_AmdAsicInfo20populateMemoryConfigEv",
+        hooked_csi_memcfg, orig_csi_memcfg);
+    if (patcher.routeMultiple(id, &csi, 1, address, size)) {
+        rbgpu_diag_set_num("csi_routed", 1);
+        rbgpu_log("3ext-i: routed AmdAsicInfo::populateMemoryConfig (armed=%u)",
+                  g_csi_armed);
+    } else {
+        patcher.clearError();
+        rbgpu_log("3ext-i: FAILED to route AmdAsicInfo::populateMemoryConfig");
+    }
 
     rbgpu_dal_mark(700);   /* every DAL route installed; the remap is in force */
     KernelPatcher::RouteRequest st(
