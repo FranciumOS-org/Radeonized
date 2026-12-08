@@ -1388,11 +1388,30 @@ failure would be the parser's **init over a present image**, not a missing one.
 driver. If G2 fires, **our remap is a live candidate for the abort**, an
 in-boot-args A/B costing one boot and no code. Every candidate from 300 through
 3ext-f was Apple's or the firmware's; this is the first that could be ours.
-G2/G3/G4 are **not separated yet**. 3ext-h separates them by sampling all four
-fields **on ENTRY and on EXIT** with a per-field CHANGED flag (rule 20 — those
-fields are outside `initializeInternals`' cleared `0xc0..0x118`, so a non-zero
-exit read is not evidence of a store), with a CONTAMINATED code for a later
-field changing while an earlier one did not.
+**3ext-h (BOOT 642) & 3ext-i: G4 IS NAMED (`createAsicInfo` NULL) AND PINNED TO
+`populateMemoryConfig` `0xE00002BC` ON APU VBIOS.** Boot 642 (`522D9716`, armed,
+`diag_used 861/1024`): G1 `+0x78f8` NULL->OK, G2 `+0x78f0` NULL->OK (**exonerates
+`-rbgpudalremap`**), G3 `+0x7908` NULL->OK (`AmdBiosParserHelper` initialized
+cleanly over VFCT `ATY,bin_image`), **G4 `+0x7900` NULL->NULL -> `csh_stage 7`**.
+Static trace of `createAsicInfo` (`0xbf6127c`) -> `initWithController` (`0xbf8f918`)
+-> `refresh` (`0xbf8fa82`) cross-checked against boot 642's own `dal_tr0`
+(`dal_tr_n 4`: `rd31`, `rde3`, `rde7`, `rde8` — stopping right before
+`populateFbLocation`'s `0x1a867`) isolates the failure to
+**`AmdAsicInfo::populateMemoryConfig` (`0xbf8ff12`)**, the only method in
+`refresh()` that can return non-zero (`0xE00002BC` when VBIOS
+`getVideoMemoryType` `+0x10058` or `getVideoMemoryBitWidth` `+0x1005c` is 0).
+**3ext-i** routes `populateMemoryConfig`, measures `csi_origret` / `csi_vbmtype`
+/ `csi_vbmwidth`, and on `0xE00002BC` supplies the Rembrandt APU fallback
+(`DDR4 = 4`, `128`-bit, preserving any non-zero field; disarm `-rbgpunodalmem`)
+and returns `0`. Built `RembrandtGPU.kext` UUID **0A115AC2** (unbooted;
+7/7 break-it guards firing).
+**3iss-d (Issue #13):** fixed `vblRetOffer()` to pass derived `nativePeriodNs`
+(fallback `kVBLPeriodNsFast`) instead of hardcoded 143.83 Hz so 120/90 Hz panels
+retire on vblank, and added opt-in `-rbgpufbedid` (`src/common/rb_ddc.h`) for
+internal panel DDC/EDID delivery (`hasDDCConnect`, `getDDCBlock` 1-based,
+`kConnectionSupportsHLDDCSense`) from provider property (`RBFBEDID`/`IODisplayEDID`)
+or runtime I2C-over-AUX0 read (no hardcoded panel EDID; 13/13 break-it guards
+firing). Built `RBAMDFramebuffer.kext` UUID **00AE5B72** (unbooted).
 
 **THE 3ext-e INSTRUMENT (now run — see 3ext-f above).**
 `src/common/rb_fbstubs.h` (read-only, no setter) + two routes in

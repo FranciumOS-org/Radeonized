@@ -74209,3 +74209,102 @@ performed the link enable.** 3rmb named the architecture on 2026-11-14; 3ext-f
 and 3ext-g found where it actually breaks, and it is a NULL from one of three
 named creators — not a register, not a firmware command, and not a mailbox that
 will not answer.
+
+## 3iss-d — Issue #13: vblank native-period gate + internal panel DDC/EDID delivery
+
+2026-12-07. Two verified fixes from Issue #13 (XiLLT, 2560x1600 @ 119.81 Hz BOE
+NE140QDM-NX2, macOS 26.7.x), both in `RBAMDFramebuffer`:
+
+1. **Vblank retire gate (`vblRetOffer`)**: `RBAMDFramebuffer.cpp` passed the
+   compile-time reference-board constant `kVBLPeriodNsFast` (6952507 ns,
+   143.83 Hz) as `native_ns` to `rb_retire_vbl_suits()`, so on any slower panel
+   (119.81 Hz, 90 Hz) every native vblank was classified sub-native and skipped
+   back to the 6944 us timer. Added `rb_retire_native_ns()` in `rb_retire.h`
+   and switched `vblRetOffer()` to use `nativePeriodNs` when derived by
+   `-rbgpufbnative` (falling back to `kVBLPeriodNsFast` when 0, byte-identical
+   on the reference board and when `-rbgpufbnative` is off). Added non-143.83 Hz
+   cases (119.81 Hz and 89.86 Hz) to `tools/hosttest/retire_test.c` without
+   touching the existing 143.83 Hz assertions.
+2. **Internal panel EDID delivery over IOFramebuffer DDC (`-rbgpufbedid`)**:
+   Separated mechanism from panel data (no hardcoded panel EDID). Added
+   freestanding `src/common/rb_ddc.h` + `tools/hosttest/ddc_test.c` owning EDID
+   validation (128 B multiple up to 512 B, base header + checksum, extension
+   checksums, 1-based `blockNumber` -> byte offset, bytes 21-22 physical cm).
+   `RBAMDFramebuffer::ddcSetup()` runs in `start()` after `hubpSetup()` and
+   before `IOFramebuffer::start()`: tries provider `OSData` property injection
+   (`RBFBEDID`, then `IODisplayEDID`), then live I2C-over-AUX read on HPD 0
+   (`auxEdidReadBlockRaw`, reusing `auxTransact` without arming `-rbgpufbaux`).
+   When a valid EDID is cached, `kConnectionSupportsHLDDCSense` returns
+   `kIOReturnSuccess`, `hasDDCConnect(0)` returns `true`, and `getDDCBlock()`
+   serves 1-based 128-byte blocks. When disarmed or no valid EDID is available,
+   DDC stays declined (`unkn` fallback unchanged). All 12 `RBFBDDC*` properties
+   publish unconditionally (rule 14). Opt-in behind `-rbgpufbedid` (rule 30
+   checked collision-free) until measured on hardware.
+
+13 break-it guards (`RET_NAT`, `D1..D12`), all 13 firing a real `hosttest` FAIL
+with zero `-Werror` errors. `RBAMDFramebuffer.kext` UUID `00AE5B72`.
+
+## 3ext-h (boot 642) & 3ext-i — `createAsicInfo` is G4; `populateMemoryConfig` returns `0xE00002BC` on APU VBIOS
+
+2026-12-07.
+
+### Boot 642 (`3ext-h` live reading, plugin `522D9716`)
+
+Armed (`rbgpu-boot 642`, `armed 1`, `arm_why 0`, `diag_used 861/1024`),
+`csg_pdi 1 / csg_pdidone 1 / csg_pdiret 0`, `csg_ccs 1 / csg_ccsdone 1 /
+csg_ccsret 0xE00002C9`, `csv_verdict 21 CCS_BAILED`:
+
+| guard | offset | entry -> exit | chg | st | result |
+| --- | --- | --- | --- | --- | --- |
+| G1 `createDeviceMemoryManager` | `+0x78f8` | `0 -> 0xffffff91f039fe00` | 1 | 6 (NULL->OK) | PASS |
+| G2 `createRegisterAccess` | `+0x78f0` | `0 -> 0xffffff9b898c8000` | 1 | 6 (NULL->OK) | PASS |
+| G3 `createBiosParser` | `+0x7908` | `0 -> 0xffffffc8089f1000` | 1 | 6 (NULL->OK) | PASS |
+| G4 `createAsicInfo` | `+0x7900` | `0 -> 0` | 0 | 5 (NULL->NULL) | **FAIL** |
+
+**`csh_stage = 7` (`RB_CSH_S_G4`).** All three upstream creators succeeded,
+exonerating `-rbgpudalremap` (G2) and confirming `AmdBiosParserHelper`
+initialized cleanly over the ACPI VFCT `ATY,bin_image` (G3).
+
+### Static trace of `createAsicInfo` (zero boots)
+
+Disassembling `AMDRadeonX6000Framebuffer` (`25G342`) from `AmdAsicInfoNavi21::createAsicInfo` (`0xbf6127c`):
+
+- `createAsicInfo` calls vtable slot `0x1d0` = `AmdAsicInfo::initWithController` (`0xbf8f918`),
+  which calls slot `0x118` = `AmdAsicInfo::refresh` (`0xbf8fa82`).
+- `refresh()` runs four virtual methods in order and bails on the first non-zero:
+  1. `0x1e8` `AmdAsicInfoNavi2::populateDeviceInfo` (`0xbf8f428`, always returns 0) — reads `0xd31`.
+  2. `0x1f8` `AmdAsicInfoNavi2::populateMemorySize` (`0xbf8f4a0`, always returns 0) — reads `0xde3`, `0xde7`, `0xde8`.
+  3. `0x1f0` `AmdAsicInfo::populateMemoryConfig` (`0xbf8ff12`) — calls
+     `BiosParserHelper::getVideoMemoryType()` (`+0x10058`) and
+     `getVideoMemoryBitWidth()` (`+0x1005c`). If either is 0, logs
+     `!!! Invalid Memory Type/Width from VBIOS: %u.` and returns **`0xE00002BC`**
+     — the ONLY one of the four that can return non-zero.
+  4. `0x1e0` `AmdAsicInfoNavi2::populateFbLocation` (`0xbf8f504`, always returns 0) — reads `0x1a867..0x1a857`.
+- **Cross-checked against Boot 642's own `dal_tr0`**: `dal_tr_n = 4`,
+  `dal_tr0 = "rd31=ff70ff00 rde3=200 rde7=100 rde8=80000 "`. Reads #1-#4 are
+  `populateDeviceInfo` + `populateMemorySize`, and `populateFbLocation`'s
+  `0x1a867` was NEVER reached. That pins the failure directly to
+  `populateMemoryConfig()` returning `0xE00002BC` on Rembrandt APU's VBIOS.
+
+### What `3ext-i` adds
+
+- Pure decision helper `rb_csi_decide()` in `src/common/rb_csvstages.h` +
+  tests in `tools/hosttest/csvstages_test.c` (7 break-it guards `I1..I7`, all
+  7 firing a real `hosttest` FAIL with zero `-Werror` errors).
+- Routes `__ZN26AMDRadeonX6000_AmdAsicInfo20populateMemoryConfigEv` in
+  `processX6000FB()` (Rule 1 defined at `0xbf8ff12`, Rule 2 prologue
+  `55 48 89 e5 41 56` branch-free, Rule 3 no other route).
+- Calls the original first, reads `self+0x38` (`AmdBiosParserHelper*`, heap-bounded)
+  `+0x10058` (`csi_vbmtype`) and `+0x1005c` (`csi_vbmwidth`), and when armed
+  (`-rbgpudal`, disarmable via `-rbgpunodalmem`, Rule 30 clean) and `origRet ==
+  0xE00002BC` with at least one 0 field, writes the APU fallback (`DDR4 = 4` per
+  `stringifyMemoryType` table `0xc17b358` and `128`-bit width, preserving any
+  non-zero VBIOS value) to `self+0x130`/`self+0x134` and returns `0`.
+- 10 new `csi_*` diag keys (Rule 30 collision-checked against all 773 existing
+  keys: 0 collisions), `diag_used` ~871/1024.
+- Next boot prediction: `csi_origret 0xE00002BC`, `csi_patched 1`,
+  `csi_verdict 6`, `csh_stage 3` (`OK`), `csg_ccsret 0`, and `AmdRadeonController::start()`
+  advances into `intializeReservedVram()` (B8), `createMCILHelper()` (`csv_mcil`),
+  `createControllerServices()`, `createLinks()`, and `createFbStubs()`.
+- `RembrandtGPU.kext` UUID `0A115AC2` (0 symbols from `SystemKernelExtensions.kc`,
+  `nm -u` 0, `IOGraphicsFamily` 0).

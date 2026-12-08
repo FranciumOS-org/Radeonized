@@ -630,6 +630,61 @@ int csvstages_tests(void) {
         ck(distinct, "csh_stage codes are distinct");
     }
 
+    /* 3ext-i: populateMemoryConfig APU fallback decision (I1-I7). */
+    {
+        uint32_t mt = 99u, mw = 99u;
+        /* I1: original succeeded -> ORIG_OK, outputs cleared */
+        ck(rb_csi_decide(1, 1, 0u, 6u, 256u, &mt, &mw) == RB_CSI_V_ORIG_OK &&
+           mt == 0u && mw == 0u,
+           "original 0 returns ORIG_OK without patching (I1)");
+        /* I2: disarmed -> DISARMED even on 0xE00002BC with 0/0 */
+        ck(rb_csi_decide(0, 1, RB_CSI_IORET_ERR, 0u, 0u, &mt, &mw) == RB_CSI_V_DISARMED &&
+           mt == 0u && mw == 0u,
+           "disarmed hook preserves error (I2)");
+        /* I3: bad pointer -> PTR_REFUSED */
+        ck(rb_csi_decide(1, 0, RB_CSI_IORET_ERR, 0u, 0u, &mt, &mw) == RB_CSI_V_PTR_REFUSED &&
+           mt == 0u && mw == 0u,
+           "refused pointer must never write (I3)");
+        /* I4: unexpected error code -> UNEXP_ERR */
+        ck(rb_csi_decide(1, 1, 0xE00002C9u, 0u, 0u, &mt, &mw) == RB_CSI_V_UNEXP_ERR &&
+           mt == 0u && mw == 0u,
+           "error other than 0xE00002BC is not patched (I4)");
+        /* I5: 0xE00002BC while both fields non-zero -> CONTAM */
+        ck(rb_csi_decide(1, 1, RB_CSI_IORET_ERR, 6u, 256u, &mt, &mw) == RB_CSI_V_CONTAM &&
+           mt == 0u && mw == 0u,
+           "0xE00002BC with both VBIOS fields non-zero is CONTAM (I5)");
+        /* I6/I7: both zero -> DDR4 (4) + 128-bit */
+        ck(rb_csi_decide(1, 1, RB_CSI_IORET_ERR, 0u, 0u, &mt, &mw) == RB_CSI_V_PATCHED &&
+           mt == RB_CSI_FALLBACK_MTYPE && mw == RB_CSI_FALLBACK_MWIDTH,
+           "both 0 -> DDR4 (4) and 128-bit (I6/I7)");
+        /* I6: preserve real non-zero memType when only memWidth is 0 */
+        ck(rb_csi_decide(1, 1, RB_CSI_IORET_ERR, 6u, 0u, &mt, &mw) == RB_CSI_V_PATCHED &&
+           mt == 6u && mw == RB_CSI_FALLBACK_MWIDTH,
+           "non-zero memType preserved when only width is 0 (I6)");
+        /* I7: preserve real non-zero memWidth when only memType is 0 */
+        ck(rb_csi_decide(1, 1, RB_CSI_IORET_ERR, 0u, 256u, &mt, &mw) == RB_CSI_V_PATCHED &&
+           mt == RB_CSI_FALLBACK_MTYPE && mw == 256u,
+           "non-zero memWidth preserved when only type is 0 (I7)");
+        /* Pin offsets and distinct verdict codes */
+        ck(RB_CSI_OFF_BIOS == 0x38ULL && RB_CSI_OFF_MTYPE == 0x130ULL &&
+           RB_CSI_OFF_MWIDTH == 0x134ULL &&
+           RB_CSI_BIOS_OFF_MTYPE == 0x10058ULL &&
+           RB_CSI_BIOS_OFF_MWIDTH == 0x1005cULL,
+           "3ext-i offsets match disassembly of populateMemoryConfig / BiosParserHelper");
+        const uint32_t vc[] = {
+            RB_CSI_V_UNSET, RB_CSI_V_ORIG_OK, RB_CSI_V_DISARMED,
+            RB_CSI_V_PTR_REFUSED, RB_CSI_V_UNEXP_ERR, RB_CSI_V_CONTAM,
+            RB_CSI_V_PATCHED,
+        };
+        int vdist = 1;
+        for (unsigned i = 0; i < sizeof(vc) / sizeof(vc[0]); i++) {
+            for (unsigned j = i + 1; j < sizeof(vc) / sizeof(vc[0]); j++) {
+                if (vc[i] == vc[j]) { vdist = 0; }
+            }
+        }
+        ck(vdist, "csi_verdict codes are distinct");
+    }
+
     if (fails == 0) { printf("csvstages: ok\n"); }
     return fails;
 }
