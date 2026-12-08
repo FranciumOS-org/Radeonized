@@ -62,6 +62,7 @@ int drr_tests(void);
 int fbmode_tests(void);
 int hidpi_tests(void);
 int vblsrc_tests(void);
+int ddc_tests(void);
 int dcn_addr_tests(void);
 
 static int failures;
@@ -917,6 +918,7 @@ int main(int argc, char **argv)
     failures += fbmode_tests();
     failures += hidpi_tests();
     failures += vblsrc_tests();
+    failures += ddc_tests();
     failures += dcn_addr_tests();
     test_fuzz();
 

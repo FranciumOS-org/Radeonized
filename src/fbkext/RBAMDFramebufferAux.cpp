@@ -308,6 +308,61 @@ uint32_t RBAMDFramebuffer::auxDpcdWrite(uint32_t hpd, uint32_t address,
  * the header and fail the sum, which is exactly the failure a chunked read
  * can have, so both are published and neither alone is treated as validation.
  */
+bool RBAMDFramebuffer::auxEdidReadBlockRaw(unsigned inst, uint32_t block,
+                                           uint8_t *out128,
+                                           uint32_t *defersOut,
+                                           uint32_t *gotOut,
+                                           uint32_t *refuseOut)
+{
+    if (gotOut)    { *gotOut = 0; }
+    if (refuseOut) { *refuseOut = 0; }
+    if (!out128 || inst >= RB_AUX_COUNT || !hubpRegs || block >= 2u) {
+        if (refuseOut) { *refuseOut = 2; }
+        return false;
+    }
+
+    const uint32_t chunk = RB_DPCD_MAX_READ;                 /* 16 */
+    const uint32_t chunks = RB_EDID_BLOCK_LEN / chunk;       /* 8 */
+    uint32_t code = 0xff, got = 0;
+
+    /* Step 1: set the read pointer. A WRITE with MOT. */
+    const uint8_t offset = (uint8_t)(block * RB_EDID_BLOCK_LEN);
+    bool ok = false;
+    for (unsigned r = 0; r < RB_AUX_DEFER_RETRIES; r++) {
+        ok = auxTransact(inst, RB_I2C_ACTION_WRITE_MOT, RB_EDID_I2C_ADDR,
+                         &offset, 1, nullptr, 0, &code, &got);
+        if (ok) { break; }
+        if (!rb_dpcd_reply_is_defer(code)) { break; }
+        if (defersOut) { (*defersOut)++; }
+        IODelay(RB_AUX_DEFER_DELAY_US);
+    }
+    if (!ok) {
+        if (refuseOut) { *refuseOut = 10; }
+        return false;
+    }
+
+    /* Step 2 and 3: eight reads, the last without MOT. */
+    for (uint32_t c = 0; c < chunks; c++) {
+        const uint32_t action = rb_edid_read_action(c, chunks);
+        ok = false;
+        for (unsigned r = 0; r < RB_AUX_DEFER_RETRIES; r++) {
+            ok = auxTransact(inst, action, RB_EDID_I2C_ADDR, nullptr, 0,
+                             &out128[c * chunk], chunk, &code, &got);
+            if (ok) { break; }
+            if (!rb_dpcd_reply_is_defer(code)) { break; }
+            if (defersOut) { (*defersOut)++; }
+            IODelay(RB_AUX_DEFER_DELAY_US);
+        }
+        if (!ok) {
+            if (refuseOut) { *refuseOut = 11; }
+            if (gotOut) { *gotOut = c * chunk; }
+            return false;
+        }
+        if (gotOut) { *gotOut = c * chunk + got; }
+    }
+    return true;
+}
+
 bool RBAMDFramebuffer::auxEdidRead(uint32_t hpd, uint32_t block)
 {
     auxEdidAttempts++;
@@ -325,38 +380,14 @@ bool RBAMDFramebuffer::auxEdidRead(uint32_t hpd, uint32_t block)
     if (inst >= RB_AUX_COUNT) { auxEdidRefuse = 3; return false; }
     auxEdidInst = inst;
 
-    const uint32_t chunk = RB_DPCD_MAX_READ;                 /* 16 */
-    const uint32_t chunks = RB_EDID_BLOCK_LEN / chunk;       /* 8 */
-    uint32_t code = 0xff, got = 0;
-
-    /* Step 1: set the read pointer. A WRITE with MOT. */
-    const uint8_t offset = (uint8_t)(block * RB_EDID_BLOCK_LEN);
-    bool ok = false;
-    for (unsigned r = 0; r < RB_AUX_DEFER_RETRIES; r++) {
-        ok = auxTransact(inst, RB_I2C_ACTION_WRITE_MOT, RB_EDID_I2C_ADDR,
-                         &offset, 1, nullptr, 0, &code, &got);
-        if (ok) { break; }
-        if (!rb_dpcd_reply_is_defer(code)) { break; }
-        auxEdidDefers++;
-        IODelay(RB_AUX_DEFER_DELAY_US);
+    uint32_t got = 0, ref = 0;
+    if (!auxEdidReadBlockRaw(inst, block, auxEdidData, &auxEdidDefers,
+                             &got, &ref)) {
+        auxEdidBytes = got;
+        auxEdidRefuse = ref;
+        return false;
     }
-    if (!ok) { auxEdidRefuse = 10; return false; }
-
-    /* Step 2 and 3: eight reads, the last without MOT. */
-    for (uint32_t c = 0; c < chunks; c++) {
-        const uint32_t action = rb_edid_read_action(c, chunks);
-        ok = false;
-        for (unsigned r = 0; r < RB_AUX_DEFER_RETRIES; r++) {
-            ok = auxTransact(inst, action, RB_EDID_I2C_ADDR, nullptr, 0,
-                             &auxEdidData[c * chunk], chunk, &code, &got);
-            if (ok) { break; }
-            if (!rb_dpcd_reply_is_defer(code)) { break; }
-            auxEdidDefers++;
-            IODelay(RB_AUX_DEFER_DELAY_US);
-        }
-        if (!ok) { auxEdidRefuse = 11; auxEdidBytes = c * chunk; return false; }
-        auxEdidBytes = c * chunk + got;
-    }
+    auxEdidBytes = got;
 
     auxEdidHeaderOk = rb_edid_header_ok(auxEdidData, auxEdidBytes) ? true : false;
     auxEdidSumOk = rb_edid_checksum_ok(auxEdidData, auxEdidBytes) ? true : false;
