@@ -78,9 +78,14 @@ int fbstubs_tests(void) {
 
     /* ---- readability codes -------------------------------------------- */
     {
-        const uint64_t ob = 0xffffff8011110000ULL;  /* an object        */
-        const uint64_t vt = 0xffffff8022220000ULL;  /* its vtable       */
+        const uint64_t ob = 0xffffff8011110000ULL;  /* an object (heap) */
+        const uint64_t vt = 0xffffff7fb9594810ULL;  /* kext vtable (boot 644) */
         const uint64_t fn = 0xffffff7f80003000ULL;  /* a text address   */
+        ck(rb_fbstubs_vtable_ok(vt), "a kext-band aligned vtable passes");
+        ck(!rb_fbstubs_vtable_ok(ob), "a heap pointer is NOT a kext vtable");
+        ck(!rb_fbstubs_vtable_ok(vt | 1u), "an unaligned vtable is refused");
+        ck(!rb_fbstubs_vtable_ok(RB_FBSTUBS_HEAP_FLOOR - 8u),
+           "a vtable whose slot crosses HEAP_FLOOR is refused");
         ck(rb_fbstubs_why(1, 1, ob, vt, fn, fn) == RB_FBSTUBS_W_OK,
            "everything resolving is W_OK");
         ck(rb_fbstubs_why(0, 1, ob, vt, fn, fn) == RB_FBSTUBS_W_SELF,
@@ -91,6 +96,8 @@ int fbstubs_tests(void) {
            "a NULL bios parser is its own code");
         ck(rb_fbstubs_why(1, 1, ob, 0, fn, fn) == RB_FBSTUBS_W_VTABLE,
            "a bad vtable is its own code");
+        ck(rb_fbstubs_why(1, 1, ob, ob, fn, fn) == RB_FBSTUBS_W_VTABLE,
+           "a heap pointer in the vtable slot refuses W_VTABLE");
         ck(rb_fbstubs_why(1, 1, ob, vt, 0, fn) == RB_FBSTUBS_W_SLOTS,
            "a bad conncount slot refuses");
         ck(rb_fbstubs_why(1, 1, ob, vt, fn, ob) == RB_FBSTUBS_W_SLOTS,
