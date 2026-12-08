@@ -74382,3 +74382,80 @@ Disassembling `AmdBiosParserHelper::getConnectorList` (`0xbf6b240`) ->
 - 7/7 break-it guards (`J1..J6` + `FBVT`) firing cleanly (`FAIL`, no `-Werror`).
 - `RembrandtGPU.kext` dev UUID `6F45EEAA` (release `4768A8EA`); 0
   `SystemKernelExtensions` imports, `nm -u` 0, `IOGraphicsFamily` 0.
+
+## 3ext-j (boot 645) panic & `3ext-k` — PowerPlay Safe-Mode continuation, `doGPUPanic` shield, `powerUp()` localizer
+
+2026-12-08.
+
+### Boot 645 panic logs (`Kernel-2026-12-08-{001724,001813,002415}.panic`, plugin `6F45EEAA`)
+
+All three boots panicked around 7–9 s uptime inside `WindowServer`:
+
+```
+panic(...): "[54:0:0][PPLIB] Failed to send PPLIB IRI to Accelerator. TTL Error Message:
+  {...: Error SW_IP_CLIENT_ID__GC: event_id=0xc00c0401 event_info:type=3 hw_id=0 ...}"
+  @AmdRadeonController.cpp:2022
+__ZN34AMDRadeonX6000_AmdRadeonController10doGPUPanicEPKcz + 0x1ba
+<- __ZN33AMDRadeonX6000_AmdPowerPlayHelper7powerUpEv + 0x6d
+<- __ZN34AMDRadeonX6000_AmdRadeonController7powerUpEv + 0x16a
+<- __ZN35AMDRadeonX6000_AmdRadeonFramebuffer16enableControllerEv + 0x42
+<- __ZN13IOFramebuffer4openEv + 0x60b
+<- __ZN35AMDRadeonX6000_AmdRadeonFramebuffer4openEv + 0x16
+```
+
+Two architectural facts confirmed immediately:
+1. **`3ext-j` succeeded completely:** `InnerParser::initDataTables` built
+   `m_objectInfo`, `AmdRadeonController::createLinks()` and `createFbStubs()`
+   succeeded, and `WindowServer` opened an Apple `AmdRadeonFramebuffer` alongside
+   `RBAMDFramebuffer` for the first time.
+2. **Why `rbgpu-safe=1` failed to recover automatically:** although the panic
+   reporter's 256-byte `Boot args:` field truncated after `-rbgpudalfb -b`,
+   `nvram -p` confirmed `-rbgpunosentinel` was present in `boot-args`, which
+   bypassed `rbgpu_sentinel_begin()` and caused a panic loop until the user
+   disabled `RembrandtGPU.kext` from Windows (`rbgpu-safe=1` WAS latched).
+
+### Static disassembly (`25G342`) & why Boot 646 must drop `-rbgpudalpass`
+
+- **`AmdRadeonController::powerUp()` (`0xbfa1674`):** calls
+  `AmdPowerPlayHelper::powerUp()` at `0xbfa17ce`. When it returns non-zero (e.g.
+  `0xE00002C7` `kIOReturnUnsupported`), `AmdRadeonController::powerUp()` logs
+  `"Power Play Initialization Failed (Safe-Mode?)"`, skips the post-DAL
+  PowerPlay call at `0xbfa1a0b`, and continues directly into
+  `AmdDalHelper::powerUp()` (`0xbf9d5e2`) -> `setupCursors()` -> `setupLinks()`
+  -> `setupHdcpServices()` -> `detectAllDisplays()` (`0xbfa1d64`) ->
+  `establishBootDisplay()` (`0xbfa1e20`) -> `createAgdc()` (`0xbfa0972`).
+- **`AmdPowerPlayHelper::powerUp()` (`0xbf644a0`):** even its own unsupported
+  branch falls through to `0xbf64540`, which checks `0x28f8(%rbx)` and still
+  calls `handleCriticalError()`, so hooking `powerUp()` directly to return
+  `0xE00002C7` and `AmdPowerPlayHelper::isSupported()` (`0xbf63f90`) to return
+  `false` avoids SMU/PPLIB calls cleanly across `powerUp()`, `powerDown()`,
+  `sleep()`, and `isReady()`.
+- **DMCUB register hazard (`DalInterface::powerUp` `0xbfb9fa6`):** diffing
+  `third_party/linux-ref/dcn_3_0_2_offset.h` vs `dcn_3_1_2_offset.h` showed
+  all 109 DCN 3.0.2 `DMCUB_*` registers sit at identical dword offsets on DCN
+  3.1.2 (bounded wait loops at `0xc02b6be` and `0xbfdcea8`). Before allowing
+  writes with `-rbgpudalpass`, Boot 646 must drop `-rbgpudalpass` (and
+  `-rbgpunosentinel`) so `AmdDalHelper::powerUp()` runs strictly read-only,
+  recording `dal_writes`/`dal_tr0..15` while leaving Rembrandt's GOP DMCUB and
+  panel untouched.
+
+### What `3ext-k` adds
+
+- Pure helpers & constants in `src/common/rb_csvstages.h` (`rb_csk_counts`,
+  `rb_csk_ppl_decide`, `rb_csk_gpup_decide`, `rb_csk_stage_verdict`, 15 tagged
+  Rule 48 guards `K1..K15`) + unit tests in `tools/hosttest/csvstages_test.c`.
+- Three separate `routeMultiple` groups via `rbgpu_csk_apply()` (`noinline` to
+  stay under `-Wframe-larger-than=1024`) in `src/plugin/kern_start.cpp`:
+  1. `AmdPowerPlayHelper::powerUp()` -> `0xE00002C7` and
+     `AmdPowerPlayHelper::isSupported()` -> `false` (disarm `-rbgpunodalppl`).
+  2. `AmdRadeonController::doGPUPanic()` panic shield (only routed when armed,
+     disarm `-rbgpunodalgpup`; logs & records `csk_panics` / `csk_panic0`).
+  3. Read-only 5-stage `powerUp()` localizer (`powerUp`,
+     `AmdDalHelper::powerUp`, `detectAllDisplays`, `establishBootDisplay`,
+     `createAgdc`) + DAL counter flush on `powerUp()` exit.
+- Verification: `hosttest` passed (`csvstages: ok`), **15/15 Rule 48 break-it
+  guards** (`K1..K15`) fired runtime `FAIL ` cleanly (zero `-Werror` false
+  positives), 0 Rule 30 prefix collisions across 105 flags, 806/1024 static diag
+  keys, dev UUID **`0C88D5FC`** (`0C88D5FC-9691-3011-B5C3-D2CB3DDC6D64`),
+  release UUID **`DF94AB0B`** (`DF94AB0B-1A26-3879-B988-C3A2FB112078`), 0
+  `SystemKernelExtensions.kc` imports, `nm -u` 0, `IOGraphicsFamily` 0.

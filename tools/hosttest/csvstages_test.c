@@ -723,6 +723,195 @@ int csvstages_tests(void) {
            "3ext-j deltas and NOP window match 25G342 disassembly");
     }
 
+    /* 3ext-k: PowerPlay Safe-Mode skip, doGPUPanic shield, powerUp() localizer (K1-K15). */
+    {
+        uint32_t retOut = 0x12345678u;
+        ck(rb_csk_ppl_decide(0u, &retOut) == RB_CSK_PPL_DISARMED && retOut == 0u,
+           "disarmed ppl hook returns DISARMED and clears retOut (K1)");
+        ck(rb_csk_ppl_decide(1u, &retOut) == RB_CSK_PPL_SKIPPED &&
+           retOut == RB_CSK_IORET_UNSUP && retOut == 0xE00002C7u,
+           "armed ppl hook returns SKIPPED with 0xE00002C7 (K2)");
+        ck(rb_csk_ppl_decide(1u, NULL) == RB_CSK_PPL_SKIPPED &&
+           rb_csk_ppl_decide(0u, NULL) == RB_CSK_PPL_DISARMED,
+           "ppl_decide tolerates NULL retOut");
+
+        ck(rb_csk_gpup_decide(0u, 1u) == RB_CSK_GPUP_DISARMED &&
+           rb_csk_gpup_decide(0u, 0u) == RB_CSK_GPUP_DISARMED,
+           "disarmed panic shield returns DISARMED (K3)");
+        ck(rb_csk_gpup_decide(1u, 0u) == RB_CSK_GPUP_FAILED,
+           "armed but unrouted panic shield returns FAILED (K4)");
+        ck(rb_csk_gpup_decide(1u, 1u) == RB_CSK_GPUP_ACTIVE,
+           "armed and routed panic shield returns ACTIVE");
+
+        /* K5: NULL and unrouted */
+        ck(rb_csk_stage_verdict(NULL) == RB_CSK_S_UNROUTED,
+           "NULL stage counts -> UNROUTED (K5)");
+        {
+            rb_csk_counts c = {0};
+            c.puE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_UNROUTED,
+               "routed=0 ignores counts -> UNROUTED (K5)");
+        }
+
+        /* K6: each done > calls individually */
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.puD = 2u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "puD > puE -> CONTAM (K6)");
+        }
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.dalpuE = 1u; c.dalpuD = 2u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "dalpuD > dalpuE -> CONTAM (K6)");
+        }
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.dalpuE = 1u; c.dalpuD = 1u; c.detE = 1u; c.detD = 2u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "detD > detE -> CONTAM (K6)");
+        }
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.dalpuE = 1u; c.dalpuD = 1u;
+            c.detE = 1u; c.detD = 1u; c.bootE = 1u; c.bootD = 2u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "bootD > bootE -> CONTAM (K6)");
+        }
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.dalpuE = 1u; c.dalpuD = 1u;
+            c.detE = 1u; c.detD = 1u; c.bootE = 1u; c.bootD = 1u;
+            c.agdcE = 1u; c.agdcD = 2u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "agdcD > agdcE -> CONTAM (K6)");
+        }
+
+        /* K7-K10: out-of-order stage entries */
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.dalpuE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "dalpuE without puE -> CONTAM (K7)");
+        }
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.detE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "detE without dalpuD -> CONTAM (K8)");
+        }
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.dalpuE = 1u; c.dalpuD = 1u; c.bootE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "bootE without detD -> CONTAM (K9)");
+        }
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.dalpuE = 1u; c.dalpuD = 1u;
+            c.detE = 1u; c.detD = 1u; c.agdcE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM, "agdcE without bootD -> CONTAM (K10)");
+        }
+
+        /* K11: det entered despite non-zero dalpuRet */
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u; c.puE = 1u; c.dalpuE = 1u; c.dalpuD = 1u;
+            c.dalpuRet = 0xE00002BCu; c.detE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM,
+               "detE after non-zero dalpuRet -> CONTAM (K11)");
+        }
+
+        /* Progression states (K12-K15) */
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_NOT_RUN, "puE=0 -> NOT_RUN");
+
+            c.puE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_PRE_DAL_HUNG,
+               "puE=1 puD=0 dalpuE=0 -> PRE_DAL_HUNG (K12)");
+            c.puD = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_PRE_DAL_BAIL,
+               "puE=1 puD=1 dalpuE=0 -> PRE_DAL_BAIL (K12)");
+
+            c.puD = 0u; c.dalpuE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_DAL_HUNG,
+               "dalpuE=1 dalpuD=0 -> DAL_HUNG (K13)");
+
+            c.dalpuD = 1u; c.dalpuRet = 0xE00002BCu;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_DAL_FAIL,
+               "dalpuRet != 0 -> DAL_FAIL (K14)");
+
+            c.dalpuRet = 0u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_MID_HUNG,
+               "dalpu OK, detE=0, pu still inside -> MID_HUNG");
+            c.puD = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_MID_BAIL,
+               "dalpu OK, detE=0, pu returned -> MID_BAIL");
+
+            c.puD = 0u; c.detE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_DET_HUNG,
+               "detE=1 detD=0 -> DET_HUNG");
+            c.detD = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_DET_HUNG,
+               "detD=1 bootE=0 while pu still running -> DET_HUNG");
+            c.puD = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM,
+               "detD=1 bootE=0 after pu returned -> CONTAM");
+
+            c.puD = 0u; c.bootE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_BOOT_HUNG,
+               "bootE=1 bootD=0 -> BOOT_HUNG");
+            c.bootD = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_BOOT_HUNG,
+               "bootD=1 agdcE=0 while pu still running -> BOOT_HUNG");
+            c.puD = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_CONTAM,
+               "bootD=1 agdcE=0 after pu returned -> CONTAM");
+
+            c.puD = 0u; c.agdcE = 1u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_AGDC_HUNG,
+               "agdcE=1 agdcD=0 -> AGDC_HUNG");
+            c.agdcD = 1u; c.agdcRet = 0xE00002BCu;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_AGDC_FAIL,
+               "agdcRet != 0 -> AGDC_FAIL (K15)");
+
+            c.agdcRet = 0u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_POST_AGDC,
+               "agdcRet=0 while puD=0 -> POST_AGDC");
+            c.puD = 1u; c.puRet = 0xE00002BCu;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_POST_AGDC,
+               "agdcRet=0 with non-zero puRet -> POST_AGDC");
+
+            c.puRet = 0u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_OK,
+               "all stages succeeded -> OK");
+            c.puE = 5u; c.puD = 5u;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_OK,
+               "multi-FB subsequent powerUp calls preserve OK");
+        }
+
+        /* Code distinctness checks */
+        {
+            const uint32_t pplc[] = { RB_CSK_PPL_UNSET, RB_CSK_PPL_DISARMED, RB_CSK_PPL_SKIPPED };
+            const uint32_t gpupc[] = { RB_CSK_GPUP_UNSET, RB_CSK_GPUP_DISARMED, RB_CSK_GPUP_ACTIVE, RB_CSK_GPUP_FAILED };
+            const uint32_t sc[] = {
+                RB_CSK_S_UNROUTED, RB_CSK_S_CONTAM, RB_CSK_S_NOT_RUN,
+                RB_CSK_S_PRE_DAL_HUNG, RB_CSK_S_PRE_DAL_BAIL,
+                RB_CSK_S_DAL_HUNG, RB_CSK_S_DAL_FAIL,
+                RB_CSK_S_MID_HUNG, RB_CSK_S_MID_BAIL,
+                RB_CSK_S_DET_HUNG, RB_CSK_S_BOOT_HUNG,
+                RB_CSK_S_AGDC_HUNG, RB_CSK_S_AGDC_FAIL,
+                RB_CSK_S_OK, RB_CSK_S_POST_AGDC,
+            };
+            int ok = 1;
+            for (unsigned i = 0; i < sizeof(pplc) / sizeof(pplc[0]); i++)
+                for (unsigned j = i + 1; j < sizeof(pplc) / sizeof(pplc[0]); j++)
+                    if (pplc[i] == pplc[j]) { ok = 0; }
+            for (unsigned i = 0; i < sizeof(gpupc) / sizeof(gpupc[0]); i++)
+                for (unsigned j = i + 1; j < sizeof(gpupc) / sizeof(gpupc[0]); j++)
+                    if (gpupc[i] == gpupc[j]) { ok = 0; }
+            for (unsigned i = 0; i < sizeof(sc) / sizeof(sc[0]); i++)
+                for (unsigned j = i + 1; j < sizeof(sc) / sizeof(sc[0]); j++)
+                    if (sc[i] == sc[j]) { ok = 0; }
+            ck(ok, "3ext-k verdict code sets are distinct");
+        }
+    }
+
     if (fails == 0) { printf("csvstages: ok\n"); }
     return fails;
 }
