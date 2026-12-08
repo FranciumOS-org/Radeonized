@@ -1417,7 +1417,24 @@ returns `0xE00002BC`. `rbgpu_csj_apply()` verifies all three unique 16-byte site
 at deltas `+0xb68`/`+0xb89`/`+0xbaa` from `setSPINotificationsState` and NOPs
 their 6-byte `je` bails all-or-nothing (`-rbgpunodalobj` disarms). Also fixed
 `rb_fbstubs_vtable_ok()` (`[TEXT_FLOOR, HEAP_FLOOR)`). Built `RembrandtGPU.kext`
-UUID **6F45EEAA** (release **4768A8EA**, unbooted; 7/7 break-it guards firing).
+UUID **6F45EEAA** (release **4768A8EA**; 7/7 break-it guards firing).
+**Boot 645 (`6F45EEAA`, panics `Kernel-2026-12-08-{001724,001813,002415}.panic`)
+& `3ext-k`:** **`3ext-j` succeeded** (`m_objectInfo` built, `createLinks`/
+`createFbStubs` succeeded, WindowServer opened `AmdRadeonFramebuffer`), reaching
+`enableController()` -> `AmdRadeonController::powerUp()` ->
+`AmdPowerPlayHelper::powerUp()` -> PPLIB IRI -> `doGPUPanic()`. (`rbgpu-safe=1`
+latched, but `-rbgpunosentinel` in `nvram boot-args` bypassed recovery until
+user disabled `RembrandtGPU.kext` in Windows.) **`3ext-k`** (`rb_csk_*` in
+`src/common/rb_csvstages.h`, `rbgpu_csk_apply()` in `kern_start.cpp`): skips
+PowerPlay via Apple's Safe-Mode path (`powerUp` -> `0xE00002C7`, `isSupported`
+-> `false`; disarm `-rbgpunodalppl`), adds a `doGPUPanic` shield (disarm
+`-rbgpunodalgpup`), and instruments the 5-stage `powerUp()` pipeline
+(`powerUp`, `AmdDalHelper::powerUp`, `detectAllDisplays`,
+`establishBootDisplay`, `createAgdc`). All 109 `DMCUB_*` registers match DCN
+3.0.2==3.1.2 offsets, so Boot 646 drops BOTH `-rbgpunosentinel` AND
+`-rbgpudalpass` for a protected read-only `powerUp()` dry-run. 15/15 Rule 48
+guards (`K1..K15`) firing, 0 `SystemKernelExtensions` imports; UUID **0C88D5FC**
+(release **DF94AB0B**).
 **3iss-d (Issue #13):** fixed `vblRetOffer()` to pass derived `nativePeriodNs`
 (fallback `kVBLPeriodNsFast`) instead of hardcoded 143.83 Hz so 120/90 Hz panels
 retire on vblank, and added `-rbgpufbedid` (`src/common/rb_ddc.h`) for internal

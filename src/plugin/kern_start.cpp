@@ -10936,6 +10936,242 @@ static void rbgpu_csj_apply(KernelPatcher &patcher, size_t id) {
     }
 }
 
+/* 3ext-k: PowerPlay non-fatal disable + doGPUPanic shield + powerUp() stage localizer.
+ * Boot 645 proved 3ext-j succeeded: createLinks/createFbStubs ran and WindowServer
+ * opened an AmdRadeonFramebuffer -> enableController -> AmdRadeonController::powerUp
+ * -> AmdPowerPlayHelper::powerUp -> PPLIB IRI -> doGPUPanic().
+ *
+ * Returning 0xE00002C7 (kIOReturnUnsupported) from AmdPowerPlayHelper::powerUp()
+ * activates Apple's Safe-Mode continuation path in AmdRadeonController::powerUp()
+ * (0xbfa17de..0xbfa1a0b), which proceeds directly to AmdDalHelper::powerUp(),
+ * setupCursors(), setupLinks(), detectAllDisplays(), establishBootDisplay(), and
+ * createAgdc(). Disarm flags: -rbgpunodalppl (PowerPlay), -rbgpunodalgpup (panic shield). */
+using t_rbCskPplPowerUp = uint32_t (*)(void *);
+using t_rbCskPplIsSup   = bool (*)(const void *);
+using t_rbCskGpuPanic   = void (*)(void *, const char *, ...);
+using t_rbCskU32Void    = uint32_t (*)(void *);
+
+static t_rbCskPplPowerUp orig_csk_ppl_powerup = nullptr;
+static t_rbCskPplIsSup   orig_csk_ppl_issup   = nullptr;
+static t_rbCskGpuPanic   orig_csk_gpupanic    = nullptr;
+static t_rbCskU32Void    orig_csk_pu          = nullptr;
+static t_rbCskU32Void    orig_csk_dalpu       = nullptr;
+static t_rbCskU32Void    orig_csk_det         = nullptr;
+static t_rbCskU32Void    orig_csk_boot        = nullptr;
+static t_rbCskU32Void    orig_csk_agdc        = nullptr;
+
+static uint32_t      g_csk_ppl_armed  = 0;
+static uint32_t      g_csk_ppl_calls  = 0;
+static uint32_t      g_csk_ppl_sup    = 0;
+static uint32_t      g_csk_gpup_armed = 0;
+static uint32_t      g_csk_panics     = 0;
+static rb_csk_counts g_csk_pu         = {};
+
+static void rbgpu_csk_pu_publish(void) {
+    rbgpu_diag_set_num("csk_pu_calls",    g_csk_pu.puE);
+    rbgpu_diag_set_num("csk_pu_done",     g_csk_pu.puD);
+    rbgpu_diag_set_num("csk_dalpu_calls", g_csk_pu.dalpuE);
+    rbgpu_diag_set_num("csk_dalpu_done",  g_csk_pu.dalpuD);
+    rbgpu_diag_set_num("csk_det_calls",   g_csk_pu.detE);
+    rbgpu_diag_set_num("csk_det_done",    g_csk_pu.detD);
+    rbgpu_diag_set_num("csk_boot_calls",  g_csk_pu.bootE);
+    rbgpu_diag_set_num("csk_boot_done",   g_csk_pu.bootD);
+    rbgpu_diag_set_num("csk_agdc_calls",  g_csk_pu.agdcE);
+    rbgpu_diag_set_num("csk_agdc_done",   g_csk_pu.agdcD);
+    rbgpu_diag_set_num("csk_verdict",     rb_csk_stage_verdict(&g_csk_pu));
+    if (g_csk_pu.puD > 0u) {
+        rbgpu_diag_set_num("csk_pu_ret", static_cast<uint64_t>(g_csk_pu.puRet & 0xffffffffL));
+    }
+    if (g_csk_pu.dalpuD > 0u) {
+        rbgpu_diag_set_num("csk_dalpu_ret", static_cast<uint64_t>(g_csk_pu.dalpuRet & 0xffffffffL));
+    }
+    if (g_csk_pu.detD > 0u) {
+        rbgpu_diag_set_num("csk_det_ret", static_cast<uint64_t>(g_csk_pu.detRet & 0xffffffffL));
+    }
+    if (g_csk_pu.bootD > 0u) {
+        rbgpu_diag_set_num("csk_boot_ret", static_cast<uint64_t>(g_csk_pu.bootRet & 0xffffffffL));
+    }
+    if (g_csk_pu.agdcD > 0u) {
+        rbgpu_diag_set_num("csk_agdc_ret", static_cast<uint64_t>(g_csk_pu.agdcRet & 0xffffffffL));
+    }
+}
+
+static uint32_t rbgpu_csk_run_stage(void *self, t_rbCskU32Void orig,
+                                    uint32_t *calls, uint32_t *done,
+                                    uint32_t *retOut) {
+    (*calls)++;
+    rbgpu_csk_pu_publish();
+    const uint32_t ret = orig(self);
+    (*done)++;
+    *retOut = ret;
+    rbgpu_csk_pu_publish();
+    return ret;
+}
+
+static uint32_t hooked_csk_ppl_powerup(void *self) {
+    g_csk_ppl_calls++;
+    rbgpu_diag_set_num("csk_ppl_calls", g_csk_ppl_calls);
+    uint32_t fakeRet = 0u;
+    const uint32_t v = rb_csk_ppl_decide(g_csk_ppl_armed, &fakeRet);
+    rbgpu_diag_set_num("csk_ppl_verdict", v);
+    if (v == RB_CSK_PPL_SKIPPED) {
+        if (g_csk_ppl_calls <= 4u) {
+            rbgpu_log("3ext-k: AmdPowerPlayHelper::powerUp skipped -> 0x%x (Safe-Mode path)",
+                      fakeRet);
+        }
+        return fakeRet;
+    }
+    return orig_csk_ppl_powerup(self);
+}
+
+static bool hooked_csk_ppl_issup(const void *self) {
+    g_csk_ppl_sup++;
+    if (g_csk_ppl_sup == 1u || (g_csk_ppl_sup & 0xffu) == 0u) {
+        rbgpu_diag_set_num("csk_ppl_sup", g_csk_ppl_sup);
+    }
+    if (g_csk_ppl_armed) {
+        return false;
+    }
+    return orig_csk_ppl_issup(self);
+}
+
+static void hooked_csk_gpupanic(void *self, const char *fmt, ...) {
+    (void)self;
+    g_csk_panics++;
+    rbgpu_diag_set_num("csk_panics", g_csk_panics);
+    const uintptr_t fa = reinterpret_cast<uintptr_t>(fmt);
+    const char *msg = (fmt && fa >= RB_CSG_TEXT_FLOOR) ? fmt : "(bad-fmt)";
+    if (g_csk_panics == 1u) {
+        rbgpu_diag_set_str("csk_panic0", msg);
+    }
+    if (g_csk_panics <= 8u) {
+        rbgpu_log("3ext-k: SUPPRESSED AmdRadeonController::doGPUPanic #%u: %s",
+                  g_csk_panics, msg);
+    }
+}
+
+static uint32_t hooked_csk_pu(void *self) {
+    const uint32_t ret = rbgpu_csk_run_stage(
+        self, orig_csk_pu, &g_csk_pu.puE, &g_csk_pu.puD, &g_csk_pu.puRet);
+    rbgpu_diag_set_num("dal_writes",  g_dal_writes);
+    rbgpu_diag_set_num("dal_reads",   g_dal_reads);
+    rbgpu_diag_set_num("dal_r_hw",    g_dal_r_hw);
+    rbgpu_diag_set_num("dal_passed",  g_dal_passed);
+    rbgpu_diag_set_num("dal_denied",  g_dal_denied);
+    rbgpu_diag_set_num("dal_wrr",     g_dal_wrr);
+    rbgpu_diag_set_num("dal_blk",     g_dal_blk);
+    rbgpu_diag_set_num("dal_rdr",     g_dal_rdr);
+    rbgpu_diag_set_num("csk_ppl_sup", g_csk_ppl_sup);
+    rbgpu_log("3ext-k: AmdRadeonController::powerUp #%u -> 0x%x "
+              "(verdict=%u dal_writes=%llu dal_reads=%llu dal_r_hw=%llu)",
+              g_csk_pu.puE, ret, rb_csk_stage_verdict(&g_csk_pu),
+              static_cast<unsigned long long>(g_dal_writes),
+              static_cast<unsigned long long>(g_dal_reads),
+              static_cast<unsigned long long>(g_dal_r_hw));
+    return ret;
+}
+
+static uint32_t hooked_csk_dalpu(void *self) {
+    return rbgpu_csk_run_stage(
+        self, orig_csk_dalpu, &g_csk_pu.dalpuE, &g_csk_pu.dalpuD, &g_csk_pu.dalpuRet);
+}
+
+static uint32_t hooked_csk_det(void *self) {
+    return rbgpu_csk_run_stage(
+        self, orig_csk_det, &g_csk_pu.detE, &g_csk_pu.detD, &g_csk_pu.detRet);
+}
+
+static uint32_t hooked_csk_boot(void *self) {
+    return rbgpu_csk_run_stage(
+        self, orig_csk_boot, &g_csk_pu.bootE, &g_csk_pu.bootD, &g_csk_pu.bootRet);
+}
+
+static uint32_t hooked_csk_agdc(void *self) {
+    return rbgpu_csk_run_stage(
+        self, orig_csk_agdc, &g_csk_pu.agdcE, &g_csk_pu.agdcD, &g_csk_pu.agdcRet);
+}
+
+/* Kept noinline so processX6000FB stays within kernel -Wframe-larger-than=1024. */
+__attribute__((noinline))
+static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size) {
+    /* 3ext-k Group 1: PowerPlay non-fatal disable (disarm: -rbgpunodalppl).
+     * Rule 1: both symbols defined in nm -m. Rule 2: 55 48 89 e5 ... branch-free
+     * prologues. Rule 3: 0 other routes in src/ or tools/. */
+    g_csk_ppl_armed = checkKernelArgument("-rbgpunodalppl") ? 0u : 1u;
+    g_csk_ppl_calls = 0u;
+    g_csk_ppl_sup   = 0u;
+    rbgpu_diag_set_num("csk_ppl_armed",   g_csk_ppl_armed);
+    rbgpu_diag_set_num("csk_ppl_routed",  0);
+    rbgpu_diag_set_num("csk_ppl_calls",   0);
+    rbgpu_diag_set_num("csk_ppl_sup",     0);
+    rbgpu_diag_set_num("csk_ppl_verdict", RB_CSK_PPL_UNSET);
+    KernelPatcher::RouteRequest cskPpl[] = {
+        { "__ZN33AMDRadeonX6000_AmdPowerPlayHelper7powerUpEv",
+          hooked_csk_ppl_powerup, orig_csk_ppl_powerup },
+        { "__ZNK33AMDRadeonX6000_AmdPowerPlayHelper11isSupportedEv",
+          hooked_csk_ppl_issup, orig_csk_ppl_issup },
+    };
+    if (patcher.routeMultiple(id, cskPpl, 2, address, size)) {
+        rbgpu_diag_set_num("csk_ppl_routed", 1);
+        rbgpu_log("3ext-k: routed AmdPowerPlayHelper::powerUp & isSupported (armed=%u)",
+                  g_csk_ppl_armed);
+    } else {
+        patcher.clearError();
+        rbgpu_log("3ext-k: FAILED to route AmdPowerPlayHelper::powerUp / isSupported");
+    }
+
+    /* 3ext-k Group 2: AmdRadeonController::doGPUPanic shield (disarm: -rbgpunodalgpup).
+     * Only routed when armed because varargs forwarding is intentionally omitted. */
+    g_csk_gpup_armed = checkKernelArgument("-rbgpunodalgpup") ? 0u : 1u;
+    g_csk_panics     = 0u;
+    rbgpu_diag_set_num("csk_gpup_armed",   g_csk_gpup_armed);
+    rbgpu_diag_set_num("csk_gpup_routed",  0);
+    rbgpu_diag_set_num("csk_panics",       0);
+    rbgpu_diag_set_num("csk_gpup_verdict", RB_CSK_GPUP_UNSET);
+    uint32_t gpupRouted = 0u;
+    if (g_csk_gpup_armed) {
+        KernelPatcher::RouteRequest cskGpup(
+            "__ZN34AMDRadeonX6000_AmdRadeonController10doGPUPanicEPKcz",
+            hooked_csk_gpupanic, orig_csk_gpupanic);
+        if (patcher.routeMultiple(id, &cskGpup, 1, address, size)) {
+            gpupRouted = 1u;
+            rbgpu_diag_set_num("csk_gpup_routed", 1);
+            rbgpu_log("3ext-k: routed AmdRadeonController::doGPUPanic shield");
+        } else {
+            patcher.clearError();
+            rbgpu_log("3ext-k: FAILED to route AmdRadeonController::doGPUPanic");
+        }
+    }
+    rbgpu_diag_set_num("csk_gpup_verdict", rb_csk_gpup_decide(g_csk_gpup_armed, gpupRouted));
+
+    /* 3ext-k Group 3: powerUp() 5-stage localizer (read-only instrumentation). */
+    g_csk_pu = {};
+    rbgpu_diag_set_num("csk_pu_routed", 0);
+    rbgpu_csk_pu_publish();
+    KernelPatcher::RouteRequest cskPu[] = {
+        { "__ZN34AMDRadeonX6000_AmdRadeonController7powerUpEv",
+          hooked_csk_pu, orig_csk_pu },
+        { "__ZN27AMDRadeonX6000_AmdDalHelper7powerUpEv",
+          hooked_csk_dalpu, orig_csk_dalpu },
+        { "__ZN34AMDRadeonX6000_AmdRadeonController17detectAllDisplaysEv",
+          hooked_csk_det, orig_csk_det },
+        { "__ZN34AMDRadeonX6000_AmdRadeonController20establishBootDisplayEv",
+          hooked_csk_boot, orig_csk_boot },
+        { "__ZN34AMDRadeonX6000_AmdRadeonController10createAgdcEv",
+          hooked_csk_agdc, orig_csk_agdc },
+    };
+    if (patcher.routeMultiple(id, cskPu, 5, address, size)) {
+        g_csk_pu.routed = 1u;
+        rbgpu_diag_set_num("csk_pu_routed", 1);
+        rbgpu_log("3ext-k: routed powerUp() 5-stage localizer");
+    } else {
+        patcher.clearError();
+        rbgpu_log("3ext-k: FAILED to route powerUp() stage localizer");
+    }
+    rbgpu_csk_pu_publish();
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -11250,6 +11486,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     }
 
     rbgpu_csj_apply(patcher, id);
+    rbgpu_csk_apply(patcher, id, address, size);
 
     rbgpu_dal_mark(700);   /* every DAL route installed; the remap is in force */
     KernelPatcher::RouteRequest st(

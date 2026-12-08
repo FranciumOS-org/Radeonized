@@ -519,4 +519,117 @@ static inline uint32_t rb_csj_decide(uint32_t armed, uint32_t osOk,
     return RB_CSJ_V_PATCHED;
 }
 
+/* ===== 3ext-k: PowerPlay non-fatal disable + doGPUPanic shield + powerUp()
+ * stage localizer.
+ *
+ * Boot 645 (3ext-j) proved m_objectInfo constructed, createLinks() and
+ * createFbStubs() succeeded, and WindowServer opened an
+ * AMDRadeonX6000_AmdRadeonFramebuffer -> enableController() ->
+ * AmdRadeonController::powerUp() -> AmdPowerPlayHelper::powerUp(). That sent
+ * PPLIB IRI type 3 to the Accelerator, failed, and called
+ * AmdRadeonController::doGPUPanic().
+ *
+ * Apple's AmdRadeonController::powerUp() (0xbfa17ce..0xbfa1a0b in 25G342) has
+ * a built-in PowerPlay-disabled continuation path: when
+ * AmdPowerPlayHelper::powerUp() returns non-zero (0xE00002C7
+ * kIOReturnUnsupported), powerUp() logs and continues directly into
+ * AmdDalHelper::powerUp() -> setupCursors() -> setupLinks() ->
+ * setupHdcpServices() -> detectAllDisplays() -> establishBootDisplay() ->
+ * createAgdc(). Meanwhile AmdPowerPlayHelper::isSupported() -> false prevents
+ * powerDown()/sleep()/isReady() from touching SMU/PPLIB or panicking, and
+ * routing AmdRadeonController::doGPUPanic provides a panic shield.
+ */
+#define RB_CSK_IORET_UNSUP      0xE00002C7u /* kIOReturnUnsupported */
+
+#define RB_CSK_PPL_UNSET        0u
+#define RB_CSK_PPL_DISARMED     1u
+#define RB_CSK_PPL_SKIPPED      2u
+
+#define RB_CSK_GPUP_UNSET       0u
+#define RB_CSK_GPUP_DISARMED    1u
+#define RB_CSK_GPUP_ACTIVE      2u
+#define RB_CSK_GPUP_FAILED      3u
+
+#define RB_CSK_S_UNROUTED       0u
+#define RB_CSK_S_CONTAM         1u
+#define RB_CSK_S_NOT_RUN        2u
+#define RB_CSK_S_PRE_DAL_HUNG   3u
+#define RB_CSK_S_PRE_DAL_BAIL   4u
+#define RB_CSK_S_DAL_HUNG       5u
+#define RB_CSK_S_DAL_FAIL       6u
+#define RB_CSK_S_MID_HUNG       7u
+#define RB_CSK_S_MID_BAIL       8u
+#define RB_CSK_S_DET_HUNG       9u
+#define RB_CSK_S_BOOT_HUNG      10u
+#define RB_CSK_S_AGDC_HUNG      11u
+#define RB_CSK_S_AGDC_FAIL      12u
+#define RB_CSK_S_OK             13u
+#define RB_CSK_S_POST_AGDC      14u
+
+typedef struct rb_csk_counts {
+    uint32_t routed;
+    uint32_t puE,    puD,    puRet;
+    uint32_t dalpuE, dalpuD, dalpuRet;
+    uint32_t detE,   detD,   detRet;
+    uint32_t bootE,  bootD,  bootRet;
+    uint32_t agdcE,  agdcD,  agdcRet;
+} rb_csk_counts;
+
+static inline uint32_t rb_csk_ppl_decide(uint32_t armed, uint32_t *retOut)
+{
+    if (retOut) { *retOut = 0u; }
+    if (!armed) { return RB_CSK_PPL_DISARMED; }                            /* K1 */
+    if (retOut) { *retOut = RB_CSK_IORET_UNSUP; }                          /* K2 */
+    return RB_CSK_PPL_SKIPPED;
+}
+
+static inline uint32_t rb_csk_gpup_decide(uint32_t armed, uint32_t routed)
+{
+    if (!armed)  { return RB_CSK_GPUP_DISARMED; }                          /* K3 */
+    if (!routed) { return RB_CSK_GPUP_FAILED; }                            /* K4 */
+    return RB_CSK_GPUP_ACTIVE;
+}
+
+static inline uint32_t rb_csk_stage_verdict(const rb_csk_counts *c)
+{
+    if (!c || !c->routed) { return RB_CSK_S_UNROUTED; }                   /* K5 */
+    if (c->puD > c->puE || c->dalpuD > c->dalpuE || c->detD > c->detE ||
+        c->bootD > c->bootE || c->agdcD > c->agdcE) {
+        return RB_CSK_S_CONTAM;                                           /* K6 */
+    }
+    if (c->dalpuE > 0u && c->puE == 0u)   { return RB_CSK_S_CONTAM; }     /* K7 */
+    if (c->detE > 0u && c->dalpuD == 0u)  { return RB_CSK_S_CONTAM; }     /* K8 */
+    if (c->bootE > 0u && c->detD == 0u)   { return RB_CSK_S_CONTAM; }     /* K9 */
+    if (c->agdcE > 0u && c->bootD == 0u)  { return RB_CSK_S_CONTAM; }     /* K10 */
+    if (c->dalpuD > 0u && c->dalpuRet != 0u && c->detE > 0u) {
+        return RB_CSK_S_CONTAM;                                           /* K11 */
+    }
+
+    if (c->puE == 0u) { return RB_CSK_S_NOT_RUN; }
+    if (c->dalpuE == 0u) {
+        return (c->puE > c->puD) ? RB_CSK_S_PRE_DAL_HUNG
+                                 : RB_CSK_S_PRE_DAL_BAIL;                 /* K12 */
+    }
+    if (c->dalpuE > c->dalpuD) { return RB_CSK_S_DAL_HUNG; }              /* K13 */
+    if (c->dalpuRet != 0u)     { return RB_CSK_S_DAL_FAIL; }              /* K14 */
+    if (c->detE == 0u) {
+        return (c->puE > c->puD) ? RB_CSK_S_MID_HUNG
+                                 : RB_CSK_S_MID_BAIL;
+    }
+    if (c->detE > c->detD)     { return RB_CSK_S_DET_HUNG; }
+    if (c->bootE == 0u) {
+        return (c->puE > c->puD) ? RB_CSK_S_DET_HUNG
+                                 : RB_CSK_S_CONTAM;
+    }
+    if (c->bootE > c->bootD)   { return RB_CSK_S_BOOT_HUNG; }
+    if (c->agdcE == 0u) {
+        return (c->puE > c->puD) ? RB_CSK_S_BOOT_HUNG
+                                 : RB_CSK_S_CONTAM;
+    }
+    if (c->agdcE > c->agdcD)   { return RB_CSK_S_AGDC_HUNG; }
+    if (c->agdcRet != 0u)      { return RB_CSK_S_AGDC_FAIL; }             /* K15 */
+    if (c->puD > 0u && c->puRet == 0u) { return RB_CSK_S_OK; }
+    return RB_CSK_S_POST_AGDC;
+}
+
 #endif /* RB_CSVSTAGES_H */
