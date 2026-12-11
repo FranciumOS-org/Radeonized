@@ -293,6 +293,7 @@ void RBAMDFramebuffer::publishVBLState(void)
      * ENCODER_TYPE_DIG is zero (link_encoder.h:129). A reader who takes a
      * uniform zero as "the mux is fine" has read nothing. */
     dioSample();
+    dcioSample();   /* 3ext-n: the same pass as the DIO words above */
     setProperty("RBFBDioReady", dioReady);
     setProperty("RBFBDioSweep", (uint64_t)dioSweep, 32);
     setProperty("RBFBDioNonzero", (uint64_t)dioNonzeroMask, 32);
@@ -302,6 +303,59 @@ void RBAMDFramebuffer::publishVBLState(void)
          * word in this function. */
         snprintf(key, sizeof(key), "RBFBDioLink%uCntl", i);
         setProperty(key, (uint64_t)dioWord[i], 64);
+    }
+
+    /* 3ext-n: DCIO_SOFT_RESET, the DCCG symclk gates and the PHY symclk
+     * controls, from the sample taken beside the DIO words above (rb_dcio.h).
+     *
+     * ORDER OF READING, because the verdict is only as good as its control:
+     *   1. RBFBDcioSampled / RBFBDcioB1Read / RBFBDcioB2Read - did the pass
+     *      run, and for which BASE_IDX. A zero here means NO RAW WORD BELOW
+     *      WAS READ, whatever it shows (rule 14).
+     *   2. RBFBDcioOk - the live panel's PHYASYMCLK control reads as live.
+     *      0 means the rest is not evidence (rule 19).
+     *   3. The decoded RBFBDcioRst{A..G} keys: 0 released, 1 held, 2 REFUSED.
+     *      "Held" is by the bit's NAME only; no Linux writer of this word was
+     *      found (build/re/3ext-m-phyfg-mux.md Q2g).
+     *   4. The raw words. They are the thing the next milestone reads.
+     * RBFBDtoBase, published by the DTO survey, is the BASE_IDX 1 witness for
+     * the four DCCG words: read it beside them. They are not trusted alone. */
+    {
+        const uint32_t rst = dcioWord[RB_DCIO_REG_SOFT_RESET];
+        setProperty("RBFBDcioSampled",
+                    (uint64_t)rb_dcio_sampled(dcioRead1, dcioRead2), 32);
+        setProperty("RBFBDcioB1Read", (uint64_t)dcioRead1, 32);
+        setProperty("RBFBDcioB2Read", (uint64_t)dcioRead2, 32);
+        setProperty("RBFBDcioOk",
+                    (uint64_t)rb_dcio_ok(dcioRead2,
+                        dcioWord[RB_DCIO_REG_PHYA_SYMCLK]), 32);
+        /* Seven decoded reset bits, A..G in the order of rb_dcio_rst_mask(). */
+        static const char *const rstKey[RB_DCIO_RST_PHY_COUNT] = {
+            "RBFBDcioRstA", "RBFBDcioRstB", "RBFBDcioRstC", "RBFBDcioRstD",
+            "RBFBDcioRstE", "RBFBDcioRstF", "RBFBDcioRstG" };
+        for (unsigned p = 0; p < RB_DCIO_RST_PHY_COUNT; p++) {
+            setProperty(rstKey[p],
+                        (uint64_t)rb_dcio_rst_held(rst, p), 32);
+        }
+        /* Raw words, 64 bits for the same 2B4 sign-extension reason as every
+         * other raw word in this function. Zero-padded names with no key a
+         * prefix of another (rule 30). */
+        setProperty("RBFBDcioSoftRst", (uint64_t)rst, 64);
+        setProperty("RBFBDccgGate2",
+                    (uint64_t)dcioWord[RB_DCIO_REG_GATE2], 64);
+        setProperty("RBFBDccgGate4",
+                    (uint64_t)dcioWord[RB_DCIO_REG_GATE4], 64);
+        setProperty("RBFBDccgPerf2",
+                    (uint64_t)dcioWord[RB_DCIO_REG_PERFMON2], 64);
+        setProperty("RBFBSymclk32Se",
+                    (uint64_t)dcioWord[RB_DCIO_REG_SYMCLK32_SE], 64);
+        static const char *const symKey[5] = {
+            "RBFBPhySymclkA", "RBFBPhySymclkB", "RBFBPhySymclkC",
+            "RBFBPhySymclkD", "RBFBPhySymclkE" };
+        for (unsigned p = 0; p < 5u; p++) {
+            setProperty(symKey[p],
+                        (uint64_t)dcioWord[RB_DCIO_REG_PHYA_SYMCLK + p], 64);
+        }
     }
 
     /* 300: RDPCSPIPE_PHY_CNTL6, both instances, raw beside the verdicts.

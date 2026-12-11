@@ -10,6 +10,7 @@ extern "C" {
 #include "rb_dmub.h"
 #include "rb_frametime.h"
 #include "rb_dpdto.h"
+#include "rb_dcio.h"
 #include "rb_otgprog.h"
 #include "rb_aux.h"
 #include "rb_dpcd.h"
@@ -342,6 +343,11 @@ public:
     int dioSweep=0;
     bool dioReady=false;
     void dioSample(void) {}
+    /* 3ext-n: mirrored the moment the kext gained them (the 2B1 lesson). */
+    uint32_t dcioWord[10]={0,0,0,0,0,0,0,0,0,0};
+    bool dcioB1Ready=false, dcioB2Ready=false;
+    int dcioRead1=0, dcioRead2=0;
+    void dcioSample(void) {}
     /* 300: mirrored the moment the kext gained them (the 2B1 lesson). The
      * verdicts start at their NOT_SAMPLED codes, which is 0 for all three. */
     uint32_t dpcspipeWord[2]={0,0};

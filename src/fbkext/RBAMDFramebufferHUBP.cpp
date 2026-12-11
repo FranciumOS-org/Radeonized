@@ -125,6 +125,12 @@ bool RBAMDFramebuffer::hubpSetup(void)
      * out the way boot 477's single list did. */
     strmCallPhase  = (uint32_t)RB_STRPROG_PHASE_ATTRIBUTE;
     dtoReady = false;
+    /* 3ext-n: nothing is read until the setup gates say so. */
+    dcioB1Ready = false;
+    dcioB2Ready = false;
+    dcioRead1 = 0;
+    dcioRead2 = 0;
+    for (unsigned i = 0; i < RB_DCIO_REG_COUNT; i++) { dcioWord[i] = RB_DCIO_DW_INVALID; }
     dtoExpectedHz = 0;
     dtoRefSrc = RB_DPDTO_REF_SRC_NONE;
     dtoHTotal = 0;
@@ -408,6 +414,21 @@ bool RBAMDFramebuffer::hubpSetup(void)
         length >= ((uint64_t)dioNeeded + 1) * sizeof(uint32_t);
     dioReady = (dpaltArmed || digArmed || feArmed) && dioFits;
 
+    /* 3ext-n: the DCIO / DCCG / PHY-symclk survey (rb_dcio.h). Two gates,
+     * because the two BASE_IDX groups are armed by different experiments:
+     *   BASE_IDX 1 (0xc0: the four DCCG words and SYMCLK32_SE) is the same
+     *   segment the DP DTO lives in, so it is gated on -rbgpufbdto and on
+     *   nothing else. dtoArmed is the user's decision for that segment; this
+     *   does not widen it.
+     *   BASE_IDX 2 (0x34c0: DCIO_SOFT_RESET and PHY{A..E}SYMCLK) is the DIO
+     *   family's segment and shares its arm set, so one boot with
+     *   -rbgpufbdpalt reads it beside DIO_LINK*.
+     * Both fits are bound checks against THIS aperture (rule 19). They are
+     * kept out of hubpSetup()'s `needed` for 2C0's reason (rule 16). */
+    dcioB1Ready = dtoArmed && rb_dcio_group_fits(1u, (uint64_t)length);
+    dcioB2Ready = (dpaltArmed || digArmed || feArmed) &&
+                  rb_dcio_group_fits(2u, (uint64_t)length);
+
     /* 300: RDPCSPIPE_PHY_CNTL6's bound, and this one is NOT decorative.
      * Instance 1 is dword 0x2e4b, which is ABOVE dpalt's 0x2ca6 - the first
      * register this kext reads that `dpaltFits` does not already cover. So
@@ -553,6 +574,7 @@ bool RBAMDFramebuffer::hubpSetup(void)
     auxSample();
     dpaltSample();
     dioSample();
+    dcioSample();
     dpcspipeSample();
     strencSample();
     phySample();
@@ -1027,6 +1049,43 @@ void RBAMDFramebuffer::dioSample(void)
 
     dioNonzeroMask = rb_dio_nonzero_mask(dioWord, RB_DIO_COUNT);
     dioSweep       = (int)rb_dio_sweep_verdict(dioWord, RB_DIO_COUNT);
+}
+
+/* 3ext-n: DCIO_SOFT_RESET, the DCCG symclk gates and the PHY symclk controls,
+ * READ-ONLY, one pass. Raw words only: every decision is rb_dcio.h's, and the
+ * verdicts are formed in the publish in RBAMDFramebufferVBL.cpp.
+ *
+ * Every register starts as RB_DCIO_DW_INVALID (all-ones, the unreadable
+ * marker), so a group that was not read publishes as all-ones and cannot be
+ * mistaken for a cleared word. dcioRead1 and dcioRead2 say which groups ran.
+ *
+ * THE COMPARISON THAT MAKES THIS MEAN ANYTHING is the live panel: UNIPHY A
+ * (PHYASYMCLK, DIG0) is the one PHY this boot knows is running, so its
+ * control is read in the same pass as C's, and rb_dcio_ok() refuses the whole
+ * sample unless it reads as live. Dark PHY D and E are the in-sample
+ * negatives. A single C word means nothing without them (rule 39). */
+void RBAMDFramebuffer::dcioSample(void)
+{
+    unsigned i;
+
+    dcioRead1 = 0;
+    dcioRead2 = 0;
+    for (i = 0; i < RB_DCIO_REG_COUNT; i++) { dcioWord[i] = RB_DCIO_DW_INVALID; }
+    if (!hubpRegs) { return; }
+
+    for (i = 0; i < RB_DCIO_REG_COUNT; i++) {
+        const uint32_t abs = rb_dcio_abs_dw(i);
+        const uint32_t b   = rb_dcio_base_idx(i);
+        /* A refused register (unknown, dword 0, or in the wedge range) is
+         * never read. rb_dcio_abs_dw() already returns INVALID for those. */
+        if (abs == RB_DCIO_DW_INVALID) { continue; }
+        if (b == 1u && !dcioB1Ready) { continue; }
+        if (b == 2u && !dcioB2Ready) { continue; }
+        if (b != 1u && b != 2u) { continue; }
+        dcioWord[i] = hubpRegs[abs];
+    }
+    dcioRead1 = dcioB1Ready ? 1 : 0;
+    dcioRead2 = dcioB2Ready ? 1 : 0;
 }
 
 /* 300: RDPCSPIPE_PHY_CNTL6, THE REGISTER FIVE BOOTS DID NOT READ.
