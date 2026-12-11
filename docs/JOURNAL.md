@@ -74485,3 +74485,29 @@ past core services, links and framebuffer stubs; the blocker moved to
 `powerUp()` damaging the panel under a live `RBAMDFramebuffer`.
 **Also noted, unchecked:** System Profiler read `VRAM (Total): 512 MB` in boot
 648 where CLAUDE.md says 4 GB.
+
+## 3ext-m / boots 649-650: THE PHY F/G MUX IS NOT A MISSING BIT; DIO-LEVEL RESET IS NOT HELD (control partly failed)
+
+**Boot 649** (fb `A4A0F58F`, `-rbgpufbdmubbl`, no DAL args; armed, `arm_why 0`):
+`DMCUB_SCRATCH14` = 1152 = **0x480**, checked against Linux's
+`union dmub_fw_boot_options`: bit 10 `sel_mux_phy_c_d_phy_f_g` **set**, bit 7
+`enable_dpia` **set**; bits 3, 5, 6, 9 clear. `SCRATCH1` = 0x04001547 (the
+version word, passively). Linux itself sets bit 10 on this chip
+(`dmub_dcn31.c:384`, DCN31B, `nv.c` forces `YELLOW_CARP_B0` for 0x1681), so the
+pre-OS firmware's 0x480 is the NORMAL configuration. 660m-Metal's bit 10 is not
+something we lack. Linux's driver has no F/G link encoder on DCN 3.1.2
+(`num_dig_link_enc` 5), no RDPCSTX 5/6; the only F/G remap is HPO symclk32.
+**Boot 650** (fb `CF0C689A`, `-rbgpufbdto -rbgpufbdpalt`, armed, `arm_why 0`,
+AuxEn 5 / HpdSink 5): `RBFBDtoBase` 0 = BASE_CONFIRMED (DTO pipe 0 phase/modulo
+343/600 MHz against expected 341.78 MHz), so the BASE_IDX 1 DCCG words are
+valid. `DCIO_SOFT_RESET` = 0: no PHY (A, C, D, E, F, G) in DIO soft reset, the
+live panel's A included (consistent, not proof: a wrong offset also reads 0).
+`PHYASYMCLK/B/E` = 0; **`PHYCSYMCLK` = `PHYDSYMCLK` = 0x40** (bit 6, field not
+decoded - no sh_mask in tree). C and D read identically again (cf. boots 481,
+482). `RBFBDcioOk` 0: its predicate (panel's PHYASYMCLK non-zero) was the
+instrument's ASSUMPTION and failed, so the B2 words carry no positive control.
+Nothing here separates PHY2 from PHY3 beyond what 481/482 found. 4th survey of
+this PHY's surroundings to fail the same way.
+**Boots 646-648 (Dec 11):** `-rbgpudal*` args hung every armed boot (black
+scanline + noise scanline at login); cause not isolated - see 3ext-l and
+`build/re/3ext-l-boot646-audit.md`.
