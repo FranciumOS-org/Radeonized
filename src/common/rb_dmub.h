@@ -304,8 +304,27 @@ static inline int rb_dmub_inbox_in_region3(uint32_t inbox_base)
            inbox_base <= RB_DMUB_CW6_BASE + 0x00ffffffu;
 }
 
+/* DMCUB_SCRATCH0..15, dword offsets on the same segment-2 base as every
+ * other RB_DMUB_DW_* here. Script-verified against third_party/linux-ref
+ * dcn_3_0_2_offset.h (mmDMCUB_SCRATCHn) and dcn_3_1_2_offset.h
+ * (regDMCUB_SCRATCHn): identical in both, BASE_IDX 2 in both. There is NO
+ * SCRATCH16 in either header. Read-only use only (rb_dmubscr.h). */
 #define RB_DMUB_DW_SCRATCH0        0x01e3u
+#define RB_DMUB_DW_SCRATCH1        0x01e4u
+#define RB_DMUB_DW_SCRATCH2        0x01e5u
+#define RB_DMUB_DW_SCRATCH3        0x01e6u
+#define RB_DMUB_DW_SCRATCH4        0x01e7u
+#define RB_DMUB_DW_SCRATCH5        0x01e8u
+#define RB_DMUB_DW_SCRATCH6        0x01e9u
 #define RB_DMUB_DW_SCRATCH7        0x01eau
+#define RB_DMUB_DW_SCRATCH8        0x01ebu
+#define RB_DMUB_DW_SCRATCH9        0x01ecu
+#define RB_DMUB_DW_SCRATCH10       0x01edu
+#define RB_DMUB_DW_SCRATCH11       0x01eeu
+#define RB_DMUB_DW_SCRATCH12       0x01efu
+#define RB_DMUB_DW_SCRATCH13       0x01f0u
+#define RB_DMUB_DW_SCRATCH14       0x01f1u
+#define RB_DMUB_DW_SCRATCH15       0x01f2u
 #define RB_DMUB_DW_GPINT_DATAIN0   0x01f7u
 #define RB_DMUB_DW_GPINT_DATAIN1   0x01f8u
 #define RB_DMUB_DW_GPINT_DATAOUT   0x01f9u

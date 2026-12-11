@@ -46,6 +46,7 @@
 
 #include "RBAMDFramebuffer.hpp"
 #include "rb_dmub.h"
+#include "rb_dmubscr.h"
 #include "rb_dpalt.h"
 #include "rb_dcn_deny.h"
 #include <IOKit/pci/IOPCIDevice.h>
@@ -197,6 +198,8 @@ void RBAMDFramebuffer::dmubInit(void)
     dmubGpintSpins = 0;
     dmubScratch0 = 0; dmubScratch7 = 0; dmubDataout = 0;
     dmubScratch0Pre = 0; dmubScratch7Pre = 0;
+    for (unsigned i = 0; i < 16u; i++) { dmubScr[i] = 0; }
+    dmubScrSampled = 0;
     for (unsigned i = 0; i < RB_DMUB_CMD_SIZE; i++) {
         dmubReplySent[i] = 0;
         dmubReplyGot[i] = 0;
@@ -1316,8 +1319,25 @@ uint32_t RBAMDFramebuffer::dmubGpint(uint32_t code)
     return dmubGpintRefuse = 0;
 }
 
+/* 3dmc-c: the whole of DMCUB_SCRATCH0..15 in ONE pass, read-only, from the
+ * same segment-2 base as SCRATCH7 (the GPINT path reads that word only AFTER a
+ * GPINT send, so it cannot answer "what does the running firmware hold"
+ * without writing). Gated on dmubBlArmed, i.e. -rbgpufbdmubbl (or an arm that
+ * sets it), because the survey was asked for on the same footing as SCRATCH7.
+ * Every word is read before anything is decided, so SCRATCH7 here is the same
+ * sample as the others. dmubScrSampled says whether the pass ran at all. */
+void RBAMDFramebuffer::dmubScratchSample(void)
+{
+    if (!dmubBlArmed || !blRegs) { dmubScrSampled = 0; return; }
+    for (unsigned i = 0; i < RB_DMUBSCR_COUNT; i++) {
+        dmubScr[i] = blRegs[kRbDmuSeg2Dmub + rb_dmubscr_dw(i)];
+    }
+    dmubScrSampled = 1;
+}
+
 void RBAMDFramebuffer::dmubPublish(void)
 {
+    dmubScratchSample();
     setProperty("RBFBDmubBlArmed", dmubBlArmed);
     setProperty("RBFBDmubLocRefuse", (uint64_t)dmubLocRefuse, 32);
     setProperty("RBFBDmubInbox1Base", (uint64_t)dmubInbox[0], 32);
@@ -1536,6 +1556,27 @@ void RBAMDFramebuffer::dmubPublish(void)
     setProperty("RBFBDmubScratch7Pre", (uint64_t)dmubScratch7Pre, 32);
     setProperty("RBFBDmubScratch0", (uint64_t)dmubScratch0, 32);
     setProperty("RBFBDmubScratch7", (uint64_t)dmubScratch7, 32);
+    /* 3dmc-c: raw SCRATCH0..15 from the sample above, zero-padded names so no
+     * key is a prefix of another (rule 30). Raw only - no bit is decoded. */
+    setProperty("RBFBDmubScrSampled", (uint64_t)dmubScrSampled, 32);
+    setProperty("RBFBDmubScrOk",
+                (uint64_t)rb_dmubscr_publish_ok(dmubScrSampled, dmubScr[7]), 32);
+    setProperty("RBFBDmubScr00", (uint64_t)dmubScr[0], 32);
+    setProperty("RBFBDmubScr01", (uint64_t)dmubScr[1], 32);
+    setProperty("RBFBDmubScr02", (uint64_t)dmubScr[2], 32);
+    setProperty("RBFBDmubScr03", (uint64_t)dmubScr[3], 32);
+    setProperty("RBFBDmubScr04", (uint64_t)dmubScr[4], 32);
+    setProperty("RBFBDmubScr05", (uint64_t)dmubScr[5], 32);
+    setProperty("RBFBDmubScr06", (uint64_t)dmubScr[6], 32);
+    setProperty("RBFBDmubScr07", (uint64_t)dmubScr[7], 32);
+    setProperty("RBFBDmubScr08", (uint64_t)dmubScr[8], 32);
+    setProperty("RBFBDmubScr09", (uint64_t)dmubScr[9], 32);
+    setProperty("RBFBDmubScr10", (uint64_t)dmubScr[10], 32);
+    setProperty("RBFBDmubScr11", (uint64_t)dmubScr[11], 32);
+    setProperty("RBFBDmubScr12", (uint64_t)dmubScr[12], 32);
+    setProperty("RBFBDmubScr13", (uint64_t)dmubScr[13], 32);
+    setProperty("RBFBDmubScr14", (uint64_t)dmubScr[14], 32);
+    setProperty("RBFBDmubScr15", (uint64_t)dmubScr[15], 32);
     setProperty("RBFBDmubDataout", (uint64_t)dmubDataout, 32);
     setProperty("RBFBDmubWinSel", (uint64_t)dmubWinSel, 32);
     setProperty("RBFBDmubSelSets", (uint64_t)dmubSelSets, 32);
