@@ -74459,3 +74459,29 @@ Two architectural facts confirmed immediately:
   keys, dev UUID **`0C88D5FC`** (`0C88D5FC-9691-3011-B5C3-D2CB3DDC6D64`),
   release UUID **`DF94AB0B`** (`DF94AB0B-1A26-3879-B988-C3A2FB112078`), 0
   `SystemKernelExtensions.kc` imports, `nm -u` 0, `IOGraphicsFamily` 0.
+
+## 3ext-l / boots 646-648: THE DAL ARGS HUNG EVERY ARMED BOOT; REMOVING THEM RESTORED THE DESKTOP
+
+**Boot 646** (`0C88D5FC` plugin, `00AE5B72` framebuffer, armed, boot-args carried
+`-rbgpudal -rbgpudalfb rbgpudalenc=dword -rbgpudalremap`): login screen drew the
+wallpaper with one black scanline and one noise scanline, progress bar stuck, SSD
+activity continuing. User force-rebooted; boot 647 came up stock (`armed 0`,
+`arm_why 6`, `sentinel 4`) as designed (`-rbgpunosentinel` was out).
+NVRAM from 646: `rbgpu-hwi` "userspace never asked the kernel for hardware info"
+(Metal never opened the accelerator), `rbgpu-mew` NEVER HALTED, `rbgpu-prog2`
+@21834ms.
+**Cause (n=1 A/B, boot 648):** `-rbgpudal` publishes `LoadDisplayController`
+(`RembrandtGPUPeer.cpp:888`), so Apple's controller loads on every armed boot.
+Before 3ext-i/j it aborted harmlessly at G4; after them it reaches
+`createLinks`/`createFbStubs` (boot 645: WindowServer opened
+`AmdRadeonFramebuffer`) and then `powerUp()`, which touches the live panel.
+`sudo tools/efi.sh bootarg remove -rbgpudal -rbgpudalfb rbgpudalenc=dword
+-rbgpudalremap` -> **boot 648: `armed 1`, `arm_why 0`, `dal_asked 0`,
+`sentinel 1`, AMD Radeon 680M, Metal 3, desktop fine.** One boot per side;
+not repeated (rule 44).
+**Not a milestone for the external display.** It is a revert to the Nov 11
+configuration. What stands for the line: Apple's controller can now be driven
+past core services, links and framebuffer stubs; the blocker moved to
+`powerUp()` damaging the panel under a live `RBAMDFramebuffer`.
+**Also noted, unchecked:** System Profiler read `VRAM (Total): 512 MB` in boot
+648 where CLAUDE.md says 4 GB.
