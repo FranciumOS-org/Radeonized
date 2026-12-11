@@ -27,6 +27,7 @@
 #include "rb_osver.h"    /* 3vb-e: RB_OSD_KEXTOFF gates the 0x150 offset   */
 #include "rb_fbstubs.h"  /* 3ext-e: why there is no Apple framebuffer       */
 #include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
+#include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 
 #ifndef RB_HWID_MP1
 #define RB_HWID_MP1 1
@@ -10859,6 +10860,89 @@ static uint32_t hooked_csi_memcfg(void *self) {
     return origRet;
 }
 
+/* 3ext-n: AmdBiosParserHelper::getConnectorList post-filter (rb_clfilter.h).
+ *
+ * Apple's getConnectorList returns one descriptor per VBIOS connector: the
+ * panel's eDP (objid 0x3114, UNIPHY_A) and the four DP paths, the USB-C one
+ * among them (0x3213, UNIPHY_C = phyid 2 = DIG2). The panel is RBAMDFramebuffer's
+ * to own. `-rbgpudalusbc`, armed, compacts the list to the USB-C entry, so
+ * createLinks is handed one link (build/re/3ext-n-connector-filter.md, sec 1, 3,
+ * 5). Rule 1: nm -m shows the symbol DEFINED and external at 0xbf6b240. Rule 2:
+ * prologue 55 48 89 e5 41 57, no branch in the first six bytes. Rule 3: no
+ * other route for it anywhere in src/ or tools/.
+ *
+ * THE ORIGINAL RUNS FIRST (rule 16). Its entries are counted before it runs, as
+ * the csv stages are, so a wedge inside it reads as entered-not-returned rather
+ * than never called (rule 14). That counter is a diag write and cannot change
+ * what the original does.
+ *
+ * The SELECTION is computed whether or not the arm is set: it is read-only,
+ * and the disarmed boot is the control for the armed one (rule 39). `armed`
+ * gates the write alone. Every key is seeded at route time (rule 14). */
+using t_rbClfGetList = uint32_t (*)(void *, uint32_t *, void *);
+static t_rbClfGetList orig_clf_gcl = nullptr;
+static uint32_t       g_clf_armed  = 0;
+static uint32_t       g_clf_calls  = 0;
+
+static const char *const kClfObj[RB_CLF_BUF_ENTRIES] = {
+    "clf_obj0", "clf_obj1", "clf_obj2", "clf_obj3", "clf_obj4", "clf_obj5" };
+
+static void rbgpu_clf_seed(uint64_t routed, uint64_t armed) {
+    rbgpu_diag_set_num("clf_routed",   routed);
+    rbgpu_diag_set_num("clf_armed",    armed);
+    rbgpu_diag_set_num("clf_calls",    0);
+    rbgpu_diag_set_num("clf_origret",  0);
+    rbgpu_diag_set_num("clf_nin",      0);
+    rbgpu_diag_set_num("clf_nout",     0);
+    for (uint32_t i = 0u; i < RB_CLF_BUF_ENTRIES; i++) {
+        rbgpu_diag_set_num(kClfObj[i], 0);
+    }
+    rbgpu_diag_set_num("clf_matches",  0);
+    rbgpu_diag_set_num("clf_kept_idx", 0);
+    rbgpu_diag_set_num("clf_kept_obj", 0);
+    rbgpu_diag_set_num("clf_xcheck",   0);
+    rbgpu_diag_set_num("clf_wbytes",   0);
+    rbgpu_diag_set_num("clf_badptr",   0);
+    rbgpu_diag_set_num("clf_verdict",  RB_CLF_V_UNSET);
+}
+
+static uint32_t hooked_clf_gcl(void *self, uint32_t *n, void *desc) {
+    rbgpu_diag_set_num("clf_calls", ++g_clf_calls);
+    const uint32_t ret = orig_clf_gcl(self, n, desc);
+
+    /* Pointer floors (rule 19) before anything is read through either pointer.
+     * `self` is the framework's own controller-side object and is never
+     * dereferenced here, so it is not bounded. */
+    const uint64_t nU = reinterpret_cast<uint64_t>(n);
+    const uint64_t dU = reinterpret_cast<uint64_t>(desc);
+    const uint32_t ptrsOk = (rb_clf_ptr_ok(nU) && rb_clf_ptr_ok(dU)) ? 1u : 0u;
+
+    rb_clf_result r;
+    rb_clf_filter(&r, static_cast<uint8_t *>(desc), n, ret, g_clf_armed, ptrsOk);
+
+    /* A refusal publishes the raw pointer it refused (rule 19). */
+    const uint64_t badPtr = ptrsOk ? 0u : (rb_clf_ptr_ok(dU) ? nU : dU);
+    rbgpu_diag_set_num("clf_badptr",   badPtr);
+    rbgpu_diag_set_num("clf_origret",  static_cast<uint64_t>(ret & 0xffffffffL));
+    rbgpu_diag_set_num("clf_nin",      r.nin);
+    rbgpu_diag_set_num("clf_nout",     r.nout);
+    for (uint32_t i = 0u; i < RB_CLF_BUF_ENTRIES; i++) {
+        rbgpu_diag_set_num(kClfObj[i], r.obj[i]);
+    }
+    rbgpu_diag_set_num("clf_matches",  r.matches);
+    rbgpu_diag_set_num("clf_kept_idx", r.keptIdx);
+    rbgpu_diag_set_num("clf_kept_obj", r.keptObj);
+    rbgpu_diag_set_num("clf_xcheck",   r.xcheck);
+    rbgpu_diag_set_num("clf_wbytes",   r.wbytes);
+    rbgpu_diag_set_num("clf_verdict",  r.verdict);
+    if (r.verdict == RB_CLF_V_OK) {
+        rbgpu_log("3ext-n: getConnectorList filtered to the USB-C link (kept "
+                  "index %u, objid 0x%x, %u bytes written)",
+                  r.keptIdx, r.keptObj, r.wbytes);
+    }
+    return ret;
+}
+
 /* 3ext-j: InnerParser::initDataTables non-fatal skip for APU-absent/old tables.
  * In 25G342, initDataTables bails on NULL m_smuInfo (rev 3.1 < 3.2),
  * m_pspDirectory (absent), and m_vramInfo (absent) BEFORE constructing
@@ -11483,6 +11567,28 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     } else {
         patcher.clearError();
         rbgpu_log("3ext-i: FAILED to route AmdAsicInfo::populateMemoryConfig");
+    }
+
+    /* 3ext-n: the connector-list post-filter. Routed in every DAL configuration
+     * that reaches this point (not stock, -rbgpudal armed), like the other 3ext
+     * hooks, so an unfiltered list is a reading and not an absence (rule 39).
+     * Only the WRITE is gated, by -rbgpudalusbc. Opt-in: not in rb_defaults.h.
+     * A whole-token match (kernel exact; rule 30). The arm is read here, and
+     * the seeds are written before the route goes live. */
+    g_clf_armed = checkKernelArgument("-rbgpudalusbc") ? 1u : 0u;
+    rbgpu_clf_seed(0, g_clf_armed);
+    KernelPatcher::RouteRequest clf(
+        "__ZNK34AMDRadeonX6000_AmdBiosParserHelper16getConnectorListERjP17AmdLinkDescriptor",
+        hooked_clf_gcl, orig_clf_gcl);
+    if (patcher.routeMultiple(id, &clf, 1, address, size)) {
+        rbgpu_diag_set_num("clf_routed", 1);
+        rbgpu_log("3ext-n: routed getConnectorList (armed=%u) - the list handed "
+                  "to createLinks is readable this boot", g_clf_armed);
+    } else {
+        patcher.clearError();
+        rbgpu_log("3ext-n: FAILED to route getConnectorList - the connector "
+                  "list cannot be read or filtered this boot. Nothing is broken "
+                  "by this; the measurement is simply absent.");
     }
 
     rbgpu_csj_apply(patcher, id);
