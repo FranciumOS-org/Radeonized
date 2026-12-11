@@ -42,6 +42,7 @@ extern "C" {
 #include "rb_pg.h"
 #include "rb_dig.h"
 #include "rb_dio.h"
+#include "rb_dcio.h"
 #include "rb_dpcspipe.h"
 #include "rb_strenc.h"
 #include "rb_strprog.h"
@@ -533,6 +534,17 @@ private:
     uint32_t           dioNonzeroMask; /* instances with a programmed field  */
     int                dioSweep;       /* enum rb_dio_sweep: the control     */
     bool               dioReady;       /* the aperture covered the registers */
+    /* 3ext-n: DCIO_SOFT_RESET, the DCCG symclk gates and the PHY symclk
+     * controls, one read-only sample taken beside the DIO words (rb_dcio.h).
+     * BASE_IDX 1 is gated on -rbgpufbdto (dcioB1Ready); BASE_IDX 2 on the DIO
+     * arm set (dcioB2Ready). An unread register holds 0xFFFFFFFF, the
+     * unreadable marker, so a word that was not read cannot be mistaken for
+     * data (rule 14). */
+    uint32_t           dcioWord[RB_DCIO_REG_COUNT];
+    bool               dcioB1Ready;    /* -rbgpufbdto AND the 0xc0 fit      */
+    bool               dcioB2Ready;    /* DIO arm set AND the 0x34c0 fit    */
+    int                dcioRead1;      /* BASE_IDX 1 group was read         */
+    int                dcioRead2;      /* BASE_IDX 2 group was read         */
     /* 300: RDPCSPIPE_PHY_CNTL6 - the OTHER DP-alt register, the one Linux
      * reads for UNIPHY_C on YELLOW_CARP_B0 and the one five boots did NOT
      * read while calling PHY2 dark off RDPCSTX2's word. TWO instances,
@@ -1352,6 +1364,7 @@ private:
      * access can hang when DMCUB is not running. */
     void dpaltSample(void);
     void dioSample(void);
+    void dcioSample(void);            /* 3ext-n */
     void dpcspipeSample(void);
     void strencSample(void);
     /* 306: the RDPCSTX PHY status survey. Read-only; shares dpaltArmed. */
