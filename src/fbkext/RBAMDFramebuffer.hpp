@@ -1040,6 +1040,11 @@ private:
     int                dmubScanWin;      /* WHICH window the scan describes */
     uint32_t           dmubScratch0, dmubScratch7, dmubDataout;
     uint32_t           dmubScratch0Pre, dmubScratch7Pre;
+    /* 3dmc-c: DMCUB_SCRATCH0..15, one read-only sample (rb_dmubscr.h). The
+     * sample is taken in dmubPublish(); dmubScrSampled is 0 when the sample
+     * did not run (not armed / no mapping), so zeros are not data. */
+    uint32_t           dmubScr[16];
+    int                dmubScrSampled;
     /* 2zs: every candidate window, mapped and selectable. INBOX1_BASE_ADDRESS
      * reads 0x80000000, which no region-3 window covers, so CW4 cannot be the
      * mailbox on this firmware however well the CODE windows match Linux. */
@@ -1455,6 +1460,7 @@ private:
     uint32_t encConfigure(uint32_t inst, uint32_t lanes);
     bool dmubSelect(uint32_t n);
     void     dmubPublish(void);
+    void     dmubScratchSample(void);
     /* 2x3: follow the compositor's swap chain at vblank rate instead of only
      * when a transaction tells us. See RBAMDFramebufferHUBP.cpp. */
     void hubpPoll(void);

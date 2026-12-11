@@ -52,6 +52,7 @@ int phy_tests(void);
 int phyfsm_tests(void);
 int fbstubs_tests(void);
 int csvstages_tests(void);   /* 3ext-f */
+int dmubscr_tests(void);     /* 3dmc-c */
 int retire_tests(void);
 int gpuname_tests(void);   /* 2C9 */
 int backlight_tests(void);
@@ -908,6 +909,7 @@ int main(int argc, char **argv)
     failures += phyfsm_tests();
     failures += fbstubs_tests();
     failures += csvstages_tests();   /* 3ext-f */
+    failures += dmubscr_tests();     /* 3dmc-c */
     failures += retire_tests();
     failures += gpuname_tests();
     failures += backlight_tests();
