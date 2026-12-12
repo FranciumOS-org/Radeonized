@@ -5,13 +5,15 @@
 # instrument is a suspect). Output: /var/tmp/rbgpu-hangcap/<boot sec>/NN.txt
 unset DYLD_INSERT_LIBRARIES
 OUT=/var/tmp/rbgpu-hangcap
-BOOT=$(/usr/sbin/sysctl -n kern.boottime | /usr/bin/sed 's/.*sec = \([0-9]*\).*/\1/')
-D=$OUT/$BOOT
+# One directory per run, named by the clock. Never derived from kern.boottime:
+# the first version did, its pattern matched "usec = 0" instead of "sec", and
+# every boot wrote into the same "0" directory, overwriting the hung boot's dumps.
+D=$OUT/$(/bin/date +%Y%m%d-%H%M%S)-$$
 /bin/mkdir -p "$D" && /bin/chmod 755 "$OUT" "$D"
 dump() {
   f=$D/$1.txt
   {
-    echo "== t=$(( $(/bin/date +%s) - BOOT ))s uptime-sample $1 =="
+    echo "== $(/bin/date +%H:%M:%S) sample $1 =="; /usr/sbin/sysctl -n kern.boottime
     /usr/sbin/ioreg -rl -c RembrandtGPUPeer
     echo "== RBAMDFramebuffer =="; /usr/sbin/ioreg -rl -c RBAMDFramebuffer
     echo "== Navi21 controller =="; /usr/sbin/ioreg -rl -c AMDRadeonX6000_AmdRadeonControllerNavi21
@@ -23,13 +25,15 @@ dump() {
     echo "== WindowServer / loginwindow =="; /bin/ps -axo pid=,stat=,etime=,command= | /usr/bin/grep -E 'WindowServer|loginwindow' | /usr/bin/grep -v grep
   } > "$f" 2>&1 &
   pid=$!
+  ( /bin/sleep 5; /bin/sync ) &
   ( /bin/sleep 12; /bin/kill -9 $pid 2>/dev/null ) &
 }
-# first sample as soon as the registry has settled, then every 15 s for ~4 minutes
-/bin/sleep 25
+# first sample as soon as the registry has settled, then every 8 s for ~4 minutes; sync after each so a forced
+# power-off does not lose them
+/bin/sleep 12
 n=0
-while [ $n -lt 16 ]; do
+while [ $n -lt 30 ]; do
   dump $(printf '%02d' $n)
   n=$((n+1))
-  /bin/sleep 15
+  /bin/sleep 8
 done
