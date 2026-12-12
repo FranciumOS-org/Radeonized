@@ -24,4 +24,4 @@ fi
 PLIST
 /usr/sbin/chown root:wheel "$PL"; /bin/chmod 644 "$PL"
 /bin/launchctl bootout system "$PL" 2>/dev/null
-/bin/launchctl bootstrap system "$PL" && echo "installed: captures to /var/tmp/rbgpu-hangcap/<boot>/NN.txt at every boot"
+/bin/launchctl bootstrap system "$PL" && echo "installed: captures to /var/tmp/rbgpu-hangcap/<date-time>-<pid>/NN-<name>.txt at every boot"
