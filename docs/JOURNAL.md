@@ -74511,3 +74511,92 @@ this PHY's surroundings to fail the same way.
 **Boots 646-648 (Dec 11):** `-rbgpudal*` args hung every armed boot (black
 scanline + noise scanline at login); cause not isolated - see 3ext-l and
 `build/re/3ext-l-boot646-audit.md`.
+
+## 3ext-n / boot 651 and the 2026-12-12 hangs: THE USB-C FILTER WORKS; THE STALL IS STILL INSIDE powerUp
+
+**Built.** `src/common/rb_clfilter.h`, hooked from `src/plugin/kern_start.cpp`
+(commit `7f9a4cf`), is a post-filter on `AmdBiosParserHelper::getConnectorList`.
+It keeps only the USB-C link (descriptor caps bit `0x20` AND transmitter 2) and
+sits behind the opt-in token `-rbgpudalusbc`. Eighteen break-it guards; RB1 and
+RB2 fire nothing in the hosttest, because their readback cannot be exercised
+there. Dev plugin UUID `D491F86E-9976-3C08-BDFA-2B421189FFAB`.
+
+**Boot 651** (DAL args plus `-rbgpunodalobj`, good desktop): `clk_calls` 1,
+`clk_ret` `0xE00002BC`, `clk_links` 0, `cfs_calls` 0, `csk_pu_calls` 0,
+`AmdRadeonFramebuffer` 0 instances. With 3ext-j off, the controller aborts
+harmlessly. Earlier pair (3ext-l): boot 646 hung with 3ext-j on; boot 648 was
+good with the DAL args removed.
+
+**The hang with the filter on.** With 3ext-j on and `-rbgpudalusbc`, the boot
+hung three times, once with the USB-C adapter unplugged. Same symptom each time:
+login screen, one black scanline and one noise scanline, SSD LED flickering,
+machine alive. The sentinel then made the next boot stock (`arm_why 6`), as
+designed. The boot numbers of the three hung boots are not recorded here.
+
+### 3ext-o / where the hang is
+
+**Capture loss.** `tools/hangcap.sh` parsed `usec` where it needed `sec` out of
+`kern.boottime`, and wrote every boot into one directory, `0`, so a stock boot
+overwrote the hung one. Fixed in `0978f1d` (directory named by date-time-pid),
+then `1649782` (one file and one timeout per command; kernel stacks by spindump).
+
+**Captured hung boots, 2026-12-12**
+(`/var/tmp/rbgpu-hangcap/20261212-005725-319` and `.../20261212-010126-313`),
+both `armed 1`, `arm_why 0`, 15 and 8 samples:
+
+- Filter: `clf_verdict` 1 (applied), `clf_nin` 5, `clf_nout` 1, `clf_kept_idx` 2,
+  `clf_kept_obj` 12819 (`0x3213`), `clf_matches` 1, `clf_wbytes` 35, `clf_badptr` 0.
+- Connectors and stubs: `clk_calls` 1, `clk_ret` 0, `clk_links` 1,
+  `clk_conncount` 5, `clk_verdict` 6, `cfs_calls` 1, `cfs_count` 1, `cfs_ok` 1.
+- Controller and PowerPlay: `csg_ccsret` 0, `csi_verdict` 6, `csj_verdict` 5,
+  `csk_pu_calls` 1, `csk_pu_done` 0, `csk_dalpu_calls` 1, `csk_dalpu_done` 0,
+  `csk_det_calls` 0, `csk_panics` 0, `csk_ppl_calls` 1.
+- DAL: `dal_remap_refused` 1, `dal_writes` 1 then 256, `dal_tr_n` 192.
+- Table: `diag_used` 805 of 1024 (below the bound, so not saturated).
+
+Reading: the filter worked. Five connectors went in, one came out (the USB-C
+one), and one Apple framebuffer stub was built. The stall is at the same stage
+as before the filter: `AmdDalHelper::powerUp` was entered (`csk_dalpu_calls` 1)
+and never returned (`csk_dalpu_done` 0) for more than two minutes. `dal_writes`
+published 1, then 256. The counter publishes at 1 and then every 256 writes, so
+256 to 511 writes happened (inferred from the publish rule), and then it stopped
+for the following ~2 minutes. `dal_tr_n` 192 means the trace buffer was full, so
+the tail of the stall is not recorded.
+
+**ioreg blocks.** In the hung boots `ioreg -rl -c RBAMDFramebuffer` blocks and is
+killed by the timeout, while `ioreg -rl -c RembrandtGPUPeer` returns. In 3 of 3
+stock boots (`arm_why 6`) the same ioreg returned normally. In 2 of 2
+armed-with-DAL hung boots it blocked, and the 2026-12-15 17:51 boot also blocked,
+at 21 s.
+
+**Inferred, not established.** A thread inside `powerUp` holds a display lock,
+since IOFramebuffer open runs under the system gate. Every other framebuffer
+operation then waits, the panel's included. The screen freezes at the boot
+console: the 2026-12-15 photo shows the verbose console, its last line cut
+mid-print in the `2du` registerChannel log, one noise scanline, and WindowServer
+never painting.
+
+**Cause of the stall inside `powerUp`: not known.** Register writes of Apple's
+DAL are dropped in these boots (no `-rbgpudalpass`). That is a suspect (a poll on
+a status that never changes) but unmeasured.
+
+**Correction to 3ext-l.** 3ext-l says `powerUp()` touches the live panel and
+treats that as the cause of the hang. That was an unmeasured inference. In these
+boots the register writes are dropped, and the measured fact is the non-returning
+call. 3ext-l is not edited; this entry replaces its causal sentence.
+
+**Instrument notes.**
+- The 2026-12-15 capture had only 3 samples: the user power-cycled about 30 s in,
+  so the planned kernel-stack captures (spindump at 45 s and 100 s) never ran.
+  Root spindump itself works (verified on the install boot: a 2.1 MB report with
+  kernel_task stacks).
+- The wall clock stepped +5 h about 30 s into that boot (RTC/NTP), which also
+  moved `kern.boottime`. Not investigated.
+- Rule 36: the kernel's unified log carries none of our IOLog lines. `log show`
+  with `--info --debug` and predicate `process == "kernel"` returned only an
+  IOPCIFamily line. Not an instrument here; `dmesg` (msgbuf=1048576) is next.
+
+**Next.** (1) Spindump kernel stacks of a hung boot, waiting at least 3 minutes.
+(2) Static read of `powerUp` for its wait points. (3) `-rbgpudalnopu`, opt-in,
+being built: makes `powerUp` return `0xE00002C7` so the open fails fast instead
+of hanging. Not yet run.
