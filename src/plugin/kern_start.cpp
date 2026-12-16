@@ -11029,7 +11029,9 @@ static void rbgpu_csj_apply(KernelPatcher &patcher, size_t id) {
  * activates Apple's Safe-Mode continuation path in AmdRadeonController::powerUp()
  * (0xbfa17de..0xbfa1a0b), which proceeds directly to AmdDalHelper::powerUp(),
  * setupCursors(), setupLinks(), detectAllDisplays(), establishBootDisplay(), and
- * createAgdc(). Disarm flags: -rbgpunodalppl (PowerPlay), -rbgpunodalgpup (panic shield). */
+ * createAgdc(). Disarm flags: -rbgpunodalppl (PowerPlay), -rbgpunodalgpup (panic shield).
+ * Opt-in arm (nopu): -rbgpudalnopu makes hooked_csk_dalpu skip AmdDalHelper::powerUp
+ * and return 0xE00002C7. See rb_csvstages.h, "nopu". */
 using t_rbCskPplPowerUp = uint32_t (*)(void *);
 using t_rbCskPplIsSup   = bool (*)(const void *);
 using t_rbCskGpuPanic   = void (*)(void *, const char *, ...);
@@ -11050,6 +11052,28 @@ static uint32_t      g_csk_ppl_sup    = 0;
 static uint32_t      g_csk_gpup_armed = 0;
 static uint32_t      g_csk_panics     = 0;
 static rb_csk_counts g_csk_pu         = {};
+
+/* nopu (-rbgpudalnopu, opt-in; decision in rb_csvstages.h). The skip is a branch
+ * inside hooked_csk_dalpu, the 3ext-k route, so no route is added here.
+ * Five diag keys, all published at apply time with seeds so none is absent:
+ *   csk_nopu_armed, csk_nopu_calls, csk_nopu_skipped, csk_nopu_ret, csk_nopu_why.
+ * Diag table (RBGPU_MAX_DIAGS 1024, RembrandtGPUPeer.cpp): the highest diag_used
+ * reading in docs/JOURNAL.md (grep) is 880 (boot 644); the latest is 805 (boot
+ * 651, 3ext-n). These five keys are new, so the worst case is 880 + 5 = 885,
+ * leaving 139 slots. No boot has yet measured the table with them in it. */
+static uint32_t g_csk_nopu_armed   = 0;
+static uint32_t g_csk_nopu_calls   = 0;
+static uint32_t g_csk_nopu_skipped = 0;
+static uint32_t g_csk_nopu_ret     = 0;
+static uint32_t g_csk_nopu_why     = RB_CSK_NOPU_UNSET;
+
+static void rbgpu_csk_nopu_publish(void) {
+    rbgpu_diag_set_num("csk_nopu_armed",   g_csk_nopu_armed);
+    rbgpu_diag_set_num("csk_nopu_calls",   g_csk_nopu_calls);
+    rbgpu_diag_set_num("csk_nopu_skipped", g_csk_nopu_skipped);
+    rbgpu_diag_set_num("csk_nopu_ret",     static_cast<uint64_t>(g_csk_nopu_ret & 0xffffffffL));
+    rbgpu_diag_set_num("csk_nopu_why",     g_csk_nopu_why);
+}
 
 static void rbgpu_csk_pu_publish(void) {
     rbgpu_diag_set_num("csk_pu_calls",    g_csk_pu.puE);
@@ -11156,8 +11180,45 @@ static uint32_t hooked_csk_pu(void *self) {
 }
 
 static uint32_t hooked_csk_dalpu(void *self) {
-    return rbgpu_csk_run_stage(
+    /* nopu: the same pure decision the apply step published. The hook is running,
+     * so the route is installed (hookInstalled 1). */
+    uint32_t skipRet = 0u;
+    const uint32_t why = rb_csk_nopu_decide(g_csk_nopu_armed, 1u,
+                                            (uint64_t)(uintptr_t)orig_csk_dalpu,
+                                            &skipRet);
+    g_csk_nopu_calls++;
+    g_csk_nopu_why = why;
+
+    if (why == RB_CSK_NOPU_ARMED) {
+        /* SKIP. The stage is booked as entered and returned with the failure
+         * status, so the stage verdict reads DAL_FAIL (K14), not a hang. */
+        g_csk_nopu_skipped++;
+        g_csk_nopu_ret = skipRet;
+        g_csk_pu.dalpuE++;
+        g_csk_pu.dalpuD++;
+        g_csk_pu.dalpuRet = skipRet;
+        if (g_csk_nopu_skipped == 1u) {
+            rbgpu_log("nopu: AmdDalHelper::powerUp SKIPPED -> 0x%x (-rbgpudalnopu)",
+                      skipRet);
+        }
+        rbgpu_csk_pu_publish();
+        rbgpu_csk_nopu_publish();
+        return skipRet;
+    }
+    if (why == RB_CSK_NOPU_NO_ORIG) {
+        /* REFUSED. The original pointer is outside the kext text band, so it is
+         * never called. Unreachable while the route is installed (it sets the
+         * pointer); published so that it cannot be silent if it ever is. */
+        g_csk_nopu_ret = skipRet;
+        rbgpu_csk_nopu_publish();
+        return skipRet;
+    }
+    /* DISARMED, or NO_HOOK: the original runs, exactly as before the arm existed. */
+    const uint32_t ret = rbgpu_csk_run_stage(
         self, orig_csk_dalpu, &g_csk_pu.dalpuE, &g_csk_pu.dalpuD, &g_csk_pu.dalpuRet);
+    g_csk_nopu_ret = ret;
+    rbgpu_csk_nopu_publish();
+    return ret;
 }
 
 static uint32_t hooked_csk_det(void *self) {
@@ -11229,10 +11290,18 @@ static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
     }
     rbgpu_diag_set_num("csk_gpup_verdict", rb_csk_gpup_decide(g_csk_gpup_armed, gpupRouted));
 
-    /* 3ext-k Group 3: powerUp() 5-stage localizer (read-only instrumentation). */
+    /* 3ext-k Group 3: powerUp() 5-stage localizer (read-only instrumentation).
+     * nopu (opt-in, -rbgpudalnopu) is read here, before the route, and decided
+     * after it: it is a branch inside hooked_csk_dalpu, so it needs that route. */
+    g_csk_nopu_armed   = checkKernelArgument("-rbgpudalnopu") ? 1u : 0u;
+    g_csk_nopu_calls   = 0u;
+    g_csk_nopu_skipped = 0u;
+    g_csk_nopu_ret     = 0u;
+    g_csk_nopu_why     = RB_CSK_NOPU_UNSET;
     g_csk_pu = {};
     rbgpu_diag_set_num("csk_pu_routed", 0);
     rbgpu_csk_pu_publish();
+    rbgpu_csk_nopu_publish();
     KernelPatcher::RouteRequest cskPu[] = {
         { "__ZN34AMDRadeonX6000_AmdRadeonController7powerUpEv",
           hooked_csk_pu, orig_csk_pu },
@@ -11254,6 +11323,15 @@ static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
         rbgpu_log("3ext-k: FAILED to route powerUp() stage localizer");
     }
     rbgpu_csk_pu_publish();
+
+    /* nopu apply-time decision, from the same function the hook calls. Published
+     * with its code even when disarmed, so a boot without the arm reads
+     * csk_nopu_why 1 rather than an absent key (rule 14). */
+    g_csk_nopu_why = rb_csk_nopu_decide(g_csk_nopu_armed, g_csk_pu.routed,
+                                        (uint64_t)(uintptr_t)orig_csk_dalpu, NULL);
+    rbgpu_log("nopu: -rbgpudalnopu armed=%u why=%u (route=%u)",
+              g_csk_nopu_armed, g_csk_nopu_why, g_csk_pu.routed);
+    rbgpu_csk_nopu_publish();
 }
 
 __attribute__((noinline))

@@ -912,6 +912,88 @@ int csvstages_tests(void) {
         }
     }
 
+    /* nopu: AmdDalHelper::powerUp refusal (-rbgpudalnopu). Guards N1-N4 in
+     * rb_csvstages.h. Every refusal must leave retOut 0 and must NOT be ARMED. */
+    {
+        const uint64_t textIn  = RB_CSG_TEXT_FLOOR + 0x1000ULL;  /* kext text */
+        const uint64_t heapIn  = RB_CSG_HEAP_FLOOR + 0x1000ULL;  /* kalloc    */
+        uint32_t r;
+
+        /* Band edges of rb_csk_fn_ok (rule 19: a range, not a NULL test). */
+        ck(rb_csk_fn_ok(RB_CSG_TEXT_FLOOR) == 1u,
+           "text band accepts its lower edge");
+        ck(rb_csk_fn_ok(RB_CSG_TEXT_FLOOR - 1u) == 0u,
+           "text band refuses one byte below its lower edge");
+        ck(rb_csk_fn_ok(RB_CSG_HEAP_FLOOR - 1u) == 1u,
+           "text band accepts the last byte below the kalloc floor");
+        ck(rb_csk_fn_ok(RB_CSG_HEAP_FLOOR) == 0u,
+           "text band refuses the kalloc floor (N3 upper bound)");
+        ck(rb_csk_fn_ok(0u) == 0u,
+           "text band refuses NULL (N3 lower bound, rule 19)");
+        ck(rb_csk_fn_ok(heapIn) == 0u,
+           "text band refuses a kalloc address as a function");
+
+        /* N1: the arm is checked first. Disarmed is DISARMED whatever else holds. */
+        r = 0x12345678u;
+        ck(rb_csk_nopu_decide(0u, 1u, textIn, &r) == RB_CSK_NOPU_DISARMED && r == 0u,
+           "disarmed nopu returns DISARMED and clears retOut (N1)");
+        ck(rb_csk_nopu_decide(0u, 0u, 0u, NULL) == RB_CSK_NOPU_DISARMED,
+           "disarmed beats no hook and NULL original (N1 precedes N2, N3)");
+
+        /* N2: an armed decision with no route refuses, and does not reach N3. */
+        r = 0x12345678u;
+        ck(rb_csk_nopu_decide(1u, 0u, textIn, &r) == RB_CSK_NOPU_NO_HOOK && r == 0u,
+           "armed, no route, valid original -> NO_HOOK (N2)");
+        ck(rb_csk_nopu_decide(1u, 0u, 0u, NULL) == RB_CSK_NOPU_NO_HOOK,
+           "armed, no route, NULL original -> NO_HOOK, not NO_ORIG (N2 before N3)");
+
+        /* N3: an armed, routed decision with an unusable original refuses. */
+        r = 0x12345678u;
+        ck(rb_csk_nopu_decide(1u, 1u, 0u, &r) == RB_CSK_NOPU_NO_ORIG && r == 0u,
+           "armed, routed, NULL original -> NO_ORIG, retOut 0 (N3 lower bound)");
+        ck(rb_csk_nopu_decide(1u, 1u, RB_CSG_TEXT_FLOOR - 8u, &r) == RB_CSK_NOPU_NO_ORIG && r == 0u,
+           "original just below the text band -> NO_ORIG (N3 lower bound)");
+        ck(rb_csk_nopu_decide(1u, 1u, heapIn, &r) == RB_CSK_NOPU_NO_ORIG && r == 0u,
+           "original on the kalloc side of the band -> NO_ORIG (N3 upper bound)");
+        ck(rb_csk_nopu_decide(1u, 1u, RB_CSG_HEAP_FLOOR, &r) == RB_CSK_NOPU_NO_ORIG && r == 0u,
+           "original at the kalloc floor -> NO_ORIG (N3 upper bound, edge)");
+        ck(rb_csk_nopu_decide(1u, 1u, 0x1000u, &r) == RB_CSK_NOPU_NO_ORIG && r == 0u,
+           "user-space address as the original -> NO_ORIG (N3)");
+
+        /* N4: the one state that skips, and the status it returns. */
+        r = 0x12345678u;
+        ck(rb_csk_nopu_decide(1u, 1u, textIn, &r) == RB_CSK_NOPU_ARMED && r == 0xE00002C7u,
+           "armed, routed, usable original -> ARMED with 0xE00002C7 (N4)");
+        ck(rb_csk_nopu_decide(1u, 1u, textIn, NULL) == RB_CSK_NOPU_ARMED,
+           "ARMED tolerates NULL retOut (N4)");
+        ck(RB_CSK_IORET_UNSUP == 0xE00002C7u,
+           "the skip status is kIOReturnUnsupported");
+
+        /* The booking the hook makes on a skip (dalpu entered and returned with
+         * the failure status) must read as DAL_FAIL, not as a hang or a contradiction. */
+        {
+            rb_csk_counts c = {0};
+            c.routed = 1u;
+            c.puE = 1u; c.puD = 1u; c.puRet = 0u;
+            c.dalpuE = 1u; c.dalpuD = 1u; c.dalpuRet = RB_CSK_IORET_UNSUP;
+            ck(rb_csk_stage_verdict(&c) == RB_CSK_S_DAL_FAIL,
+               "skipped dalpu booked as entered and returned reads DAL_FAIL (K14)");
+        }
+
+        /* Code distinctness: a refusal that shares a code with ARMED would look like a skip. */
+        {
+            const uint32_t nc[] = {
+                RB_CSK_NOPU_UNSET, RB_CSK_NOPU_DISARMED, RB_CSK_NOPU_ARMED,
+                RB_CSK_NOPU_NO_HOOK, RB_CSK_NOPU_NO_ORIG,
+            };
+            int ok = 1;
+            for (unsigned i = 0; i < sizeof(nc) / sizeof(nc[0]); i++)
+                for (unsigned j = i + 1; j < sizeof(nc) / sizeof(nc[0]); j++)
+                    if (nc[i] == nc[j]) { ok = 0; }
+            ck(ok, "nopu decision codes are distinct");
+        }
+    }
+
     if (fails == 0) { printf("csvstages: ok\n"); }
     return fails;
 }

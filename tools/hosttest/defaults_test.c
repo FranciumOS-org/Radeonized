@@ -170,6 +170,7 @@ int defaults_tests(void)
     CHECK(!rb_default_on("-rbgpufbmatch"), "-rbgpufbmatch stays OFF (kills the accelerator)");
     CHECK(!rb_default_on("-rbgpupdefix"), "-rbgpupdefix stays OFF (the halt returns)");
     CHECK(!rb_default_on("-rbgpumcreg"), "-rbgpumcreg stays OFF (its failure is a hang)");
+    CHECK(!rb_default_on("-rbgpudalnopu"), "-rbgpudalnopu stays OFF (opt-in: it skips AmdDalHelper::powerUp)");
     /* 2y2: the three brightness tokens are IN the table now. Each was
      * measured working on this OS on its own boot - 249, 250, 252/253 - which
      * is exactly what this table asks of an entry, and the boot sentinel is
