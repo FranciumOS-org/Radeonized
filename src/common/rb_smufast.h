@@ -197,4 +197,117 @@ static inline uint32_t rb_smf_changed(uint32_t was, uint32_t now)
     return (was != now) ? 1u : 0u;                                        /* C1 */
 }
 
+/* ===== site 2: the rn-family poll (3smf, follows 3ext-p) =====================
+ *
+ * Apple's rn_vbios_smu_send_msg_with_param (the second SMU sender, mailbox
+ * 67/83/91) has its own wait. Its address is NOT written here (rule 41): it is
+ * measured per OS in build/re/AMDRadeonX6000Framebuffer and found by its bytes.
+ * The loop head, from the disk binary, offsets from the start of the loop:
+ *
+ *   +0x00  41 bd bf f2 fc ff   movl $0xfffcf2bf,%r13d   200001, counts UP to 0
+ *   +0x06  4c 8d 25 <disp32>   leaq "rn_smu_wait_for_response"(%rip),%r12
+ *   +0x0d  48 8b 3b           movq (%rbx),%rdi
+ *   +0x10  be 9b 62 01 00     movl $0x1629b,%esi       (mailbox C2PMSG_91)
+ *   +0x15  4c 89 e2           movq %r12,%rdx
+ *   +0x18  e8 <rel32>         callq the register read   (same wrapper as site 1)
+ *   +0x1d  85 c0              testl %eax,%eax
+ *   +0x1f  75 11              jne exit                  EXITS ON A NON-ZERO READ
+ *   +0x21  bf 0a 00 00 00     movl $0xa,%edi
+ *   +0x26  e8 <rel32>         callq usdelay(10)         (same stub as site 1)
+ *   +0x2b  41 ff c5           incl %r13d
+ *   +0x2e  75 dd              jne loop
+ *
+ * So it IS a counted poll that exits on a non-zero read, the same shape as
+ * site 1. On timeout it logs ASSERT FAILED and returns the echoed parameter
+ * (3ext-p section 1.4). A shorter count changes how long the poll waits, not
+ * the path it takes: the assert still fires on a timeout, and a non-zero read
+ * still exits at once.
+ *
+ * The four displacements are wildcards: the two call rel32s are kext-internal
+ * and move with the layout, like the leaq. Uniqueness is still required.
+ */
+#define RB_SMF2_PAT_LEN      48u
+#define RB_SMF2_IMM_OFF      0x02u       /* imm32 of movl, at +0x02           */
+#define RB_SMF2_IMM_LEN      4u
+#define RB_SMF2_STOCK_IMM    0xfffcf2bfu /* 0 - 200001: Apple's count         */
+
+#define RB_SMF2_PAT_BYTES \
+    0x41, 0xbd, 0xbf, 0xf2, 0xfc, 0xff, \
+    0x4c, 0x8d, 0x25, 0x7e, 0x66, 0x07, 0x00, \
+    0x48, 0x8b, 0x3b, \
+    0xbe, 0x9b, 0x62, 0x01, 0x00, \
+    0x4c, 0x89, 0xe2, \
+    0xe8, 0x65, 0x49, 0xf6, 0xff, \
+    0x85, 0xc0, \
+    0x75, 0x11, \
+    0xbf, 0x0a, 0x00, 0x00, 0x00, \
+    0xe8, 0xbb, 0x20, 0xec, 0xff, \
+    0x41, 0xff, 0xc5, \
+    0x75, 0xdd
+
+/* 1 when the byte at offset i must match, 0 when it is a wildcard. Four
+ * wildcard groups: the movl immediate, the leaq displacement, and the two call
+ * displacements. Each clause is its own break-it (X1..X4). */
+static inline uint32_t rb_smf2_care(uint32_t i)
+{
+    if (i >= 0x02u && i < 0x06u) { return 0u; }   /* X1 movl imm32           */
+    if (i >= 0x09u && i < 0x0du) { return 0u; }   /* X2 leaq disp32          */
+    if (i >= 0x19u && i < 0x1du) { return 0u; }   /* X3 callq read rel32     */
+    if (i >= 0x27u && i < 0x2bu) { return 0u; }   /* X4 callq usdelay rel32  */
+    return 1u;
+}
+
+static inline uint32_t rb_smf2_match_at(const uint8_t *live, const uint8_t *pat,
+                                        uint32_t len)
+{
+    uint32_t i;
+
+    if (!live || !pat || len != RB_SMF2_PAT_LEN) { return 0u; }           /* G1 */
+    for (i = 0u; i < len; i++) {
+        if (rb_smf2_care(i) && live[i] != pat[i]) { return 0u; }          /* G2 */
+    }
+    return 1u;
+}
+
+/* Every occurrence lying ENTIRELY inside [base, base + span). */
+static inline uint32_t rb_smf2_scan(const uint8_t *base, uint64_t span,
+                                    const uint8_t *pat, uint32_t len,
+                                    uint64_t *firstOff)
+{
+    uint64_t off;
+    uint32_t count = 0u;
+
+    if (firstOff) { *firstOff = 0u; }
+    if (!base || !pat || len != RB_SMF2_PAT_LEN) { return 0u; }           /* G3 */
+    for (off = 0u; off + len <= span; off++) {                           /* G4 */
+        if (rb_smf2_match_at(base + off, pat, len)) {
+            if (count == 0u && firstOff) { *firstOff = off; }
+            count++;
+        }
+    }
+    return count;
+}
+
+/* The pre-write decision for site 2: the COMBINED verdict for that site, the
+ * shared gates (armed, OS, text range, tunable) and its own (match count and
+ * the stock immediate). Same verdict codes as site 1, so a diag reader learns
+ * one table. The n-to-immediate conversion, the write readback and the rule-20
+ * changed bit are shared with site 1: they say nothing site-specific. */
+static inline uint32_t rb_smf2_plan(uint32_t armed, uint32_t osOk,
+                                    uint32_t textOk, uint32_t n,
+                                    uint32_t matches, uint32_t liveImm)
+{
+    uint32_t imm = 0u;
+
+    if (!armed)                        { return RB_SMF_V_DISARMED; }       /* Q1 */
+    if (!osOk)                         { return RB_SMF_V_OS_UNMEASURED; }  /* Q2 */
+    if (!textOk)                       { return RB_SMF_V_TEXT_REFUSED; }   /* Q3 */
+    if (rb_smf_n_to_imm(n, &imm) != RB_SMF_V_READY) {
+                                         return RB_SMF_V_N_RANGE; }        /* Q4 */
+    if (matches == 0u)                 { return RB_SMF_V_NO_MATCH; }       /* Q5 */
+    if (matches > 1u)                  { return RB_SMF_V_AMBIGUOUS; }      /* Q6 */
+    if (liveImm != RB_SMF2_STOCK_IMM)  { return RB_SMF_V_IMM_UNEXPECTED; } /* Q7 */
+    return RB_SMF_V_READY;
+}
+
 #endif /* RB_SMUFAST_H */

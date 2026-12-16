@@ -11464,6 +11464,83 @@ static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
     rbgpu_csk_nopu_publish();
 }
 
+/* 3smf site 2: the rn-family poll (rn_smu_wait_for_response, the second SMU
+ * sender, mailbox 67/83/91). Same shape as site 1, its own pattern, its own
+ * keys (smf2_*). Shares the armed, OS, text and tunable gates with site 1 (they
+ * are the same facts), and is all-or-nothing on its own site: one scan, exactly
+ * one site, one four-byte write, one readback. smf2_verdict is the COMBINED
+ * verdict for this site (shared gates plus its own match and immediate checks).
+ * Caller: rbgpu_smf_apply, after site 1, with the same four values. */
+__attribute__((noinline))
+static void rbgpu_smf2_apply(mach_vm_address_t address, size_t size,
+                             uint32_t armed, uint32_t osOk, uint32_t textOk,
+                             uint32_t n) {
+    static const uint8_t kPat2[RB_SMF2_PAT_LEN] = { RB_SMF2_PAT_BYTES };
+
+    rbgpu_diag_set_num("smf2_matches", 0);
+    rbgpu_diag_set_num("smf2_applied", 0);
+    rbgpu_diag_set_num("smf2_changed", 0);
+    rbgpu_diag_set_num("smf2_was",     0);
+    rbgpu_diag_set_num("smf2_now",     0);
+    rbgpu_diag_set_num("smf2_verdict", RB_SMF_V_UNSET);
+
+    uint32_t matches = 0u;
+    uint32_t liveImm = 0u;
+    uint64_t off     = 0u;
+    if (osOk && textOk) {
+        const uint8_t *base = reinterpret_cast<const uint8_t *>(address);
+        matches = rb_smf2_scan(base, static_cast<uint64_t>(size), kPat2,
+                               RB_SMF2_PAT_LEN, &off);
+        if (matches == 1u) {
+            liveImm = rb_smf_read_imm(base + off + RB_SMF2_IMM_OFF);
+        }
+    }
+    rbgpu_diag_set_num("smf2_matches", matches);
+    rbgpu_diag_set_num("smf2_was",     liveImm);
+
+    const uint32_t verdict0 = rb_smf2_plan(armed, osOk, textOk, n, matches, liveImm);
+    uint32_t verdict = verdict0;
+    uint32_t now = liveImm;
+    uint32_t applied = 0u;
+    uint32_t changed = 0u;
+
+    if (verdict0 == RB_SMF_V_READY) {
+        uint32_t imm = 0u;
+        uint8_t  ib[RB_SMF_IMM_LEN];
+        (void)rb_smf_n_to_imm(n, &imm);   /* READY proved this conversion */
+        rb_smf_imm_bytes(imm, ib);
+        uint8_t *site = reinterpret_cast<uint8_t *>(address + off + RB_SMF2_IMM_OFF);
+
+        if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
+            for (uint32_t i = 0u; i < RB_SMF_IMM_LEN; i++) {
+                site[i] = ib[i];
+            }
+            MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+            now = rb_smf_read_imm(site);
+            verdict = rb_smf_after(1u, imm, now);
+        } else {
+            verdict = rb_smf_after(0u, imm, liveImm);
+        }
+        applied = (verdict == RB_SMF_V_PATCHED) ? 1u : 0u;
+        changed = rb_smf_changed(liveImm, now);   /* rule 20: beside applied */
+    }
+
+    rbgpu_diag_set_num("smf2_now",     now);
+    rbgpu_diag_set_num("smf2_changed", changed);
+    rbgpu_diag_set_num("smf2_applied", applied);
+    rbgpu_diag_set_num("smf2_verdict", verdict);
+
+    if (applied) {
+        rbgpu_log("3smf site2: rn poll shortened: %u iterations, immediate 0x%x -> 0x%x "
+                  "at +0x%x (matches %u, changed %u)",
+                  n, liveImm, now, (uint32_t)off, matches, changed);
+    } else {
+        rbgpu_log("3smf site2: rn poll left as Apple ships it (verdict %u armed %u "
+                  "osOk %u textOk %u matches %u n %u)",
+                  verdict, armed, osOk, textOk, matches, n);
+    }
+}
+
 /* 3smf: the opt-in shortening of Apple's SMU response poll in
  * AMDRadeonX6000Framebuffer (-rbgpudalsmufast, tunable rbgpudalsmufastn). The
  * pattern, the immediate and every refusal code live in src/common/rb_smufast.h,
@@ -11560,6 +11637,10 @@ static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
                   "osOk %u textOk %u matches %u n %u)",
                   verdict, armed, osOk, textOk, matches, n);
     }
+
+    /* Site 2 (rn poll). Same gates, its own bytes; both sites are independent,
+     * so either may be patched while the other is refused. */
+    rbgpu_smf2_apply(address, size, armed, osOk, textOk, n);
 }
 
 __attribute__((noinline))
