@@ -1,7 +1,13 @@
 #!/bin/sh
 # hangcap.sh - boot-time capture for a boot that hangs after the login screen.
 # Run by launchd (tools/hangcap_install.sh). Output: one directory per run,
-# /var/tmp/rbgpu-hangcap/<date-time>-<pid>/NN-<name>.txt, one file per command.
+# /var/tmp/rbgpu-hangcap/<date-time>-<pid>/, one file per command:
+#   once, INFO_AT s:  kexts-loaded.txt (kmutil showloaded, filtered; the whole list is in
+#                     kexts-loaded.raw), boot-info.txt (kern.boottime, kern.bootargs), uptime.txt
+#   per sample NN:    NN-meta, NN-ps, NN-nvram, NN-ioreg-*, NN-count-*, and NN-dmesg.txt
+#                     (last 400 lines of dmesg; the whole buffer is in NN-dmesg.raw)
+#   per spin at SECS: spin-<secs>s.txt (spindump report), spin-<secs>s.log, and
+#                     dmesg-full-<secs>s.txt (the whole kernel message buffer, same moment)
 # Every command is a background job with its own kill timer, and nothing waits on
 # any of them: an ioreg blocked in the kernel is SIGKILLed at its own timeout (if the
 # kernel lets it die) and never delays the other commands or the loop (rule 16: the
@@ -17,11 +23,11 @@ D=$OUT/$(/bin/date +%Y%m%d-%H%M%S)-$$
 
 CMD_T=12      # kill timer for each sample command (s)
 SYNC_T=5      # sync this long after each sample starts (s)
+INFO_AT=8     # kext list, boot args and uptime, once: s after start
 START=12      # first sample, s after start: as soon as the registry has settled
 EVERY=8       # then one sample every EVERY s
 NSAMP=30
-SPIN_AT1=45   # kernel stack captures, s after start
-SPIN_AT2=100
+SPIN_AT="20 45 100 180"  # kernel stack captures (and full dmesg), s after start
 SPIN_T=120    # kill timer for each spindump (s)
 
 # alive PID: true while PID is running or blocked. A zombie (exited, not yet reaped by
@@ -45,8 +51,9 @@ run() {
 }
 
 # sample NN: every command of one sample, none waited on.
-# ps, nvram and the counts are filtered from a raw file, not piped from the command,
-# so the timer kills the command that can block (a pipe's last stage is not it).
+# ps, nvram, dmesg and the counts are filtered from a raw file, not piped from the command,
+# so the timer kills the command that can block (a pipe's last stage is not it). A timeout
+# line lands at the end of the raw file, so the tail keeps it.
 sample() {
   n=$1
   f=$D/$n
@@ -59,6 +66,9 @@ sample() {
   run "$CMD_T" "$f-nvram.raw" \
     "/usr/bin/grep -E '^rbgpu|^== TIMEOUT' \"$f-nvram.raw\" | /usr/bin/cut -c1-600 > \"$f-nvram.txt\"" \
     /usr/sbin/nvram -p
+  run "$CMD_T" "$f-dmesg.raw" \
+    "/usr/bin/tail -n 400 \"$f-dmesg.raw\" > \"$f-dmesg.txt\"" \
+    /sbin/dmesg
   run "$CMD_T" "$f-ioreg-RembrandtGPUPeer.txt" "" /usr/sbin/ioreg -rl -c RembrandtGPUPeer
   run "$CMD_T" "$f-ioreg-RBAMDFramebuffer.txt" "" /usr/sbin/ioreg -rl -c RBAMDFramebuffer
   run "$CMD_T" "$f-ioreg-Navi21.txt" "" /usr/sbin/ioreg -rl -c AMDRadeonX6000_AmdRadeonControllerNavi21
@@ -69,10 +79,22 @@ sample() {
   done
 }
 
+# kextinfo: once, INFO_AT s after start. The kext list is filtered from a raw file, as the
+# samples are; an empty filter is written as such, so an absent match is not read as a result.
+kextinfo() {
+  run "$CMD_T" "$D/kexts-loaded.raw" \
+    "/usr/bin/grep -iE 'rembrandt|radeon|amd|lilu|iographics|^== TIMEOUT' \"$D/kexts-loaded.raw\" > \"$D/kexts-loaded.txt\"; [ -s \"$D/kexts-loaded.txt\" ] || echo 'no matching lines: see kexts-loaded.raw' >> \"$D/kexts-loaded.txt\"" \
+    /usr/bin/kmutil showloaded --no-kernel-components
+  run "$CMD_T" "$D/boot-info.txt" "" /usr/sbin/sysctl kern.boottime kern.bootargs
+  run "$CMD_T" "$D/uptime.txt" "" /usr/bin/uptime
+}
+
 # spin SECS: system-wide kernel and user stacks, 3 s, 10 ms interval. -o names the report
 # file (spindump has no -file option: its usage and man page give -o path). The sync runs
-# when spindump has exited, found by polling, so it is not a wait.
+# when spindump has exited, found by polling, so it is not a wait. The full kernel message
+# buffer is taken first, at the same moment, into its own file.
 spin() {
+  run "$CMD_T" "$D/dmesg-full-$1s.txt" "/bin/sync" /sbin/dmesg
   o=$D/spin-$1s
   /usr/sbin/spindump -noTarget 3 10 -o "$o.txt" > "$o.log" 2>&1 &
   p=$!
@@ -80,8 +102,8 @@ spin() {
   ( i=0; while alive "$p" && [ $i -lt $((SPIN_T + 10)) ]; do /bin/sleep 1; i=$((i + 1)); done; /bin/sync ) &
 }
 
-( /bin/sleep "$SPIN_AT1"; spin "$SPIN_AT1" ) &
-( /bin/sleep "$SPIN_AT2"; spin "$SPIN_AT2" ) &
+for s in $SPIN_AT; do ( /bin/sleep "$s"; spin "$s" ) & done
+( /bin/sleep "$INFO_AT"; kextinfo ) &
 /bin/sleep "$START"
 n=0
 while [ $n -lt $NSAMP ]; do
@@ -89,5 +111,8 @@ while [ $n -lt $NSAMP ]; do
   n=$((n + 1))
   /bin/sleep "$EVERY"
 done
-# the last sample's timers and syncs finish after the loop: a sleep, not a wait
-/bin/sleep $((CMD_T + 1))
+# after the loop, a sleep, not a wait. Every spin starts before the loop ends (START + NSAMP
+# * EVERY s), and a spin's timers end SPIN_T + 11 s after it starts, so SPIN_T + 11 s covers
+# the last spindump, and the last sample's timers (CMD_T) too. Then flush what they wrote.
+/bin/sleep $((SPIN_T + 11))
+/bin/sync
