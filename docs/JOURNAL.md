@@ -74650,3 +74650,41 @@ a unique 35/48-byte pattern with wildcards, exactly-one-occurrence refusal, read
 messages carry ids 1..0x11 matching `smu_v13_0_1_ppsmc.h` one for one; if Apple's register
 WRITES are ever passed through, those would reach the real SMU - **do not enable
 `-rbgpudalpass` without reading this**; adding an SMU message group is the user's decision.
+
+## 3ext-q / boot B (2026-12-16 00:41): THE SMU POLLS ARE PATCHED LIVE, AND powerUp STALLS IN THE NEXT ONE - A GENERIC REG_WAIT
+
+**Arm.** Plugin `7132AF57`, boot-args `-rbgpudal -rbgpudalfb rbgpudalenc=dword -rbgpudalremap
+-rbgpudalusbc -rbgpudalsmufast`; hangcap dir `/var/tmp/rbgpu-hangcap/20261216-004133-312`
+(9 samples, dmesg, kernel stacks at 20 s and 45 s; the user waited 3 minutes).
+
+**The patch worked on hardware.** `smf_armed` 1, `smf_matches` 1, `smf_applied` 1,
+`smf_changed` 1, `smf_was` `0xfffcf2bf`, `smf_now` `0xfffffff0`, `smf_n` 16, `smf_verdict` 11;
+`smf2_*` identical (the rn-family poll). Both unique pattern matches held on 25G342, with
+read-back, so the 3ext-p static work was right about the bytes.
+
+**`powerUp` still never returned** (`csk_dalpu_calls` 1, `csk_dalpu_done` 0, `csk_det_calls` 0).
+Ring tail: `dal_ring_n` 741632, `dal_ops_same_thr` 741562 against 70 other, `dal_rep_max`
+100001, `dal_rep_ret2` -> static `0xc064e28`, `dal_rep_ret1` -> `0xc064767`.
+A 4-op cycle repeats: read `0x501c` (returns `0xffffffff`), read `0xd514` twice (0), and the
+accessor read of id `0x14`.
+
+**The kernel stack, from spindump (302 of 302 samples on one thread).** WindowServer
+`WS::Displays::CoreDisplayManager::initialize` -> `CGXMappedDisplayStart` ->
+`IOFramebufferOpen` -> `IOServiceOpen` -> kernel -> IOGraphicsFamily -> the Apple framebuffer:
+`0xbf68d94` (enableController) -> `0xbfa1674` (AmdRadeonController::powerUp) -> `0xbf9d5e2`
+(AmdDalHelper::powerUp) -> `0xbfb9fa6` (DalInterface::powerUp) -> `0xc05319f` -> `0xc05a6b3` ->
+`0xc111d85` (a hardware-init function issuing many register waits, with file/line assert
+strings) -> **`0xc064d23`, the generic REG_WAIT** -> `0xc064735` (register read wrapper) ->
+`0xbf70a10` (the accessor; 119 of 302 samples "running", 85 in the kernel below it).
+Offsets were mapped as `__TEXT` vmaddr `0xbf54000` + the spindump offset; the plugin's
+`dal_rep_ret2`/`ret1` agree with the stack's `0xc064e28`/`0xc064767`. This confirms, from two
+independent instruments, both the chain from WindowServer and the stalled call.
+
+**Reading.** A generic `REG_WAIT(reg 0x14, ..., count up to 100001)` never sees its expected
+value because every register write the DAL makes is dropped, and each iteration costs ~100 us
+in the accessor, so one wait lasts ~10 s and `powerUp` issues many. This is not a deadlock; the
+stall is a long sequence of timeouts, now unmeasured in length because the user powered off.
+**Open:** how many waits remain, and whether the sequence ends in a desktop.
+
+**Next.** Built (not yet run): `-rbgpudalnowait`, which puts a `ret` at the entry of the
+generic wait (callers clean the stack and do not use its return).
