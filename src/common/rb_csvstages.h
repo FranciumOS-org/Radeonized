@@ -632,4 +632,52 @@ static inline uint32_t rb_csk_stage_verdict(const rb_csk_counts *c)
     return RB_CSK_S_POST_AGDC;
 }
 
+/* ===== nopu: AmdDalHelper::powerUp refusal (-rbgpudalnopu, opt-in) =========
+ *
+ * Boot 651 and the 2026-12-12 hangs (3ext-n), with -rbgpudal -rbgpudalfb
+ * rbgpudalenc=dword -rbgpudalremap -rbgpudalusbc: AmdRadeonController::powerUp entered
+ * AmdDalHelper::powerUp (csk_dalpu_calls 1) and never returned (csk_dalpu_done 0).
+ * The framebuffer open runs under the IOFramebuffer system gate, so the panel's
+ * framebuffer blocks behind it and the desktop freezes.
+ *
+ * This is an EXPERIMENT, not a fix. With the arm present and the original
+ * pointer usable, the routed hook does NOT call AmdDalHelper::powerUp and
+ * returns kIOReturnUnsupported (0xE00002C7) instead, so the open should fail
+ * fast and release the gate. Whether the caller then loops, panics or logs is
+ * the static question this arm is meant to answer (see the journal entry).
+ *
+ * THE HOOK IS THE EXISTING ONE. hooked_csk_dalpu is already routed by the
+ * 3ext-k powerUp localizer (rule 3: a second route on the same symbol panics),
+ * so the skip is a branch inside it, not a route of its own.
+ *
+ * Every refusal is a CODE (rule 14). A refusal never skips, and an armed-but-
+ * refused state is published as its code rather than as a silent pass-through.
+ */
+#define RB_CSK_NOPU_UNSET     0u  /* seeded at apply time, no decision made            */
+#define RB_CSK_NOPU_DISARMED  1u  /* arm absent: the original runs                     */
+#define RB_CSK_NOPU_ARMED     2u  /* armed, hook installed, original usable: SKIP      */
+#define RB_CSK_NOPU_NO_HOOK   3u  /* refused: the powerUp route is not installed        */
+#define RB_CSK_NOPU_NO_ORIG   4u  /* refused: the original is outside the kext text band */
+
+/* The original's pointer must sit in the kext text band, the same band
+ * rb_fbstubs_text_ok accepts. A NULL pointer is outside it, so this is a range
+ * test and not a NULL test (rule 19). */
+static inline uint32_t rb_csk_fn_ok(uint64_t v) {
+    return v >= RB_CSG_TEXT_FLOOR && v < RB_CSG_HEAP_FLOOR;
+}
+
+/* Decide whether the powerUp hook may skip the original. Pure logic: writes
+ * retOut ONLY on ARMED (kIOReturnUnsupported), 0 otherwise. Each guard carries
+ * a tag for the rule 48 break-it sweep. */
+static inline uint32_t rb_csk_nopu_decide(uint32_t armed, uint32_t hookInstalled,
+                                          uint64_t origPtr, uint32_t *retOut)
+{
+    if (retOut) { *retOut = 0u; }
+    if (!armed)                         { return RB_CSK_NOPU_DISARMED; }   /* N1 */
+    if (!hookInstalled)                 { return RB_CSK_NOPU_NO_HOOK; }    /* N2 */
+    if (!rb_csk_fn_ok(origPtr))         { return RB_CSK_NOPU_NO_ORIG; }    /* N3 */
+    if (retOut) { *retOut = RB_CSK_IORET_UNSUP; }                          /* N4 */
+    return RB_CSK_NOPU_ARMED;
+}
+
 #endif /* RB_CSVSTAGES_H */
