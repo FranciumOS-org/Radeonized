@@ -190,6 +190,11 @@ static inline uint32_t rb_fbmode_derive(const struct rb_fbmode_in *in,
 
     row  = pitch * RB_FBMODE_BPP;
     aper = (uint64_t)row * (uint64_t)h;
+    /* macOS wires the framebuffer in whole 4096-byte pages. A size that ends
+     * mid-page (e.g. 2240x1400 = 12544000 = 3062.5 pages) makes the wire-down
+     * fail and the panel never gets a frame. Round the aperture UP to a page;
+     * bytes_per_row is deliberately left alone. No-op for 1920x1080. */
+    aper = (aper + 4095u) & ~(uint64_t)4095u;
     if (aper == 0u || aper > (uint64_t)RB_FBMODE_APER_CAP) {
         return RB_FBMODE_E_APERTURE;
     }
