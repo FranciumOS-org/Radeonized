@@ -11644,15 +11644,19 @@ static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
     rbgpu_smf2_apply(address, size, armed, osOk, textOk, n);
 }
 
-/* 3nwt: the opt-in early return of two register waits in
- * AMDRadeonX6000Framebuffer (-rbgpudalnowait). The patterns, the wildcard
- * windows, the plan and every refusal code live in src/common/rb_nowait.h; this
- * function scans the loaded kext, decides per site, and writes the one byte
- * 0x55 -> 0xc3 only when that site's plan is READY. Each site is independent:
- * its own scan, its own plan, its own write under setKernelWriting, its own
- * readback. Independent of -rbgpudalsmufast. The scan runs whenever the OS is
- * measured, armed or not, so a disarmed boot publishes its match counts
- * (rule 14). */
+/* 3nwt: the opt-in early stop of Apple's register waits in
+ * AMDRadeonX6000Framebuffer (-rbgpudalnowait). The patterns, the windows, the
+ * plan and every refusal code live in src/common/rb_nowait.h; this file scans
+ * the loaded kext and writes a site only when that site's plan is READY.
+ *
+ * Five sites, each with its own scan, plan, write under setKernelWriting,
+ * readback and changed bit (rule 20). A and B return at entry (0x55 -> 0xc3).
+ * C, D1 and D2 rewrite the iteration COUNT immediate of a counted poll in its
+ * caller (0x186a0 -> a small count), so the poll times out after 17 reads
+ * with its own code instead of after 100001 (3nwt-b; see the header for why
+ * an entry return to 0 is refused). Independent of -rbgpudalsmufast. The scan
+ * runs whenever the OS is measured, armed or not, so a disarmed boot publishes
+ * its match counts (rule 14). */
 struct rbgpu_nwt_site_t {
     uint32_t matches;
     uint32_t eligible;
@@ -11663,47 +11667,49 @@ struct rbgpu_nwt_site_t {
 
 __attribute__((noinline))
 static void rbgpu_nwt_one(mach_vm_address_t address, size_t size, uint32_t site,
-                          const uint8_t *pat, uint32_t len, uint32_t armed,
+                          const uint8_t *pat, uint32_t armed,
                           uint32_t osOk, uint32_t textOk, rbgpu_nwt_site_t *r) {
+    const rb_nwt_def_t d = rb_nwt_def(site);
     r->matches  = 0u;
     r->eligible = 0u;
     r->verdict  = RB_SMF_V_UNSET;
     r->applied  = 0u;
     r->changed  = 0u;
 
-    uint64_t off     = 0u;
-    uint32_t liveByte = 0u;
-    if (osOk && textOk) {
+    uint64_t off = 0u;
+    uint32_t stockOk = 0u;
+    uint8_t *live = nullptr;
+    if (osOk && textOk && d.len != 0u) {
         const uint8_t *base = reinterpret_cast<const uint8_t *>(address);
-        r->matches = rb_nwt_scan(site, base, static_cast<uint64_t>(size), pat, len, &off);
+        r->matches = rb_nwt_scan(site, base, static_cast<uint64_t>(size), pat, d.len, &off);
         if (r->matches == 1u) {
-            liveByte = base[off];
+            live = reinterpret_cast<uint8_t *>(address + off);
+            stockOk = rb_nwt_window_eq(site, live, 0u);   /* P6: stock bytes, all of them */
         }
     }
 
-    const uint32_t v0 = rb_nwt_plan(armed, osOk, textOk, r->matches, liveByte);
-    r->verdict = v0;
-    uint32_t now = liveByte;
+    r->verdict = rb_nwt_plan(armed, osOk, textOk, r->matches, stockOk);
+    uint8_t before[RB_NWT_PATCH_MAX] = {0};
+    uint8_t after[RB_NWT_PATCH_MAX]  = {0};
 
-    if (v0 == RB_NWT_V_READY) {
+    if (r->verdict == RB_NWT_V_READY) {
         r->eligible = 1u;
-        uint8_t *byte = reinterpret_cast<uint8_t *>(address + off);
+        for (uint32_t j = 0u; j < d.plen; j++) { before[j] = live[d.poff + j]; }
+        uint32_t lockOk = 0u;
         if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
-            *byte = RB_NWT_PATCH_BYTE;
+            for (uint32_t j = 0u; j < d.plen; j++) { live[d.poff + j] = d.now[j]; }
             MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
-            now = *byte;
-            r->verdict = rb_nwt_after(1u, now);
-        } else {
-            r->verdict = rb_nwt_after(0u, liveByte);
+            lockOk = 1u;
         }
+        for (uint32_t j = 0u; j < d.plen; j++) { after[j] = live[d.poff + j]; }
+        r->verdict = rb_nwt_after(lockOk, rb_nwt_window_eq(site, live, 1u));
         r->applied = (r->verdict == RB_NWT_V_PATCHED) ? 1u : 0u;
-        r->changed = rb_nwt_changed(liveByte, now);   /* rule 20: beside applied */
+        r->changed = rb_nwt_changed(before, after, d.plen);   /* rule 20: beside applied */
     }
 
     if (r->applied) {
-        rbgpu_log("3nwt: site %u register wait returns at once (byte 0x%x -> 0x%x at +0x%x, "
-                  "matches %u, changed %u)",
-                  site, liveByte, now, (uint32_t)off, r->matches, r->changed);
+        rbgpu_log("3nwt: site %u patched (%u-byte window at +0x%x, matches %u, changed %u)",
+                  site, d.plen, (uint32_t)(off + d.poff), r->matches, r->changed);
     } else {
         rbgpu_log("3nwt: site %u left as Apple ships it (verdict %u armed %u osOk %u "
                   "textOk %u matches %u)",
@@ -11713,13 +11719,16 @@ static void rbgpu_nwt_one(mach_vm_address_t address, size_t size, uint32_t site,
 
 __attribute__((noinline))
 static void rbgpu_nwt_apply(mach_vm_address_t address, size_t size) {
-    static const uint8_t kPatNwtA[RB_NWT_LEN_A] = { RB_NWT_S1_BYTES };
-    static const uint8_t kPatNwtB[RB_NWT_LEN_B] = { RB_NWT_S2_BYTES };
+    static const uint8_t kS1[RB_NWT_LEN_A] = { RB_NWT_S1_BYTES };
+    static const uint8_t kS2[RB_NWT_LEN_B] = { RB_NWT_S2_BYTES };
+    static const uint8_t kS3[RB_NWT_LEN_C] = { RB_NWT_S3_BYTES };
+    static const uint8_t kS4[RB_NWT_LEN_D] = { RB_NWT_S4_BYTES };
+    const uint8_t *const kPats[4] = { kS1, kS2, kS3, kS4 };
 
     const uint32_t armed = checkKernelArgument("-rbgpudalnowait") ? 1u : 0u;
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     const uint32_t textOk =
-        (address && size >= RB_NWT_LEN_A &&
+        (address && size >= RB_NWT_MAX_LEN &&
          rb_fbstubs_text_ok(address) &&
          rb_fbstubs_text_ok(address + size - 1u)) ? 1u : 0u;
 
@@ -11729,23 +11738,24 @@ static void rbgpu_nwt_apply(mach_vm_address_t address, size_t size) {
     rbgpu_diag_set_num("nwt_matches", 0);
     rbgpu_diag_set_num("nwt_applied", 0);
     rbgpu_diag_set_num("nwt_changed", 0);
-    rbgpu_diag_set_num("nwt_verdict", rb_nwt_pack_verdicts(RB_SMF_V_UNSET, RB_SMF_V_UNSET));
+    rbgpu_diag_set_num("nwt_verdict", 0);   /* RB_SMF_V_UNSET in every byte */
 
-    rbgpu_nwt_site_t a = {}, b = {};
-    rbgpu_nwt_one(address, size, RB_NWT_SITE_A, kPatNwtA, RB_NWT_LEN_A, armed, osOk, textOk, &a);
-    rbgpu_nwt_one(address, size, RB_NWT_SITE_B, kPatNwtB, RB_NWT_LEN_B, armed, osOk, textOk, &b);
-
-    const uint32_t sites   = rb_nwt_bit(RB_NWT_SITE_A) * a.eligible
-                           | rb_nwt_bit(RB_NWT_SITE_B) * b.eligible;
-    const uint32_t applied = rb_nwt_bit(RB_NWT_SITE_A) * a.applied
-                           | rb_nwt_bit(RB_NWT_SITE_B) * b.applied;
-    const uint32_t changed = rb_nwt_bit(RB_NWT_SITE_A) * a.changed
-                           | rb_nwt_bit(RB_NWT_SITE_B) * b.changed;
-    rbgpu_diag_set_num("nwt_matches", rb_nwt_pack_counts(a.matches, b.matches));
+    uint64_t matches = 0u, verdicts = 0u;
+    uint32_t sites = 0u, applied = 0u, changed = 0u;
+    for (uint32_t s = 0u; s < RB_NWT_SITES; s++) {
+        rbgpu_nwt_site_t r = {};
+        rbgpu_nwt_one(address, size, s, kPats[rb_nwt_pat(s)], armed, osOk, textOk, &r);
+        matches  = rb_nwt_pack_count(matches, s, r.matches);
+        verdicts = rb_nwt_pack_verdict(verdicts, s, r.verdict);
+        sites   |= rb_nwt_bit(s) * r.eligible;
+        applied |= rb_nwt_bit(s) * r.applied;
+        changed |= rb_nwt_bit(s) * r.changed;
+    }
+    rbgpu_diag_set_num("nwt_matches", matches);
     rbgpu_diag_set_num("nwt_sites",   sites);
     rbgpu_diag_set_num("nwt_changed", changed);
     rbgpu_diag_set_num("nwt_applied", applied);
-    rbgpu_diag_set_num("nwt_verdict", rb_nwt_pack_verdicts(a.verdict, b.verdict));
+    rbgpu_diag_set_num("nwt_verdict", verdicts);
 }
 
 __attribute__((noinline))
