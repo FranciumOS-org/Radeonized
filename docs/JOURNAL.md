@@ -74600,3 +74600,53 @@ call. 3ext-l is not edited; this entry replaces its causal sentence.
 (2) Static read of `powerUp` for its wait points. (3) `-rbgpudalnopu`, opt-in,
 being built: makes `powerUp` return `0xE00002C7` so the open fails fast instead
 of hanging. Not yet run.
+
+## 3ext-o / 3ext-p, boot A (2026-12-16): THE STALL IS A SMU RESPONSE POLL, AND THE RING TAIL NAMED IT
+
+**Built before the boot.** An opt-in `-rbgpudalnopu` (`powerUp` returns `0xE00002C7`
+without running; commit `f8e840f`), a rolling tail of the last 16 DAL ops with caller
+return addresses, a thread probe and a repeat detector (`src/common/rb_dalring.h`,
+commit `e58f1c1`, 36+7 break-it mutants, two inert and reported), and `hangcap` with
+per-sample `dmesg` and kernel stacks. Neither the `nopu` arm nor the new `hangcap` was
+in force for boot A: `hangcap` was reinstalled only afterwards, so boot A has ONE sample.
+
+**Boot A reading** (`/var/tmp/rbgpu-hangcap/20261216-001413-321/00-ioreg-RembrandtGPUPeer.txt`,
+armed 1, arm_why 0, plugin `99BF499B`, one sample 20 s into the boot): `csk_dalpu_calls` 1,
+`csk_dalpu_done` 0, `dal_ring_n` 156416, `dal_ops_same_thr` 156346 against
+`dal_ops_other_thr` 70, **`dal_rep` 155112** (the same op repeated, kind `A`),
+`dal_rep_ret1` `0xffffff7f9a14d767`, `dal_rep_ret2` `0xffffff7f9a0cd71b`. So the
+`powerUp` thread itself is spinning, not blocked, on one repeated read.
+
+**Mapping the return addresses, no boot needed.** `ret1 - ret2 = 0x8004c`. Over every
+call-return site in the extracted Mach-O (32870 of them), exactly ONE pair has that
+spacing and the observed low 12 bits: `0xbfe471b` (ret2) and `0xc064767` (ret1). The
+slide is page aligned, which supports it. `0xc064767` follows `callq 0xbfc1e58` inside
+the register-read wrapper at `0xc064735`; `0xbfe471b` follows the call to that wrapper in
+the function at **`0xbfe46f0`**: counter `0xfffcf2bf` counting up (`incl; jne`, **200001
+iterations**), read of register id `0x16274`, `testl; jne exit`, `usdelay(10)`. Its name
+string is **`dcn30_smu_wait_for_response`**. The delay stub (`0xbfc1e99`) is a silent
+no-op, so the loop spins at full speed.
+
+**Meaning.** Apple's DCN30 SMU send waits for a response that never comes: our plugin
+drops Apple's register writes (no `-rbgpudalpass`), and register id `0x16274` is MP1
+`C2PMSG_52` by the static read, not this board's mailbox (66/82/90). Each wait ends
+only by timing out. The framebuffer open runs under the IOFramebuffer system gate, so
+our panel's framebuffer waits behind it. This is the measured cause of the stall at the
+sample; it is **not** shown that it is the ONLY stall, and the static read found a
+second counted poll of the same shape (`rn_smu_wait_for_response`, `0xc0ffdb3`) on the
+direct `DalInterface::powerUp` chain. A wait that returns 0 immediately is
+semantics-preserving by construction (that is what the timeout returns): callers
+(`build/re/3ext-p-smu-wait-callers.md`) log or return false silently; `powerUp`
+returns 0 whether a child failed or not.
+
+**Correction.** Earlier entries inferred a held display lock; the measured fact is a
+spinning poll. The gate inference stays (the `ioreg` of `RBAMDFramebuffer` blocks in hung
+boots) but the lock was never read.
+
+**Built:** `-rbgpudalsmufast` (opt-in; commits `d4e81bb` and the site-2 follow-up) patches
+the iteration immediate of BOTH polls (200001 -> 16, tunable `rbgpudalsmufastn`), found by
+a unique 35/48-byte pattern with wildcards, exactly-one-occurrence refusal, read-back and
+`changed` beside `applied`. Not run on hardware. **Warning for the future:** the DAL's SMU
+messages carry ids 1..0x11 matching `smu_v13_0_1_ppsmc.h` one for one; if Apple's register
+WRITES are ever passed through, those would reach the real SMU - **do not enable
+`-rbgpudalpass` without reading this**; adding an SMU message group is the user's decision.

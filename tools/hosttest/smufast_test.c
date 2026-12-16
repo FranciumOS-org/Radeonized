@@ -251,6 +251,152 @@ int smufast_tests(void) {
         }
     }
 
+    /* ===== site 2: the rn-family poll (rn_smu_wait_for_response) ========= */
+    {
+        /* The 48 bytes as they stand in AMDRadeonX6000Framebuffer (25G342),
+         * from the disk at vm 0xc0ffdb3. Literal, so a macro typo is caught. */
+        static const uint8_t disk2[RB_SMF2_PAT_LEN] = {
+            0x41, 0xbd, 0xbf, 0xf2, 0xfc, 0xff,
+            0x4c, 0x8d, 0x25, 0x7e, 0x66, 0x07, 0x00,
+            0x48, 0x8b, 0x3b,
+            0xbe, 0x9b, 0x62, 0x01, 0x00,
+            0x4c, 0x89, 0xe2,
+            0xe8, 0x65, 0x49, 0xf6, 0xff,
+            0x85, 0xc0,
+            0x75, 0x11,
+            0xbf, 0x0a, 0x00, 0x00, 0x00,
+            0xe8, 0xbb, 0x20, 0xec, 0xff,
+            0x41, 0xff, 0xc5,
+            0x75, 0xdd,
+        };
+        static const uint8_t pat2[] = { RB_SMF2_PAT_BYTES };
+        uint8_t c2[RB_SMF2_PAT_LEN];
+        uint8_t b2[160];
+        uint64_t o2 = 0;
+        uint32_t i, wild = 0;
+        uint32_t m, lv, verdict, now, tgt = 0;
+        uint8_t ib2[RB_SMF_IMM_LEN];
+
+        ck(sizeof(pat2) == 48u, "site 2 macro has 48 entries");
+        ck(memcmp(pat2, disk2, RB_SMF2_PAT_LEN) == 0,
+           "site 2 macro equals the disk bytes at vm 0xc0ffdb3");
+        ck(RB_SMF2_PAT_LEN >= 32u, "site 2 pattern meets the 32-byte minimum");
+        ck(pat2[0] == 0x41 && pat2[1] == 0xbd, "site 2 +0x00 is movl %imm,%r13d (41 bd)");
+        ck(RB_SMF2_IMM_OFF == 2u && rb_smf_read_imm(pat2 + RB_SMF2_IMM_OFF) == RB_SMF2_STOCK_IMM,
+           "site 2 immediate sits at +0x02 and reads as stock");
+        ck(RB_SMF2_STOCK_IMM == 0u - RB_SMF_STOCK_ITERS,
+           "site 2 stock is 200001 iterations, the same count as site 1");
+        ck(pat2[0x0d] == 0x48 && pat2[0x0e] == 0x8b && pat2[0x0f] == 0x3b,
+           "site 2 +0x0d is movq (%rbx),%rdi");
+        ck(pat2[0x2e] == 0x75 && pat2[0x2f] == 0xdd, "site 2 ends in jne back to the loop");
+        ck(pat2[0x1f] == 0x75 && pat2[0x20] == 0x11, "site 2 exits with jne on a non-zero read");
+
+        for (i = 0u; i < RB_SMF2_PAT_LEN; i++) { if (!rb_smf2_care(i)) { wild++; } }
+        ck(wild == 16u, "site 2 has sixteen wildcard bytes (four displacement groups)");
+
+        /* ---- match ------------------------------------------------------ */
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN);
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 1u, "site 2 exact copy matches (G2)");
+        c2[0x02] = 0xf0; c2[0x03] = 0xff; c2[0x04] = 0xff; c2[0x05] = 0xff;
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 1u,
+           "site 2 patched immediate still matches (X1)");
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN); c2[0x09] = 0x11; c2[0x0a] = 0x22;
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 1u,
+           "site 2 leaq displacement may differ and still match (X2)");
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN); c2[0x19] = 0x99; c2[0x1a] = 0x98;
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 1u,
+           "site 2 callq read rel32 may differ and still match (X3)");
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN); c2[0x27] = 0x77; c2[0x28] = 0x66;
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 1u,
+           "site 2 callq usdelay rel32 may differ and still match (X4)");
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN); c2[0x01] = 0xbc;
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 0u,
+           "site 2 changed opcode byte does not match (G2)");
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN); c2[0x2e] = 0x74;
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 0u,
+           "site 2 changed jne back does not match (G2)");
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN); c2[0x0d] = 0x49;
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN) == 0u,
+           "site 2 changed fixed byte after a wildcard does not match (G2)");
+        memcpy(c2, pat2, RB_SMF2_PAT_LEN);
+        ck(rb_smf2_match_at(NULL, pat2, RB_SMF2_PAT_LEN) == 0u, "site 2 NULL live is refused (G1)");
+        ck(rb_smf2_match_at(c2, pat2, RB_SMF2_PAT_LEN - 1u) == 0u,
+           "site 2 short length refused even when the prefix matches (G1)");
+
+        /* ---- scan ------------------------------------------------------- */
+        memset(b2, 0x90, sizeof(b2));
+        memcpy(b2 + 10, pat2, RB_SMF2_PAT_LEN);
+        ck(rb_smf2_scan(b2, 128u, pat2, RB_SMF2_PAT_LEN, &o2) == 1u && o2 == 10u,
+           "site 2 one occurrence: count 1 at offset 10 (G4)");
+        ck(rb_smf2_scan(b2, 58u, pat2, RB_SMF2_PAT_LEN, &o2) == 1u && o2 == 10u,
+           "site 2 occurrence ending exactly at span is counted");
+        ck(rb_smf2_scan(b2, 50u, pat2, RB_SMF2_PAT_LEN, &o2) == 0u,
+           "site 2 occurrence running past the span end is not counted (G4)");
+        ck(rb_smf2_scan(b2, 47u, pat2, RB_SMF2_PAT_LEN, &o2) == 0u,
+           "site 2 span one byte short of the pattern finds nothing");
+        memcpy(b2 + 70u, pat2, RB_SMF2_PAT_LEN);
+        ck(rb_smf2_scan(b2, 128u, pat2, RB_SMF2_PAT_LEN, &o2) == 2u && o2 == 10u,
+           "site 2 two occurrences are counted as two (Q6 input)");
+        memset(b2, 0x90, sizeof(b2));
+        ck(rb_smf2_scan(b2, 128u, pat2, RB_SMF2_PAT_LEN, &o2) == 0u && o2 == 0u,
+           "site 2 no occurrence: count 0");
+        ck(rb_smf2_scan(NULL, 128u, pat2, RB_SMF2_PAT_LEN, &o2) == 0u,
+           "site 2 NULL base is refused (G3)");
+
+        /* ---- the two sites cannot be confused -------------------------- */
+        memset(b2, 0x90, sizeof(b2));
+        memcpy(b2 + 10, pat2, RB_SMF2_PAT_LEN);
+        ck(rb_smf_scan(b2, 128u, pat, RB_SMF_PAT_LEN, &o2) == 0u,
+           "site 1's pattern does not find site 2's bytes");
+        memset(b2, 0x90, sizeof(b2));
+        memcpy(b2 + 10, pat, RB_SMF_PAT_LEN);
+        ck(rb_smf2_scan(b2, 128u, pat2, RB_SMF2_PAT_LEN, &o2) == 0u,
+           "site 2's pattern does not find site 1's bytes");
+
+        /* ---- plan: the gate order and each refusal (Q1..Q7) ------------- */
+        ck(rb_smf2_plan(1u, 1u, 1u, 16u, 1u, RB_SMF2_STOCK_IMM) == RB_SMF_V_READY,
+           "site 2 clean case is READY");
+        ck(rb_smf2_plan(0u, 1u, 1u, 16u, 1u, RB_SMF2_STOCK_IMM) == RB_SMF_V_DISARMED,
+           "site 2 no token is DISARMED (Q1)");
+        ck(rb_smf2_plan(1u, 0u, 1u, 16u, 1u, RB_SMF2_STOCK_IMM) == RB_SMF_V_OS_UNMEASURED,
+           "site 2 unmeasured OS is OS_UNMEASURED (Q2)");
+        ck(rb_smf2_plan(1u, 1u, 0u, 16u, 1u, RB_SMF2_STOCK_IMM) == RB_SMF_V_TEXT_REFUSED,
+           "site 2 range that is not a kext image is TEXT_REFUSED (Q3)");
+        ck(rb_smf2_plan(1u, 1u, 1u, 0u, 1u, RB_SMF2_STOCK_IMM) == RB_SMF_V_N_RANGE,
+           "site 2 tunable of 0 is N_RANGE (Q4)");
+        ck(rb_smf2_plan(1u, 1u, 1u, 200002u, 1u, RB_SMF2_STOCK_IMM) == RB_SMF_V_N_RANGE,
+           "site 2 tunable above the stock count is N_RANGE (Q4)");
+        ck(rb_smf2_plan(1u, 1u, 1u, 16u, 0u, RB_SMF2_STOCK_IMM) == RB_SMF_V_NO_MATCH,
+           "site 2 no site is NO_MATCH (Q5)");
+        ck(rb_smf2_plan(1u, 1u, 1u, 16u, 2u, RB_SMF2_STOCK_IMM) == RB_SMF_V_AMBIGUOUS,
+           "site 2 two sites is AMBIGUOUS (Q6)");
+        ck(rb_smf2_plan(1u, 1u, 1u, 16u, 1u, 0xfffffff0u) == RB_SMF_V_IMM_UNEXPECTED,
+           "site 2 already-patched immediate is IMM_UNEXPECTED (Q7)");
+        ck(rb_smf2_plan(0u, 0u, 0u, 0u, 0u, 0u) == RB_SMF_V_DISARMED,
+           "site 2 the first gate wins");
+
+        /* ---- end to end: write once, refuse a second apply ---------------- */
+        memset(b2, 0x90, sizeof(b2));
+        memcpy(b2 + 40u, pat2, RB_SMF2_PAT_LEN);
+        m = rb_smf2_scan(b2, 128u, pat2, RB_SMF2_PAT_LEN, &o2);
+        lv = (m == 1u) ? rb_smf_read_imm(b2 + o2 + RB_SMF2_IMM_OFF) : 0u;
+        verdict = rb_smf2_plan(1u, 1u, 1u, 16u, m, lv);
+        ck(verdict == RB_SMF_V_READY && o2 == 40u, "site 2 synthetic image plans READY at its one site");
+        if (verdict == RB_SMF_V_READY) {
+            rb_smf_n_to_imm(16u, &tgt);
+            rb_smf_imm_bytes(tgt, ib2);
+            memcpy(b2 + o2 + RB_SMF2_IMM_OFF, ib2, RB_SMF_IMM_LEN);
+            now = rb_smf_read_imm(b2 + o2 + RB_SMF2_IMM_OFF);
+            ck(rb_smf_after(1u, tgt, now) == RB_SMF_V_PATCHED && now == 0xfffffff0u,
+               "site 2 write reads back and is PATCHED");
+            ck(rb_smf_changed(lv, now) == 1u, "site 2 write changed the immediate");
+            m = rb_smf2_scan(b2, 128u, pat2, RB_SMF2_PAT_LEN, &o2);
+            lv = rb_smf_read_imm(b2 + o2 + RB_SMF2_IMM_OFF);
+            ck(rb_smf2_plan(1u, 1u, 1u, 16u, m, lv) == RB_SMF_V_IMM_UNEXPECTED,
+               "site 2 second apply refuses: the site is already patched (Q7)");
+        }
+    }
+
     /* ---- every verdict code is distinct, and UNSET is 0 ---------------- */
     {
         const uint32_t codes[] = {
