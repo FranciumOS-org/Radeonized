@@ -23,7 +23,7 @@ static const char *const known[] = {
     "-rbgpunodisppanic", "-rbgpusdmahook", "-rbgpustampraw", "-rbgpuregdump",
     "-rbgpupdefix", "-rbgpubeat", "-rbgpunosmu", "-rbgpunoguard",
     "-rbgpunocapture", "-rbgpunosrm", "-rbgpunorotate", "-rbgpunocaptbl",
-    "-rbgpuosforce",
+    "-rbgpuosforce", "-rbgpudalsmufast",
 };
 #define KNOWN_COUNT (sizeof(known) / sizeof(known[0]))
 
@@ -171,6 +171,7 @@ int defaults_tests(void)
     CHECK(!rb_default_on("-rbgpupdefix"), "-rbgpupdefix stays OFF (the halt returns)");
     CHECK(!rb_default_on("-rbgpumcreg"), "-rbgpumcreg stays OFF (its failure is a hang)");
     CHECK(!rb_default_on("-rbgpudalnopu"), "-rbgpudalnopu stays OFF (opt-in: it skips AmdDalHelper::powerUp)");
+    CHECK(!rb_default_on("-rbgpudalsmufast"), "-rbgpudalsmufast stays OFF (3smf: opt-in, it rewrites a poll count in Apple's framebuffer)");
     /* 2y2: the three brightness tokens are IN the table now. Each was
      * measured working on this OS on its own boot - 249, 250, 252/253 - which
      * is exactly what this table asks of an entry, and the boot sentinel is
