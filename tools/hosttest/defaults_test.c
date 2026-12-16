@@ -172,6 +172,7 @@ int defaults_tests(void)
     CHECK(!rb_default_on("-rbgpumcreg"), "-rbgpumcreg stays OFF (its failure is a hang)");
     CHECK(!rb_default_on("-rbgpudalnopu"), "-rbgpudalnopu stays OFF (opt-in: it skips AmdDalHelper::powerUp)");
     CHECK(!rb_default_on("-rbgpudalsmufast"), "-rbgpudalsmufast stays OFF (3smf: opt-in, it rewrites a poll count in Apple's framebuffer)");
+    CHECK(!rb_default_on("-rbgpudalnowait"), "-rbgpudalnowait stays OFF (3nwt: opt-in, it makes two register waits return without polling)");
     /* 2y2: the three brightness tokens are IN the table now. Each was
      * measured working on this OS on its own boot - 249, 250, 252/253 - which
      * is exactly what this table asks of an entry, and the boot sentinel is

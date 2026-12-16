@@ -53,6 +53,7 @@ int phyfsm_tests(void);
 int fbstubs_tests(void);
 int csvstages_tests(void);   /* 3ext-f */
 int smufast_tests(void);      /* 3smf */
+int nowait_tests(void);       /* 3nwt */
 int dalring_tests(void);      /* 3dr */
 int clfilter_tests(void);    /* 3ext-n */
 int dmubscr_tests(void);     /* 3dmc-c */
@@ -914,6 +915,7 @@ int main(int argc, char **argv)
     failures += fbstubs_tests();
     failures += csvstages_tests();   /* 3ext-f */
     failures += smufast_tests();     /* 3smf */
+    failures += nowait_tests();      /* 3nwt */
     failures += dalring_tests();     /* 3dr */
     failures += clfilter_tests();    /* 3ext-n */
     failures += dmubscr_tests();     /* 3dmc-c */

@@ -29,6 +29,7 @@
 #include "rb_fbstubs.h"  /* 3ext-e: why there is no Apple framebuffer       */
 #include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
 #include "rb_smufast.h"    /* 3smf: -rbgpudalsmufast, the SMU poll count in the framebuffer */
+#include "rb_nowait.h"     /* 3nwt: -rbgpudalnowait, two register waits made to return */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 
 #ifndef RB_HWID_MP1
@@ -11643,6 +11644,110 @@ static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
     rbgpu_smf2_apply(address, size, armed, osOk, textOk, n);
 }
 
+/* 3nwt: the opt-in early return of two register waits in
+ * AMDRadeonX6000Framebuffer (-rbgpudalnowait). The patterns, the wildcard
+ * windows, the plan and every refusal code live in src/common/rb_nowait.h; this
+ * function scans the loaded kext, decides per site, and writes the one byte
+ * 0x55 -> 0xc3 only when that site's plan is READY. Each site is independent:
+ * its own scan, its own plan, its own write under setKernelWriting, its own
+ * readback. Independent of -rbgpudalsmufast. The scan runs whenever the OS is
+ * measured, armed or not, so a disarmed boot publishes its match counts
+ * (rule 14). */
+struct rbgpu_nwt_site_t {
+    uint32_t matches;
+    uint32_t eligible;
+    uint32_t verdict;
+    uint32_t applied;
+    uint32_t changed;
+};
+
+__attribute__((noinline))
+static void rbgpu_nwt_one(mach_vm_address_t address, size_t size, uint32_t site,
+                          const uint8_t *pat, uint32_t len, uint32_t armed,
+                          uint32_t osOk, uint32_t textOk, rbgpu_nwt_site_t *r) {
+    r->matches  = 0u;
+    r->eligible = 0u;
+    r->verdict  = RB_SMF_V_UNSET;
+    r->applied  = 0u;
+    r->changed  = 0u;
+
+    uint64_t off     = 0u;
+    uint32_t liveByte = 0u;
+    if (osOk && textOk) {
+        const uint8_t *base = reinterpret_cast<const uint8_t *>(address);
+        r->matches = rb_nwt_scan(site, base, static_cast<uint64_t>(size), pat, len, &off);
+        if (r->matches == 1u) {
+            liveByte = base[off];
+        }
+    }
+
+    const uint32_t v0 = rb_nwt_plan(armed, osOk, textOk, r->matches, liveByte);
+    r->verdict = v0;
+    uint32_t now = liveByte;
+
+    if (v0 == RB_NWT_V_READY) {
+        r->eligible = 1u;
+        uint8_t *byte = reinterpret_cast<uint8_t *>(address + off);
+        if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
+            *byte = RB_NWT_PATCH_BYTE;
+            MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+            now = *byte;
+            r->verdict = rb_nwt_after(1u, now);
+        } else {
+            r->verdict = rb_nwt_after(0u, liveByte);
+        }
+        r->applied = (r->verdict == RB_NWT_V_PATCHED) ? 1u : 0u;
+        r->changed = rb_nwt_changed(liveByte, now);   /* rule 20: beside applied */
+    }
+
+    if (r->applied) {
+        rbgpu_log("3nwt: site %u register wait returns at once (byte 0x%x -> 0x%x at +0x%x, "
+                  "matches %u, changed %u)",
+                  site, liveByte, now, (uint32_t)off, r->matches, r->changed);
+    } else {
+        rbgpu_log("3nwt: site %u left as Apple ships it (verdict %u armed %u osOk %u "
+                  "textOk %u matches %u)",
+                  site, r->verdict, armed, osOk, textOk, r->matches);
+    }
+}
+
+__attribute__((noinline))
+static void rbgpu_nwt_apply(mach_vm_address_t address, size_t size) {
+    static const uint8_t kPatNwtA[RB_NWT_LEN_A] = { RB_NWT_S1_BYTES };
+    static const uint8_t kPatNwtB[RB_NWT_LEN_B] = { RB_NWT_S2_BYTES };
+
+    const uint32_t armed = checkKernelArgument("-rbgpudalnowait") ? 1u : 0u;
+    const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+    const uint32_t textOk =
+        (address && size >= RB_NWT_LEN_A &&
+         rb_fbstubs_text_ok(address) &&
+         rb_fbstubs_text_ok(address + size - 1u)) ? 1u : 0u;
+
+    /* Seeded before anything can refuse, so every key exists on every path. */
+    rbgpu_diag_set_num("nwt_armed",   armed);
+    rbgpu_diag_set_num("nwt_sites",   0);
+    rbgpu_diag_set_num("nwt_matches", 0);
+    rbgpu_diag_set_num("nwt_applied", 0);
+    rbgpu_diag_set_num("nwt_changed", 0);
+    rbgpu_diag_set_num("nwt_verdict", rb_nwt_pack_verdicts(RB_SMF_V_UNSET, RB_SMF_V_UNSET));
+
+    rbgpu_nwt_site_t a = {}, b = {};
+    rbgpu_nwt_one(address, size, RB_NWT_SITE_A, kPatNwtA, RB_NWT_LEN_A, armed, osOk, textOk, &a);
+    rbgpu_nwt_one(address, size, RB_NWT_SITE_B, kPatNwtB, RB_NWT_LEN_B, armed, osOk, textOk, &b);
+
+    const uint32_t sites   = rb_nwt_bit(RB_NWT_SITE_A) * a.eligible
+                           | rb_nwt_bit(RB_NWT_SITE_B) * b.eligible;
+    const uint32_t applied = rb_nwt_bit(RB_NWT_SITE_A) * a.applied
+                           | rb_nwt_bit(RB_NWT_SITE_B) * b.applied;
+    const uint32_t changed = rb_nwt_bit(RB_NWT_SITE_A) * a.changed
+                           | rb_nwt_bit(RB_NWT_SITE_B) * b.changed;
+    rbgpu_diag_set_num("nwt_matches", rb_nwt_pack_counts(a.matches, b.matches));
+    rbgpu_diag_set_num("nwt_sites",   sites);
+    rbgpu_diag_set_num("nwt_changed", changed);
+    rbgpu_diag_set_num("nwt_applied", applied);
+    rbgpu_diag_set_num("nwt_verdict", rb_nwt_pack_verdicts(a.verdict, b.verdict));
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -11740,6 +11845,9 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * the same as every other Framebuffer-side key on that boot. The scan and
      * the write both sit inside rbgpu_smf_apply. */
     rbgpu_smf_apply(address, size);
+    /* 3nwt: the two register waits, after the 3smf patch and under the same
+     * -rbgpudal gate. Independent of -rbgpudalsmufast. */
+    rbgpu_nwt_apply(address, size);
 
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
