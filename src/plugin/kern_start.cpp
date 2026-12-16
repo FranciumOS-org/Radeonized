@@ -28,6 +28,7 @@
 #include "rb_dalring.h"  /* 3dr: the last 16 DAL ops, published from a trigger */
 #include "rb_fbstubs.h"  /* 3ext-e: why there is no Apple framebuffer       */
 #include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
+#include "rb_smufast.h"    /* 3smf: -rbgpudalsmufast, the SMU poll count in the framebuffer */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 
 #ifndef RB_HWID_MP1
@@ -11463,6 +11464,104 @@ static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
     rbgpu_csk_nopu_publish();
 }
 
+/* 3smf: the opt-in shortening of Apple's SMU response poll in
+ * AMDRadeonX6000Framebuffer (-rbgpudalsmufast, tunable rbgpudalsmufastn). The
+ * pattern, the immediate and every refusal code live in src/common/rb_smufast.h,
+ * where the hosttest decides them. This function reads the loaded kext, decides,
+ * and writes the four immediate bytes only when every gate passed.
+ *
+ * Unlike 3ext-j, which anchors on an exported symbol plus a fixed delta, the
+ * site is FOUND by a 35-byte wildcard pattern over the kext's loaded range, and
+ * accepted only when exactly one site matches (rule 41: the function's address
+ * is measured per OS in build/re and appears nowhere in live code). The scan
+ * runs whenever the OS is measured, armed or not, so a disarmed boot publishes
+ * its match count rather than an absence (rule 14). Only the write is gated. */
+__attribute__((noinline))
+static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
+    static const uint8_t kPat[RB_SMF_PAT_LEN] = { RB_SMF_PAT_BYTES };
+
+    const uint32_t armed = checkKernelArgument("-rbgpudalsmufast") ? 1u : 0u;
+    /* rule 40: PE_parse_boot_argn hands back a binary int. A negative value
+     * becomes a large uint32 and is refused by the range check, never clamped. */
+    uint32_t n = RB_SMF_ITER_DEFAULT;
+    int nRaw = 0;
+    if (PE_parse_boot_argn("rbgpudalsmufastn", &nRaw, sizeof(nRaw))) {
+        n = static_cast<uint32_t>(nRaw);
+    }
+    const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+    const uint32_t textOk =
+        (address && size >= RB_SMF_PAT_LEN &&
+         rb_fbstubs_text_ok(address) &&
+         rb_fbstubs_text_ok(address + size - 1u)) ? 1u : 0u;
+
+    /* Seeded before anything can refuse, so every key exists on every path. */
+    rbgpu_diag_set_num("smf_armed",   armed);
+    rbgpu_diag_set_num("smf_matches", 0);
+    rbgpu_diag_set_num("smf_applied", 0);
+    rbgpu_diag_set_num("smf_changed", 0);
+    rbgpu_diag_set_num("smf_was",     0);
+    rbgpu_diag_set_num("smf_now",     0);
+    rbgpu_diag_set_num("smf_n",       n);
+    rbgpu_diag_set_num("smf_verdict", RB_SMF_V_UNSET);
+
+    uint32_t matches = 0u;
+    uint32_t liveImm = 0u;
+    uint64_t off     = 0u;
+    if (osOk && textOk) {
+        const uint8_t *base = reinterpret_cast<const uint8_t *>(address);
+        matches = rb_smf_scan(base, static_cast<uint64_t>(size), kPat,
+                              RB_SMF_PAT_LEN, &off);
+        if (matches == 1u) {
+            liveImm = rb_smf_read_imm(base + off + RB_SMF_IMM_OFF);
+        }
+    }
+    rbgpu_diag_set_num("smf_matches", matches);
+    rbgpu_diag_set_num("smf_was",     liveImm);
+
+    const uint32_t verdict0 = rb_smf_plan(armed, osOk, textOk, n, matches, liveImm);
+    uint32_t verdict = verdict0;
+    uint32_t now = liveImm;
+    uint32_t applied = 0u;
+    uint32_t changed = 0u;
+
+    if (verdict0 == RB_SMF_V_READY) {
+        uint32_t imm = 0u;
+        uint8_t  ib[RB_SMF_IMM_LEN];
+        /* READY proved this conversion succeeds; the call is not re-checked. */
+        (void)rb_smf_n_to_imm(n, &imm);
+        rb_smf_imm_bytes(imm, ib);
+        uint8_t *site = reinterpret_cast<uint8_t *>(address + off + RB_SMF_IMM_OFF);
+
+        if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
+            for (uint32_t i = 0u; i < RB_SMF_IMM_LEN; i++) {
+                site[i] = ib[i];
+            }
+            MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+            now = rb_smf_read_imm(site);
+            verdict = rb_smf_after(1u, imm, now);
+        } else {
+            verdict = rb_smf_after(0u, imm, liveImm);
+        }
+        applied = (verdict == RB_SMF_V_PATCHED) ? 1u : 0u;
+        changed = rb_smf_changed(liveImm, now);   /* rule 20: beside applied */
+    }
+
+    rbgpu_diag_set_num("smf_now",     now);
+    rbgpu_diag_set_num("smf_changed", changed);
+    rbgpu_diag_set_num("smf_applied", applied);
+    rbgpu_diag_set_num("smf_verdict", verdict);
+
+    if (applied) {
+        rbgpu_log("3smf: SMU poll shortened: %u iterations, immediate 0x%x -> 0x%x "
+                  "at +0x%x (matches %u, changed %u)",
+                  n, liveImm, now, (uint32_t)off, matches, changed);
+    } else {
+        rbgpu_log("3smf: SMU poll left as Apple ships it (verdict %u armed %u "
+                  "osOk %u textOk %u matches %u n %u)",
+                  verdict, armed, osOk, textOk, matches, n);
+    }
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -11554,6 +11653,12 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                   "not have matched either");
         return;
     }
+
+    /* 3smf: the SMU poll count, after the same -rbgpudal gate as every route
+     * below. A boot without -rbgpudal therefore publishes no smf_ keys, which is
+     * the same as every other Framebuffer-side key on that boot. The scan and
+     * the write both sit inside rbgpu_smf_apply. */
+    rbgpu_smf_apply(address, size);
 
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
