@@ -115,6 +115,35 @@ int fbmode_tests(void)
     CHECK(out.width == 2560,
           "and padding does not change the ACTIVE width");
 
+    /* 4b. The aperture is a whole number of 4096-byte pages (reported on
+     *     Discord for 2240x1400: 12544000 bytes is 3062.5 pages, so the
+     *     sub-range of BAR0 could not be wired and the panel never got a
+     *     frame). bytes_per_row must NOT be rounded - it is the stride the
+     *     display engine fetches with. */
+    {
+        static const struct { uint32_t w, h; } odd[] = {
+            {2240, 1400}, {1440, 900}, {1366, 768}, {3456, 2234}, {1680, 1050}
+        };
+        unsigned i;
+        for (i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) {
+            const uint32_t w = odd[i].w, h = odd[i].h;
+            in.h_total           = w + 160u;
+            in.v_total           = h + 60u;
+            in.h_blank_start_end = (w + 40u) | (40u << 16);
+            in.v_blank_start_end = (h + 10u) | (10u << 16);
+            in.surface_pitch     = w - 1u;
+            why = rb_fbmode_derive(&in, &out);
+            CHECK(why == RB_FBMODE_OK && out.width == w && out.height == h,
+                  "odd-size panel derives OK");
+            CHECK(out.bytes_per_row == w * 4u,
+                  "bytes_per_row is NOT page-rounded");
+            CHECK((out.aperture_bytes & 4095u) == 0u &&
+                  out.aperture_bytes >= w * 4u * h &&
+                  out.aperture_bytes - w * 4u * h < 4096u,
+                  "aperture is rounded UP to a whole page, by less than one");
+        }
+    }
+
     /* 5. Every refusal, by code, and each for a reason the hardware can
      *    actually produce (rule 14: refusals are codes, not bools). */
     memset(&in, 0, sizeof(in));
