@@ -25,6 +25,7 @@
 #include "rb_atombios.h" /* 3vb-c: is this buffer an ATOM VBIOS?            */
 #include "rb_vfct.h"     /* 3vb-c: find our image inside the ACPI VFCT     */
 #include "rb_osver.h"    /* 3vb-e: RB_OSD_KEXTOFF gates the 0x150 offset   */
+#include "rb_dalring.h"  /* 3dr: the last 16 DAL ops, published from a trigger */
 #include "rb_fbstubs.h"  /* 3ext-e: why there is no Apple framebuffer       */
 #include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
@@ -9861,7 +9862,109 @@ static uint32_t rbgpu_dal_rd_off(uint32_t reg) {
     return use;
 }
 
-static void rbgpu_dal_record(uint32_t reg, uint32_t val, const char *how) {
+/* 3dr: THE TAIL OF THE DAL OP STREAM (src/common/rb_dalring.h).
+ *
+ * dal_tr0..15 keeps the HEAD of the stream and stops at 192 ops. The 3ext-o stall
+ * keeps reading after that, so the answer is the TAIL: the last 16 ops, each with
+ * its caller's return address, whether it ran on the AmdDalHelper::powerUp
+ * thread, and the length of the current run of the same kind+reg (a poll).
+ *
+ * Kinds: 'r' hwRead; 'w' writeReg32 2- and 4-arg; 'A' atom (read and write);
+ * 'B' vbios parser (read and write). Atom and vbios read/write share one kind;
+ * the return address is what tells the call sites apart.
+ *
+ * Caller address: each hook passes its OWN frame (__builtin_frame_address(0))
+ * and the walk reads only validated addresses. Level 1 is the return address
+ * inside the hook's caller, level 2 one frame further up; RB_DALRING_PUB_LEVEL
+ * picks which one is published. A 0 in an entry means the walk refused it.
+ *
+ * Publish is ONLY from the trigger (every 256th op, or a run reaching 8/16/32...)
+ * and it is the only place a lock is taken. The hot path is a few stores.
+ *
+ * Diag keys, 18 new: dal_ring0..dal_ring7, dal_ring_n, dal_rep, dal_rep_reg,
+ * dal_rep_kind, dal_rep_max, dal_pu_thr, dal_ops_same_thr, dal_ops_other_thr,
+ * dal_rep_ret1, dal_rep_ret2 (the full 64-bit return addresses of the last op).
+ * Worst case: the nopu comment's 885 + 18 = 903 of RBGPU_MAX_DIAGS 1024. */
+#define RB_DALRING_PUB_LEVEL 1u
+static rb_dalring_t g_dalring = {};
+static uint64_t     g_dal_pu_thread = 0;       /* stamped at hooked_csk_dalpu entry */
+static int          g_dalring_fmt_bad = 0;     /* log once, never per op            */
+static int          g_dalring_refused = 0;     /* log once, never per op            */
+typedef void *(*t_rbDalCurThread)(void);
+static t_rbDalCurThread g_dal_curthr = nullptr; /* solved "_current_thread" */
+static const char *const kRbDalRingKeys[RB_DALRING_STRS] = {
+    "dal_ring0", "dal_ring1", "dal_ring2", "dal_ring3",
+    "dal_ring4", "dal_ring5", "dal_ring6", "dal_ring7",
+};
+
+static uint64_t rbgpu_dal_cur_thread(void) {
+    if (!g_dal_curthr)
+        return 0u;
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_dal_curthr()));
+}
+
+/* Called ONLY with a validated address (rb_dalring_walk checks every one first). */
+static int rbgpu_dal_rd64(void *ctx, uint64_t addr, uint64_t *out) {
+    (void)ctx;
+    *out = *reinterpret_cast<volatile uint64_t *>(static_cast<uintptr_t>(addr));
+    return 0;
+}
+
+__attribute__((noinline))
+static void rbgpu_dalring_publish(void) {
+    char s[RB_DALRING_STRS][RB_DALRING_BUFSZ];
+    const int fmt = rb_dalring_format(&g_dalring, RB_DALRING_PUB_LEVEL, s);
+    if (fmt != RB_DALRING_FMT_OK && !g_dalring_fmt_bad) {
+        g_dalring_fmt_bad = 1;
+        rbgpu_log("3dr: dal ring format refused (code %d) - strings may be partial",
+                  fmt);
+    }
+    for (unsigned i = 0; i < RB_DALRING_STRS; i++)
+        rbgpu_diag_set_str(kRbDalRingKeys[i], s[i]);
+
+    const uint32_t n = g_dalring.n;
+    const rb_dalring_op_t *last =
+        n ? &g_dalring.op[(n - 1u) & (RB_DALRING_N - 1u)] : nullptr;
+    char kindStr[2] = { last ? last->kind : '-', '\0' };
+    rbgpu_diag_set_num("dal_ring_n",        n);
+    rbgpu_diag_set_num("dal_rep",           g_dalring.rep);
+    rbgpu_diag_set_num("dal_rep_reg",       last ? last->reg : 0u);
+    rbgpu_diag_set_str("dal_rep_kind",      kindStr);
+    rbgpu_diag_set_num("dal_rep_max",       g_dalring.rep_max);
+    rbgpu_diag_set_num("dal_pu_thr",        g_dal_pu_thread);
+    rbgpu_diag_set_num("dal_ops_same_thr",  g_dalring.ops_same);
+    rbgpu_diag_set_num("dal_ops_other_thr", g_dalring.ops_other);
+    /* Full 64-bit level-1 and level-2 addresses of the most recent op, which is the
+     * last op of the run. Zero when the ring is empty or that op's walk was refused. */
+    uint64_t lastRet1 = 0, lastRet2 = 0;
+    (void)rb_dalring_last_rets(&g_dalring, &lastRet1, &lastRet2);
+    rbgpu_diag_set_num("dal_rep_ret1", lastRet1);
+    rbgpu_diag_set_num("dal_rep_ret2", lastRet2);
+}
+
+/* Every hook calls this from its OWN frame. fp is that frame's address. */
+__attribute__((noinline))
+static void rbgpu_dal_ring_note(char kind, uint32_t reg, uint32_t val, void *fp) {
+    uint64_t ret1 = 0, ret2 = 0;
+    (void)rb_dalring_walk(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fp)),
+                          rbgpu_dal_rd64, nullptr, &ret1, &ret2);
+    const int rc = rb_dalring_push(&g_dalring, kind, reg, val, ret1, ret2,
+                                   rbgpu_dal_cur_thread(), g_dal_pu_thread);
+    if (rc != RB_DALRING_OK) {
+        if (!g_dalring_refused) {
+            g_dalring_refused = 1;
+            rbgpu_log("3dr: dal ring refused an op (code %d) - the tail is incomplete",
+                      rc);
+        }
+        return;
+    }
+    if (rb_dalring_should_publish(g_dalring.n, g_dalring.rep))
+        rbgpu_dalring_publish();
+}
+
+static void rbgpu_dal_record(uint32_t reg, uint32_t val, const char *how, void *fp) {
+    /* 3dr: the ring first. Nothing below can return before it (rule 14). */
+    rbgpu_dal_ring_note((how[0] == 'A' || how[0] == 'B') ? how[0] : 'w', reg, val, fp);
     g_dal_writes++;
     g_dal_dropped++;
     if (g_dal_logged < RB_DAL_LOG_MAX) {
@@ -9876,7 +9979,7 @@ static void rbgpu_dal_record(uint32_t reg, uint32_t val, const char *how) {
 
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
-    rbgpu_dal_record(reg, val, "2");
+    rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use))
         orig_dal_w2_2ph(self, use, val);
 }
@@ -9884,7 +9987,7 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
 static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
                               uint8_t a, uint32_t b) {
     uint32_t use = reg;
-    rbgpu_dal_record(reg, val, "4");
+    rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use))
         orig_dal_w4_2ph(self, use, val, a, b);
 }
@@ -9939,30 +10042,33 @@ static void rbgpu_dal_count(const char *key, uint64_t *n) {
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     uint32_t v = orig_dal_hwr_2pj(self, rbgpu_dal_rd_off(reg));
+    rbgpu_dal_ring_note('r', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_hw", &g_dal_r_hw);
     rbgpu_dal_trace('r', reg, v);
     return v;
 }
 static uint32_t hooked_dal_atomr_2pj(void *self, void *ctx, uint32_t reg) {
     uint32_t v = orig_dal_atomr_2pj(self, ctx, rbgpu_dal_rd_off(reg));
+    rbgpu_dal_ring_note('A', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_atom", &g_dal_r_atom);
     return v;
 }
 static void hooked_dal_atomw_2pj(void *self, void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_count("dal_w_atom", &g_dal_w_atom);
-    rbgpu_dal_record(reg, val, "A");
+    rbgpu_dal_record(reg, val, "A", __builtin_frame_address(0));
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, &use))
         orig_dal_atomw_2pj(self, ctx, use, val);
 }
 static uint32_t hooked_dal_biosr_2pj(void *self, void *ctx, uint32_t reg) {
     uint32_t v = orig_dal_biosr_2pj(self, ctx, rbgpu_dal_rd_off(reg));
+    rbgpu_dal_ring_note('B', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_bios", &g_dal_r_bios);
     return v;
 }
 static void hooked_dal_biosw_2pj(void *self, void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_count("dal_w_bios", &g_dal_w_bios);
-    rbgpu_dal_record(reg, val, "B");
+    rbgpu_dal_record(reg, val, "B", __builtin_frame_address(0));
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, &use))
         orig_dal_biosw_2pj(self, ctx, use, val);
@@ -11060,7 +11166,10 @@ static rb_csk_counts g_csk_pu         = {};
  * Diag table (RBGPU_MAX_DIAGS 1024, RembrandtGPUPeer.cpp): the highest diag_used
  * reading in docs/JOURNAL.md (grep) is 880 (boot 644); the latest is 805 (boot
  * 651, 3ext-n). These five keys are new, so the worst case is 880 + 5 = 885,
- * leaving 139 slots. No boot has yet measured the table with them in it. */
+ * leaving 139 slots. No boot has yet measured the table with them in it.
+ * 3dr adds eighteen more (dal_ring0..7, dal_ring_n, dal_rep, dal_rep_reg,
+ * dal_rep_kind, dal_rep_max, dal_pu_thr, dal_ops_same_thr, dal_ops_other_thr,
+ * dal_rep_ret1, dal_rep_ret2): worst case 885 + 18 = 903, leaving 121. */
 static uint32_t g_csk_nopu_armed   = 0;
 static uint32_t g_csk_nopu_calls   = 0;
 static uint32_t g_csk_nopu_skipped = 0;
@@ -11180,6 +11289,9 @@ static uint32_t hooked_csk_pu(void *self) {
 }
 
 static uint32_t hooked_csk_dalpu(void *self) {
+    /* 3dr: stamp the powerUp thread FIRST, so every op from here on is classified
+     * same/other against it. */
+    g_dal_pu_thread = rbgpu_dal_cur_thread();
     /* nopu: the same pure decision the apply step published. The hook is running,
      * so the route is installed (hookInstalled 1). */
     uint32_t skipRet = 0u;
@@ -11302,6 +11414,23 @@ static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("csk_pu_routed", 0);
     rbgpu_csk_pu_publish();
     rbgpu_csk_nopu_publish();
+    /* 3dr: the tail recorder's thread identity, solved like `_current_task` above
+     * (nm -gU /System/Library/Kernels/kernel: `_current_thread` is T). Seeded
+     * BEFORE the route so every dal_ring key exists whatever the solve returns
+     * (rule 14); a failed solve publishes dal_pu_thr 0 and every op counts
+     * as other-thread, which is itself the reading. */
+    {
+        const mach_vm_address_t ctAddr =
+            patcher.solveSymbol(KernelPatcher::KernelID, "_current_thread");
+        if (patcher.getError() != KernelPatcher::Error::NoError || ctAddr == 0) {
+            patcher.clearError();
+            g_dal_curthr = nullptr;
+            rbgpu_log("3dr: could not resolve _current_thread - same_thr reads 0");
+        } else {
+            g_dal_curthr = reinterpret_cast<t_rbDalCurThread>(ctAddr);
+        }
+    }
+    rbgpu_dalring_publish();   /* seed: all sixteen keys, empty and zero */
     KernelPatcher::RouteRequest cskPu[] = {
         { "__ZN34AMDRadeonX6000_AmdRadeonController7powerUpEv",
           hooked_csk_pu, orig_csk_pu },
