@@ -52,6 +52,7 @@ int phy_tests(void);
 int phyfsm_tests(void);
 int fbstubs_tests(void);
 int csvstages_tests(void);   /* 3ext-f */
+int dalring_tests(void);      /* 3dr */
 int clfilter_tests(void);    /* 3ext-n */
 int dmubscr_tests(void);     /* 3dmc-c */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
@@ -911,6 +912,7 @@ int main(int argc, char **argv)
     failures += phyfsm_tests();
     failures += fbstubs_tests();
     failures += csvstages_tests();   /* 3ext-f */
+    failures += dalring_tests();     /* 3dr */
     failures += clfilter_tests();    /* 3ext-n */
     failures += dmubscr_tests();     /* 3dmc-c */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */
