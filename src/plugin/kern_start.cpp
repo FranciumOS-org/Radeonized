@@ -10060,8 +10060,21 @@ static void rbgpu_dre_publish_counts(void) {
     rbgpu_diag_set_num("dre_full",    g_dre.full);
 }
 
+/* 3dre-b: one record of the order of deaths, published as it is made. At most
+ * RB_DRE_RGN calls per boot. dre_rgn is the count held, so a record that was
+ * never made (key still seeded at 0) is distinguishable from one that is 0. */
+static void rbgpu_dre_publish_rg(uint32_t i) {
+    char key[16];
+    snprintf(key, sizeof(key), "dre_rg%u", i);
+    rbgpu_diag_set_num(key, rb_dre_pack(&g_dre.rg[i]));
+    rbgpu_diag_set_num("dre_rgn", g_dre.rg_n);
+}
+
 static void rbgpu_dre_note(uint32_t reg, uint32_t v) {
+    const uint32_t rgBefore = g_dre.rg_n;
     const int first = rb_dre_note_read(&g_dre, reg, v);
+    if (g_dre.rg_n != rgBefore)                     /* 3dre-b: one new record */
+        rbgpu_dre_publish_rg(rgBefore);
     /* Counters republish on the first read and every 256th, like rbgpu_dal_count,
      * and again on the first regression, so the capture and the counts agree. */
     if (first || g_dre.reads == 1u || (g_dre.reads & 0xffu) == 0u)
@@ -10084,6 +10097,101 @@ static void rbgpu_dre_note(uint32_t reg, uint32_t v) {
         if (n > 3u &&
             rb_dre_format_ctx(&g_dre.cap, 3u, n - 3u, g_dre_buf, RB_DRE_BUFSZ) == RB_DRE_FMT_OK)
             rbgpu_diag_set_str("dre_ctx1", g_dre_buf);
+    }
+}
+
+/* 3dre-b: THE LIVENESS PROBE (rb_dalregress.h, rb_dpr_*). On every 4th hooked
+ * DAL read, OTG0_CONTROL is read through the same accessor the DAL uses. Its
+ * argument is built by the declared units (rbgpudalenc=, rb_dpr_arg) and sent
+ * through rbgpu_dal_rd_off, exactly as a DAL read of that register would be.
+ * It is a READ of a control register: nothing is written, and the probe is not
+ * a DAL op, so it is not pushed into the ring or counted in dre_reads.
+ *
+ * Armed by -rbgpudal, the arm the hook itself is routed under, and it runs only
+ * when the units are declared (g_dal_enc != 0). dpr_armed is seeded at install
+ * from the same two terms, so an absent probe reads as "not armed", not zero.
+ *
+ * NO PERIODIC PROBE. The periodic refresh runs when the DAL has gone quiet, which
+ * is when it would have to call orig_dal_hwr_2pj on a self pointer kept from an
+ * earlier call. Nothing in this kext hooks the object's teardown, so there is no
+ * lifetime to rely on, and rule 19's floor says only that the value looks like a
+ * kalloc address, not that the object is alive. So the probe runs only inside the
+ * hook, with the self the DAL passed for that very call. dpr_first_dead_by is
+ * therefore 1 for every sighting; 2 (RB_DPR_BY_PERIODIC) is reserved and unused. */
+static rb_dpr_state_t g_dpr;
+static char           g_dpr_ctx[3][RB_DRE_BUFSZ];   /* static: not on the hook's stack */
+
+static void rbgpu_dpr_publish(void) {
+    rbgpu_diag_set_num("dpr_n",              g_dpr.n);
+    rbgpu_diag_set_num("dpr_dead_n",         g_dpr.dead_n);
+    rbgpu_diag_set_num("dpr_reent",          g_dpr.reent);
+    rbgpu_diag_set_num("dpr_selfbad",        g_dpr.selfbad);
+    rbgpu_diag_set_num("dpr_last_ok_idx",    g_dpr.last_ok_idx);
+    rbgpu_diag_set_num("dpr_last_ok_val",    g_dpr.last_ok_val);
+    rbgpu_diag_set_num("dpr_valid_seen",     g_dpr.valid_seen);
+    rbgpu_diag_set_num("dpr_first_dead_idx", g_dpr.first_dead_idx ? g_dpr.first_dead_idx : RB_DPR_NONE);
+    rbgpu_diag_set_num("dpr_first_dead_by",  g_dpr.first_dead_by);
+}
+
+/* Three string keys: ops 0-2, 3-5 and 6-7 of the probe context. A part is cut to
+ * the ops that exist, so an empty string means the ring had none there, not a
+ * refused format (a refusal of a part that does exist is counted by ctx_n). */
+static void rbgpu_dpr_publish_ctx(void) {
+    static const unsigned kFirst[3] = { 0u, 3u, 6u };
+    static const unsigned kCount[3] = { 3u, 3u, 2u };
+    static const char *const kKeys[3] = {
+        "dpr_first_dead_ctx0", "dpr_first_dead_ctx1", "dpr_first_dead_ctx2",
+    };
+    for (unsigned k = 0; k < 3u; k++) {
+        unsigned n = 0u;
+        if (g_dpr.ctx_n > kFirst[k])
+            n = g_dpr.ctx_n - kFirst[k];
+        if (n > kCount[k])
+            n = kCount[k];
+        if (rb_dpr_format_part(&g_dpr, kFirst[k], n, g_dpr_ctx[k], RB_DRE_BUFSZ) != RB_DRE_FMT_OK)
+            g_dpr_ctx[k][0] = '\0';
+        rbgpu_diag_set_str(kKeys[k], g_dpr_ctx[k]);
+    }
+}
+
+static void rbgpu_dpr_hook(void *self) {
+    if (g_dal_enc == 0)
+        return;                                   /* units unknown: no argument (dpr_armed = 0) */
+    uint32_t arg = 0u;
+    if (rb_dpr_arg(g_dal_enc, RB_DPR_OTG0_DW, &arg) != RB_DPR_ARG_OK)
+        return;                                   /* P9: refused before any state moves */
+    const uint64_t reads = g_dre.reads;           /* the read that triggered this call */
+    const int selfOk = rb_dpr_self_ok(reinterpret_cast<uint64_t>(self)) ? 1 : 0;
+    const unsigned code = rb_dpr_begin(&g_dpr, reads, selfOk);
+    if (code == RB_DPR_SKIP)
+        return;
+    if (code != RB_DPR_GO) {
+        /* A refusal is counted in the state. Publish the first of each kind so the
+         * counter is not only visible once the periodic publish comes round. */
+        if ((code == RB_DPR_NOSELF && g_dpr.selfbad == 1u) ||
+            (code == RB_DPR_REENT && g_dpr.reent == 1u))
+            rbgpu_dpr_publish();
+        return;
+    }
+    /* The probe. `self` is the DAL's own receiver for THIS call (see the comment
+     * above), and rbgpu_dal_rd_off gives it the same redirect a DAL read gets. */
+    const uint32_t pv = orig_dal_hwr_2pj(self, rbgpu_dal_rd_off(arg));
+    const int sighting = rb_dpr_note(&g_dpr, &g_dre, reads, pv, RB_DPR_BY_HOOK);
+    rb_dpr_end(&g_dpr);
+    if (sighting) {
+        rbgpu_dpr_publish();
+        rbgpu_dpr_publish_ctx();
+        rbgpu_log("3dre-b: OTG0_CONTROL read DEAD at DAL read %llu (ops %llu = hw reads "
+                  "%llu + writes %llu); last valid probe at read %llu = %#x; ctx %s | %s | %s",
+                  (unsigned long long)reads,
+                  (unsigned long long)(reads + g_dal_writes),
+                  (unsigned long long)reads,
+                  (unsigned long long)g_dal_writes,
+                  (unsigned long long)g_dpr.last_ok_idx,
+                  g_dpr.last_ok_val,
+                  g_dpr_ctx[0], g_dpr_ctx[1], g_dpr_ctx[2]);
+    } else if (rb_dpr_publish_due(&g_dpr, 0)) {
+        rbgpu_dpr_publish();
     }
 }
 
@@ -10157,6 +10265,7 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     rbgpu_dal_ring_note('r', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_hw", &g_dal_r_hw);
     rbgpu_dre_note(reg, v);                                         /* 3dre */
+    rbgpu_dpr_hook(self);                                           /* 3dre-b: every 4th read */
     rbgpu_dal_trace('r', reg, v);
     return rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
 }
@@ -12050,6 +12159,28 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     }
     rbgpu_diag_set_num("dal_wroutes", g_dal_safe ? 1 : 0);
     rbgpu_diag_set_num("dre_armed", g_dal_safe ? 1 : 0);   /* 3dre: seeded, so absence is not zero */
+    /* 3dre-b: every new key is seeded here, with the value that means "none", so
+     * a key that reads 0 is a measured zero and an absent key is a dropped one
+     * (rule 14). dre_rg<n> 0 = no record made (a real record has idx >= 1). */
+    for (uint32_t i = 0; i < RB_DRE_RGN; i++) {
+        char rgKey[16];
+        snprintf(rgKey, sizeof(rgKey), "dre_rg%u", i);
+        rbgpu_diag_set_num(rgKey, 0);
+    }
+    rbgpu_diag_set_num("dre_rgn", 0);
+    rbgpu_diag_set_num("dpr_armed", (g_dal_safe && g_dal_enc != 0) ? 1 : 0);
+    rbgpu_diag_set_num("dpr_n", 0);
+    rbgpu_diag_set_num("dpr_dead_n", 0);
+    rbgpu_diag_set_num("dpr_reent", 0);
+    rbgpu_diag_set_num("dpr_selfbad", 0);
+    rbgpu_diag_set_num("dpr_last_ok_idx", 0);
+    rbgpu_diag_set_num("dpr_last_ok_val", 0);
+    rbgpu_diag_set_num("dpr_valid_seen", 0);
+    rbgpu_diag_set_num("dpr_first_dead_idx", RB_DPR_NONE);
+    rbgpu_diag_set_num("dpr_first_dead_by", 0);
+    rbgpu_diag_set_str("dpr_first_dead_ctx0", "");
+    rbgpu_diag_set_str("dpr_first_dead_ctx1", "");
+    rbgpu_diag_set_str("dpr_first_dead_ctx2", "");
 
     KernelPatcher::RouteRequest ga(
         "__ZN29AMDRadeonX6000_AmdGpuWrangler24vendor_doDeviceAttributeEjPmmS0_S0_P25IOExternalMethodArguments",
