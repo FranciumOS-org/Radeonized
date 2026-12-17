@@ -74792,3 +74792,27 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 
 **Pre-boot predictions (next armed boot with same DAL + `-rbgpudalaux2` boot-args; `-rbgpudalpass` OFF).**
 `nwt_wait_armed=1`, `nwt_wait_routed=1`, `nwt_wait_pass > 0`, `nwt_wait_skip > 0`, `nwt_applied=238` (Site A routed instead of `0xc3`), `dal_aux2_w > 1` (final count matching `dal_passed`), `dal_aux2_stat` bit 0 set (`0x*000001`), non-empty `dal_aux2_tr`, `get_channel_status:385` errors on AUX2 cease, and check `00-dmesg.txt` / `ATY,Belknap@*` for USB-C Link 2 DPCD & EDID read progress.
+
+## 3dpg-c + 3det (2026-12-17): UNIPHY_C/D DP-alt status read remap (`0x5fb6 -> 0x6233`, `0x608e -> 0x630b`) and `AmdLink::detectLink` telemetry
+
+**Boot 173006 (`20261217-173006-313`, plugin `5D030066`, framebuffer `BA865AE1`, armed=1) + `build/re/fb.dis`.**
+- Boot `173006` survived past `+60s` with accelerated panel (`dpr_dead_n=0`, `dre_regs=0`, `vhs_canfix=0`, `dpg_hits=10`, `csk_pu_done=5`, `csk_pu_ret=0`, `csk_det_done=1`, `csk_boot_ret=0xe00002f0`).
+- Selective `generic_reg_wait` (`nwt_wait_routed=1`, `nwt_wait_pass=6`, `nwt_wait_skip=36`) and `-rbgpudalaux2` (`dal_passed=130`, `dal_aux2_w=130`, `dal_aux2_r=280`, `dal_aux2_stat=0x02000001`, `0x544c = 0x7000001` RX bytes) unblocked live `AUX2` reads during `link_hw_init` (`19.450..19.452s`), reading `DPCD 12 1e 80` on the USB-C HDMI adapter.
+- However, `dal_aux2_w` and `dal_aux2_r` remained unchanged between `00-ioreg` (`+20s`) and `05-ioreg` (`+60s`), and all five `ATY,Belknap@0..4` nodes remained `"display-type" = "NONE"`, `"port-number" = -1`.
+- Disassembly of `AMDRadeonX6000Framebuffer` (`build/re/fb.dis`) explains why `detectAllDisplays()` exited disconnected on Link 2:
+  - `detect_link_hpd` (`0xc0c3043` -> `0xc0916e8` `vt_hpd_c2004f0 + 0x10`) reads `DC_HPD_INT_STATUS` bit 4 (`DC_HPD_SENSE_DELAYED`, `0x53d4 + inst*8`).
+  - Once HPD is high on DP/USB-C, `dc_link_detect` (`0xc0c3620`) polls `link_enc->funcs->is_in_alt_mode()` (`0xc05e798`, `0xc05e73b`, `0xc0517dd`), which reads offset `+0x7c` of `dcn10_link_enc_registers` (`0xc19d390 + 0x44` = `0x5fb6`, `RDPCSTX2_RDPCSTX_PHY_CNTL6`) up to 400 x 500 us (`0xc0c36a4..0xc0c36c8`) waiting for bit 17 (`DPALT_DISABLE`) to clear before probing `AUX2`.
+  - On Rembrandt (DCN 3.1.2 / `dpcs_4_2_0`), `0x5fb6` stays `0x00063333` (`DPALT_DISABLE=1`+ACK), causing `dal_rep_max=401` (`0x5fb6` = `0x00063333`) and the 200 ms `"Alt mode has timed out"` exit (`0xc0c36fd`). Journal 300/301 established that `RDPCSPIPE0_PHY_CNTL6` (`0x6233 = 0x34c0 + 0x2d73`) carries `UNIPHY_C`'s live DP-alt status (`0x00000000`, `DPALT_DISABLE=0`) and `RDPCSPIPE1_PHY_CNTL6` (`0x630b = 0x34c0 + 0x2e4b`) carries `UNIPHY_D`'s (`0x00060000`, `DPALT_DISABLE=1`+ACK), with identical bit 16 (`DPALT_DP4`) and bit 17 (`DPALT_DISABLE`) positions.
+
+**Changes.**
+- `src/common/rb_dalphy.h`: added `RB_DPG_RDPCSTX2_CNTL6` (`0x5fb6u`), `RB_DPG_RDPCSTX3_CNTL6` (`0x608eu`), `RB_DPG_RDPCSPIPE0_CNTL6` (`0x6233u`), `RB_DPG_RDPCSPIPE1_CNTL6` (`0x630bu`), `phy_remap` field in `rb_dpg_state_t`, `rb_dpg_remap_phy_read()`, and `rb_dpg_note_remap()`. PHY4 (`0x6166`) is intentionally NOT aliased onto `0x6233` because only two `RDPCSPIPE` instances exist.
+- `src/plugin/kern_start.cpp`: added `rbgpu_dpg_remap_read()` wired before `rbgpu_dpg_guard()` in `hooked_dal_rvr` and `hooked_dal_hwr_2pj` and before `rbgpu_dal_rd_off()` / `rbgpu_dal_ring_note()` in `hooked_dal_atomr_2pj`, plus `dpg_phy_remap` seeding in `rbgpu_dpg_apply`. Added read-only `3det` telemetry (`hooked_csk_detlink` on `__ZN22AMDRadeonX6000_AmdLink10detectLinkE17AmdFbDetectReasonP18DetectedLinkStatus`, routed in its own `RouteRequest` separate from `cskPu` so `csk_verdict` and the `g_dal_safe` interlock are untouched) publishing `det_calls`, `det_conn_mask`, `det_edid_mask`, and `det_last_sig`. `-rbgpudalpass` remains OFF and no SMU group was added.
+- `tools/hosttest/dalphy_test.c`: added `case_remap_phy_read()` and `case_note_remap()`.
+
+**Verified.**
+- `env -u DYLD_INSERT_LIBRARIES make hosttest`: `dalphy: ok`, `hosttest: all passed`, `agdc_lookup_test`, `otg_kernel_test`, `fb_vbl_test` all passed.
+- Rule 48 break-it test: replacing `rb_dpg_remap_phy_read` body with `return reg_dw;` caused `make hosttest` to exit with `Error 1` (`hosttest: 2 FAILED`); restored and re-ran `make hosttest` (`all passed`).
+- `env -u DYLD_INSERT_LIBRARIES make plugin`: built `UUID 620280FB-9A75-3E27-AFDC-1E5B38859D83`. `plutil -lint` OK; `kmutil libraries -p`: 0 symbols from `SystemKernelExtensions.kc`. Not yet loaded on hardware.
+
+**Pre-boot predictions (next armed boot with same DAL + `-rbgpudalaux2` boot-args; `-rbgpudalpass` OFF).**
+`dpg_phy_remap > 0`, `3dpg-c: DP-alt read 0x5fb6 -> 0x6233 returned 0x0`, `"Alt mode has timed out"` does NOT fire on Link 2, `dal_aux2_w > 130` and `dal_aux2_r > 280` during `detectAllDisplays()`, and `det_conn_mask` / `det_edid_mask` show whether `dc_link_detect` on Link 2 reads DPCD/EDID and reaches `ATY,Belknap` connector/display creation.
