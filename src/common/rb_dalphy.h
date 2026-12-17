@@ -28,14 +28,42 @@ typedef struct {
     uint32_t first_reg;
     uint32_t distinct;
     uint32_t regs[RB_DPG_REC_N];
+    uint64_t phy_pass;
 } rb_dpg_state_t;
 
 static inline int rb_dpg_in_wedge(uint32_t reg_dw) {
     return (reg_dw >= RB_DPG_ABS_LO && reg_dw <= RB_DPG_ABS_HI) ? 1 : 0;
 }
 
+/* 3dpg-b: verified DCN 3.1.2 DP-alt status registers inside [0x5de8..0x624e]
+ * safe for Apple DAL read pass-through: RDPCSTX0..4_RDPCSTX_PHY_CNTL6 and
+ * RDPCSPIPE0_PHY_CNTL6. All other offsets (e.g. DPCSTX*_DEBUG_CONFIG,
+ * RDPCSTX*_CNTL, unmapped holes) remain blocked on read. */
+static inline int rb_dpg_is_safe_phy_read(uint32_t reg_dw) {
+    switch (reg_dw) {
+    case 0x5e06u: /* RDPCSTX0_RDPCSTX_PHY_CNTL6 (0x34c0 + 0x2946) */
+    case 0x5edeu: /* RDPCSTX1_RDPCSTX_PHY_CNTL6 (0x34c0 + 0x2a1e) */
+    case 0x5fb6u: /* RDPCSTX2_RDPCSTX_PHY_CNTL6 (0x34c0 + 0x2af6) */
+    case 0x608eu: /* RDPCSTX3_RDPCSTX_PHY_CNTL6 (0x34c0 + 0x2bce) */
+    case 0x6166u: /* RDPCSTX4_RDPCSTX_PHY_CNTL6 (0x34c0 + 0x2ca6) */
+    case 0x6233u: /* RDPCSPIPE0_PHY_CNTL6       (0x34c0 + 0x2d73) */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static inline int rb_dpg_should_block(uint32_t armed, uint32_t reg_dw) {
-    return (armed != 0u && rb_dpg_in_wedge(reg_dw)) ? 1 : 0;
+    if (armed == 0u || !rb_dpg_in_wedge(reg_dw))
+        return 0;
+    return rb_dpg_is_safe_phy_read(reg_dw) ? 0 : 1;
+}
+
+static inline int rb_dpg_note_pass(rb_dpg_state_t *st) {
+    if (!st)
+        return 0;
+    st->phy_pass++;
+    return (st->phy_pass == 1u || (st->phy_pass & 0xffu) == 0u) ? 1 : 0;
 }
 
 static inline int rb_dpg_note(rb_dpg_state_t *st, uint32_t reg_dw) {

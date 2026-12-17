@@ -29,10 +29,44 @@ static void case_in_wedge(void) {
 }
 
 static void case_should_block(void) {
+    static const uint32_t safe_phys[6] = {
+        0x5e06u, 0x5edeu, 0x5fb6u, 0x608eu, 0x6166u, 0x6233u
+    };
+    static const uint32_t blocked_phys[10] = {
+        0x5dee, 0x5ec6, 0x5f9e, 0x6076, 0x614e, /* DPCSTX0..4_DEBUG_CONFIG */
+        0x5df0, 0x5ec8, 0x5fa0, 0x6078, 0x6150  /* RDPCSTX0..4_RDPCSTX_CNTL */
+    };
+
     ck(rb_dpg_should_block(0u, 0x5deeu) == 0, "disarmed never blocks killer 0x5dee");
     ck(rb_dpg_should_block(0u, 0x5de8u) == 0, "disarmed never blocks low boundary");
-    ck(rb_dpg_should_block(1u, 0x5deeu) == 1, "armed blocks killer 0x5dee");
+    ck(rb_dpg_should_block(1u, 0x5de8u) == 1, "armed blocks low boundary 0x5de8");
+    ck(rb_dpg_should_block(1u, 0x624eu) == 1, "armed blocks high boundary 0x624e");
     ck(rb_dpg_should_block(1u, 0x501cu) == 0, "armed allows canary 0x501c");
+
+    for (unsigned i = 0; i < 6u; i++) {
+        ck(rb_dpg_is_safe_phy_read(safe_phys[i]) == 1, "safe PHY_CNTL6 allowlisted");
+        ck(rb_dpg_in_wedge(safe_phys[i]) == 1, "safe PHY_CNTL6 still inside wedge band");
+        ck(rb_dpg_should_block(1u, safe_phys[i]) == 0, "armed allows safe PHY_CNTL6 read");
+        ck(rb_dpg_is_safe_phy_read(safe_phys[i] - 1u) == 0, "safe neighbor -1 refused");
+        ck(rb_dpg_is_safe_phy_read(safe_phys[i] + 1u) == 0, "safe neighbor +1 refused");
+    }
+    for (unsigned i = 0; i < 10u; i++) {
+        ck(rb_dpg_is_safe_phy_read(blocked_phys[i]) == 0, "blocked DPCS/CNTL not allowlisted");
+        ck(rb_dpg_should_block(1u, blocked_phys[i]) == 1, "armed blocks DPCS/CNTL reads");
+    }
+}
+
+static void case_note_pass(void) {
+    rb_dpg_state_t st;
+    memset(&st, 0, sizeof(st));
+
+    ck(rb_dpg_note_pass(NULL) == 0, "NULL state refused on note_pass");
+    ck(rb_dpg_note_pass(&st) == 1 && st.phy_pass == 1u, "first pass publishes");
+    ck(rb_dpg_note_pass(&st) == 0 && st.phy_pass == 2u, "second pass does not publish");
+    for (uint32_t i = 3u; i < 256u; i++) {
+        ck(rb_dpg_note_pass(&st) == 0, "intermediate passes do not publish");
+    }
+    ck(rb_dpg_note_pass(&st) == 1 && st.phy_pass == 256u, "256th pass publishes");
 }
 
 static void case_note_and_saturation(void) {
@@ -78,6 +112,7 @@ int dalphy_tests(void) {
     fails = 0;
     case_in_wedge();
     case_should_block();
+    case_note_pass();
     case_note_and_saturation();
     case_publish_due();
     if (fails == 0)
