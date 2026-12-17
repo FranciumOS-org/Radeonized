@@ -768,6 +768,11 @@ $(OUT)/vtcaps: tools/vtcaps.m | $(OUT)
 	      -framework Foundation -framework VideoToolbox -framework CoreMedia \
 	      -framework CoreFoundation
 
+fbprobe: $(OUT)/fbprobe
+$(OUT)/fbprobe: tools/fbprobe.c | $(OUT)
+	clang -O2 -Wall -Werror -o $@ $< \
+	      -framework IOKit -framework CoreFoundation
+
 dstream: $(OUT)/RBDisplayStream.app
 $(OUT)/dstream: tools/dstream.m | $(OUT)
 	clang -O2 -Wall -Wextra -Wno-deprecated-declarations -fobjc-arc -o $@ $< \
