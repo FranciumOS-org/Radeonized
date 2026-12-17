@@ -10422,7 +10422,19 @@ static bool rbgpu_dpg_guard(uint32_t reg, uint32_t *outVal) {
     return true;
 }
 
+static uint32_t rbgpu_dpg_remap_read(uint32_t reg) {
+    const uint32_t mapped = rb_dpg_remap_phy_read(g_dpg_armed ? 1u : 0u, reg);
+    if (mapped != reg && rb_dpg_note_remap(&g_dpg)) {
+        if (g_dpg.phy_remap == 1u) {
+            rbgpu_log("3dpg-c: remapping DP-alt status read reg %#x -> %#x", reg, mapped);
+        }
+        rbgpu_diag_set_num("dpg_phy_remap", g_dpg.phy_remap);
+    }
+    return mapped;
+}
+
 static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
+    reg = rbgpu_dpg_remap_read(reg);
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
         return subst;
@@ -10432,6 +10444,7 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
 }
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
+    reg = rbgpu_dpg_remap_read(reg);
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
         return subst;
@@ -10444,8 +10457,12 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     return rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
 }
 static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {
-    uint32_t v = orig_dal_atomr_2pj(ctx, rbgpu_dal_rd_off(reg));
-    rbgpu_dal_ring_note('A', reg, v, __builtin_frame_address(0));   /* 3dr */
+    const uint32_t hwReg = rbgpu_dpg_remap_read(reg);
+    uint32_t v = orig_dal_atomr_2pj(ctx, rbgpu_dal_rd_off(hwReg));
+    if (hwReg != reg && g_dpg.phy_remap <= 4u) {
+        rbgpu_log("3dpg-c: DP-alt read %#x -> %#x returned %#x", reg, hwReg, v);
+    }
+    rbgpu_dal_ring_note('A', hwReg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_atom", &g_dal_r_atom);
     return v;
 }
@@ -11539,6 +11556,7 @@ using t_rbCskPplPowerUp = uint32_t (*)(void *);
 using t_rbCskPplIsSup   = bool (*)(const void *);
 using t_rbCskGpuPanic   = void (*)(void *, const char *, ...);
 using t_rbCskU32Void    = uint32_t (*)(void *);
+using t_rbCskDetLink    = uint32_t (*)(void *, uint32_t, void *);
 
 static t_rbCskPplPowerUp orig_csk_ppl_powerup = nullptr;
 static t_rbCskPplIsSup   orig_csk_ppl_issup   = nullptr;
@@ -11548,6 +11566,19 @@ static t_rbCskU32Void    orig_csk_dalpu       = nullptr;
 static t_rbCskU32Void    orig_csk_det         = nullptr;
 static t_rbCskU32Void    orig_csk_boot        = nullptr;
 static t_rbCskU32Void    orig_csk_agdc        = nullptr;
+static t_rbCskDetLink    orig_csk_detlink     = nullptr;
+
+static uint32_t      g_det_calls      = 0u;
+static uint32_t      g_det_conn_mask  = 0u;
+static uint32_t      g_det_edid_mask  = 0u;
+static uint32_t      g_det_last_sig   = 0u;
+
+static void rbgpu_det_publish(void) {
+    rbgpu_diag_set_num("det_calls",     g_det_calls);
+    rbgpu_diag_set_num("det_conn_mask", g_det_conn_mask);
+    rbgpu_diag_set_num("det_edid_mask", g_det_edid_mask);
+    rbgpu_diag_set_num("det_last_sig",  g_det_last_sig);
+}
 
 static uint32_t      g_csk_ppl_armed  = 0;
 static uint32_t      g_csk_ppl_calls  = 0;
@@ -11750,6 +11781,47 @@ static uint32_t hooked_csk_agdc(void *self) {
         self, orig_csk_agdc, &g_csk_pu.agdcE, &g_csk_pu.agdcD, &g_csk_pu.agdcRet);
 }
 
+/* 3det: read-only per-link telemetry on AMDRadeonX6000_AmdLink::detectLink. */
+static uint32_t hooked_csk_detlink(void *self, uint32_t reason, void *outStatus) {
+    const uint32_t ret = orig_csk_detlink(self, reason, outStatus);
+    g_det_calls++;
+    uint32_t linkId = 0xffffffffu;
+    uint32_t conn   = 0u;
+    uint32_t sig    = 0u;
+    uint32_t edidOk = 0u;
+    if (reinterpret_cast<uint64_t>(self) >= RB_DALRING_KALLOC_FLOOR) {
+        static const uint8_t kEdidHdr[8] = {
+            0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u
+        };
+        const uint8_t *base = reinterpret_cast<const uint8_t *>(self);
+        linkId = *reinterpret_cast<const uint32_t *>(base + 0x18u);
+        conn   = *reinterpret_cast<const uint8_t  *>(base + 0x54u) & 1u;
+        sig    = *reinterpret_cast<const uint32_t *>(base + 0x58u);
+        edidOk = 1u;
+        for (uint32_t i = 0u; i < 8u; i++) {
+            if (base[0x60u + i] != kEdidHdr[i]) {
+                edidOk = 0u;
+                break;
+            }
+        }
+        if (linkId < 32u) {
+            if (conn != 0u)
+                g_det_conn_mask |= (1u << linkId);
+            if (edidOk != 0u)
+                g_det_edid_mask |= (1u << linkId);
+        }
+        if (sig != 0u)
+            g_det_last_sig = sig;
+    }
+    if (g_det_calls <= 16u || (g_det_calls & 0xffu) == 0u)
+        rbgpu_det_publish();
+    if (g_det_calls <= 16u) {
+        rbgpu_log("3det: AmdLink::detectLink #%u link=%u reason=%u ret=%#x conn=%u sig=%#x edid=%u",
+                  g_det_calls, linkId, reason, ret, conn, sig, edidOk);
+    }
+    return ret;
+}
+
 /* Kept noinline so processX6000FB stays within kernel -Wframe-larger-than=1024. */
 __attribute__((noinline))
 static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
@@ -11854,6 +11926,22 @@ static void rbgpu_csk_apply(KernelPatcher &patcher, size_t id,
         rbgpu_log("3ext-k: FAILED to route powerUp() stage localizer");
     }
     rbgpu_csk_pu_publish();
+
+    /* 3det: optional per-link detect telemetry, routed separately from cskPu. */
+    g_det_calls     = 0u;
+    g_det_conn_mask = 0u;
+    g_det_edid_mask = 0u;
+    g_det_last_sig  = 0u;
+    rbgpu_det_publish();
+    KernelPatcher::RouteRequest detReq(
+        "__ZN22AMDRadeonX6000_AmdLink10detectLinkE17AmdFbDetectReasonP18DetectedLinkStatus",
+        hooked_csk_detlink, orig_csk_detlink);
+    if (patcher.routeMultiple(id, &detReq, 1, address, size)) {
+        rbgpu_log("3det: routed AmdLink::detectLink telemetry");
+    } else {
+        patcher.clearError();
+        rbgpu_log("3det: FAILED to route AmdLink::detectLink telemetry");
+    }
 
     /* nopu apply-time decision, from the same function the hook calls. Published
      * with its code even when disarmed, so a boot without the arm reads
@@ -12097,6 +12185,7 @@ static void rbgpu_dpg_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("dpg_rvr_routed", 0);
     rbgpu_diag_set_num("dpg_hits",     0);
     rbgpu_diag_set_num("dpg_phy_pass", 0);
+    rbgpu_diag_set_num("dpg_phy_remap", 0);
     rbgpu_diag_set_num("dpg_first",    0);
     rbgpu_diag_set_num("dpg_distinct", 0);
     rbgpu_daw_seed();

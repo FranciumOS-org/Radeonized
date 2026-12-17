@@ -108,6 +108,45 @@ static void case_publish_due(void) {
     ck(rb_dpg_publish_due(257u, 0) == 0, "not due on hits == 257 without new");
 }
 
+static void case_remap_phy_read(void) {
+    static const uint32_t untouched[] = {
+        0x5e06u, 0x5edeu, 0x6166u,
+        0x5fb5u, 0x5fb7u,
+        0x608du, 0x608fu,
+        0x5deeu, 0x501cu,
+    };
+
+    ck(rb_dpg_remap_phy_read(0u, 0x5fb6u) == 0x5fb6u, "disarmed does not remap 0x5fb6");
+    ck(rb_dpg_remap_phy_read(0u, 0x608eu) == 0x608eu, "disarmed does not remap 0x608e");
+
+    ck(rb_dpg_remap_phy_read(1u, 0x5fb6u) == 0x6233u, "armed remaps RDPCSTX2 0x5fb6 -> RDPCSPIPE0 0x6233");
+    ck(rb_dpg_remap_phy_read(1u, 0x608eu) == 0x630bu, "armed remaps RDPCSTX3 0x608e -> RDPCSPIPE1 0x630b");
+
+    ck(rb_dpg_remap_phy_read(1u, 0x6233u) == 0x6233u, "remap is idempotent on 0x6233");
+    ck(rb_dpg_remap_phy_read(1u, 0x630bu) == 0x630bu, "remap is idempotent on 0x630b");
+
+    ck(rb_dpg_should_block(1u, 0x6233u) == 0, "remapped target 0x6233 passes wedge guard");
+    ck(rb_dpg_should_block(1u, 0x630bu) == 0, "remapped target 0x630b passes wedge guard");
+
+    for (unsigned i = 0; i < sizeof(untouched) / sizeof(untouched[0]); i++) {
+        ck(rb_dpg_remap_phy_read(1u, untouched[i]) == untouched[i],
+           "untouched register stays unchanged on remap");
+    }
+}
+
+static void case_note_remap(void) {
+    rb_dpg_state_t st;
+    memset(&st, 0, sizeof(st));
+
+    ck(rb_dpg_note_remap(NULL) == 0, "NULL state refused on note_remap");
+    ck(rb_dpg_note_remap(&st) == 1 && st.phy_remap == 1u, "first remap publishes");
+    ck(rb_dpg_note_remap(&st) == 0 && st.phy_remap == 2u, "second remap does not publish");
+    for (uint32_t i = 3u; i < 256u; i++) {
+        ck(rb_dpg_note_remap(&st) == 0, "intermediate remaps do not publish");
+    }
+    ck(rb_dpg_note_remap(&st) == 1 && st.phy_remap == 256u, "256th remap publishes");
+}
+
 int dalphy_tests(void) {
     fails = 0;
     case_in_wedge();
@@ -115,6 +154,8 @@ int dalphy_tests(void) {
     case_note_pass();
     case_note_and_saturation();
     case_publish_due();
+    case_remap_phy_read();
+    case_note_remap();
     if (fails == 0)
         printf("dalphy: ok\n");
     return fails;
