@@ -671,7 +671,15 @@ private:
      * own gate rather than inherited. */
     bool               blArmed;
     bool               blReady;
-    uint32_t           blRefuse;      /* 0 = set up; else why we will not write */
+    /* 0 = set up; else why we will not write. The codes (values in rb_backlight.h):
+     *   1 not armed           2 no PCI provider     3 no BAR5 map
+     *   4 aperture too short  5 OTG0 master-enable clear (refusal 5 is gate 1)
+     *   6 rb_bl_can_control refused (PWM off, or period zero)
+     *   7 DEAD: an all-ones PWRSEQ0 read (3dre-b). Refused before the first store.
+     *   8 unused.   9 the DCN deny list (blSetup gate 3).
+     * Set by blSetup() and by blSetLevel(); blSetLevel's refusals are sticky,
+     * as 6 always was. */
+    uint32_t           blRefuse;
     IOMemoryMap       *blMap;
     volatile uint32_t *blRegs;
     uint32_t           blOtgCtl;      /* gate 1, published either way */
@@ -1080,6 +1088,7 @@ private:
     uint64_t           blSets;
     uint64_t           blGets;
     uint64_t           blPendTimeouts;
+    uint64_t           blDeadReads;   /* 3dre-b: reads of all-ones on the BL block */
     uint64_t           blParmAdds;    /* times we appended 'brig' to 'parm' */
     /* 2xy: -rbgpufbbuiltin, the System Settings slider. Separately armed from
      * -rbgpufbbacklight because it changes which IODisplay subclass matches

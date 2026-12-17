@@ -165,6 +165,36 @@ int backlight_tests(void)
            ((uint32_t)'s' << 8) | (uint32_t)'c') == 0x62677363u);
     }
 
+
+    /* --- 3i (3dre-b): an all-ones read is "the block did not answer", not
+     * "everything set". After powerUp BL_PWM_CNTL, BL_PWM_PERIOD_CNTL and
+     * BL_PWM_GRP1_REG_LOCK read 0xFFFFFFFF. An all-ones CNTL has PWM_EN set and
+     * a non-zero period, so the gate in section 3d ACCEPTED it: that is the
+     * defect these cases pin. */
+    A(rb_bl_dead(0xffffffffu) == 1);
+    A(rb_bl_dead(0xfffffffeu) == 0);     /* one bit clear is a value */
+    A(rb_bl_dead(0u) == 0);
+    A(rb_bl_can_control(0xffffffffu, BL_PERIOD_MEASURED) == 0);   /* all-ones CNTL */
+    A(rb_bl_can_control(BL_CNTL_MEASURED, 0xffffffffu) == 0);     /* all-ones PERIOD */
+    A(rb_bl_can_control(0xffffffffu, 0xffffffffu) == 0);
+    /* and the normal values are still accepted, including the neighbours of
+     * all-ones, so the refusal is exact and not a blanket one. */
+    A(rb_bl_can_control(BL_CNTL_MEASURED, BL_PERIOD_MEASURED) == 1);
+    A(rb_bl_can_control(0xfffffffeu, BL_PERIOD_MEASURED) == 1);
+    A(rb_bl_can_control(BL_CNTL_MEASURED, 0xfffffffeu) == 1);
+    /* the pre-write decision: codes, not bools (rule 14). */
+    A(RB_BL_REFUSE_DEAD == 7u);
+    A(RB_BL_REFUSE_GATE == 6u);
+    A(rb_bl_set_gate(BL_CNTL_MEASURED, BL_PERIOD_MEASURED, BL_LOCK_MEASURED) == RB_BL_REFUSE_OK);
+    A(rb_bl_set_gate(0xffffffffu, BL_PERIOD_MEASURED, BL_LOCK_MEASURED) == RB_BL_REFUSE_DEAD);
+    A(rb_bl_set_gate(BL_CNTL_MEASURED, 0xffffffffu, BL_LOCK_MEASURED) == RB_BL_REFUSE_DEAD);
+    A(rb_bl_set_gate(BL_CNTL_MEASURED, BL_PERIOD_MEASURED, 0xffffffffu) == RB_BL_REFUSE_DEAD);
+    /* ORDER: an all-ones CNTL is DEAD (7), not GATE (6), though the gate would
+     * refuse it too. The dead check must come first or the finding is lost. */
+    A(rb_bl_set_gate(0xffffffffu, 0xffffffffu, 0xffffffffu) == RB_BL_REFUSE_DEAD);
+    A(rb_bl_set_gate(BL_CNTL_MEASURED & ~RB_BL_CNTL_PWM_EN, BL_PERIOD_MEASURED,
+                     BL_LOCK_MEASURED) == RB_BL_REFUSE_GATE);
+    A(rb_bl_set_gate(BL_CNTL_MEASURED, 0x000c0000u, BL_LOCK_MEASURED) == RB_BL_REFUSE_GATE);
 #undef A
     printf("backlight: 2os's 22784 reproduced by Linux's formula, gate, "
            "round trip, clamp and the derived 'brig'%s\n",

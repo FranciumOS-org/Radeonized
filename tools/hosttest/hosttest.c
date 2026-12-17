@@ -55,6 +55,7 @@ int csvstages_tests(void);   /* 3ext-f */
 int smufast_tests(void);      /* 3smf */
 int nowait_tests(void);       /* 3nwt */
 int dalring_tests(void);      /* 3dr */
+int dalregress_tests(void);  /* 3dre */
 int clfilter_tests(void);    /* 3ext-n */
 int dmubscr_tests(void);     /* 3dmc-c */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
@@ -917,6 +918,7 @@ int main(int argc, char **argv)
     failures += smufast_tests();     /* 3smf */
     failures += nowait_tests();      /* 3nwt */
     failures += dalring_tests();     /* 3dr */
+    failures += dalregress_tests();  /* 3dre */
     failures += clfilter_tests();    /* 3ext-n */
     failures += dmubscr_tests();     /* 3dmc-c */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */

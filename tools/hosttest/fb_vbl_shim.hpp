@@ -261,6 +261,7 @@ public:
     uint64_t blSets=0;            /* 2xs */
     uint64_t blGets=0;            /* 2xs */
     uint64_t blPendTimeouts=0;    /* 2xs */
+    uint64_t blDeadReads=0;       /* 3dre-b */
     uint64_t blParmAdds=0;        /* 2xs */
     bool     blBuiltIn=false;     /* 2xy */
     uint64_t blFlagsGets=0;       /* 2xy */
