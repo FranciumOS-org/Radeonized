@@ -74720,3 +74720,30 @@ generic wait (callers clean the stack and do not use its return).
 **Prediction recorded before the boot.** With `-rbgpudalusbc` removed (arguments only, no rebuild): `clk_links` 6, `csk_pu_ret` 0, `csk_det_calls` 1 or more. If `csk_pu_ret` stays 0xE00002BC the mechanism is dead and the failing step is elsewhere in powerUp. A correct filter, if the unfiltered run works, has to give the kept link its original id, not remove the filter's effect on the eDP link.
 
 **Not done.** No journal-grade measurement of the noise. Diag table 983 of 1024 in boot F: raise RBGPU_MAX_DIAGS before adding keys. Writes still are not passed through (`dal_passed` 0, `dal_writes` 551, `dal_w_atom` 256 dropped), so even a clean powerUp cannot release PHY2; passing them is the user's decision (the DAL's SMU message ids match SMU13 numbering).
+
+## 3dpg (2026-12-17): RDPCS wedge-band read guard (0x5de8..0x624e), OTG0 probe offset fix, and static DAL hook signatures
+
+**Boot 155820 forensic root cause (`20261217-155820-312`, plugin `69FF679A`, framebuffer `BA865AE1`).**
+- `RBAMDFramebuffer::publishVBLState()` only ran once at `+11.6s` (`RBFBPciN 1`) and did not resample until WindowServer opened the framebuffer at `+43.6s` (`S02 -> S03`, `RBFBPciN 1 -> 13`), so `S00..S02`'s `RBFBOtgLive0=70145` was stale from `+11.6s`.
+- Exact death moment in `dmesg-full-20s.txt`: at `21.2282s` (`setupBootWatermarks #1`), `0x3a00=0x1f040`, `0x39ff=0xf8`, `0x39cc=0x8a2`, `0x3aeb=0xe0000a64` all read alive. The first 422 `readValidateReg32` calls (through `dc_create`, `dmub_srv_hw_init`, `dccg2_get_dccg_ref_freq`, `hubbub2_get_dchub_ref_freq`, `DAL wA #146/#147`) return zero `0xFFFFFFFF` values. Between `21.234173s` and `21.239426s` (5.25 ms bus timeout), `0xc0aa498` (`0xc0aa530` inside `dcn30_init_hw`) issues read #423 at byte offset `vhs_first_reg=96184` (`0x177b8` = dword **`0x5dee`** = `0x34c0 + 0x292e`, Navi21 `DPCSTX_DEBUG_CONFIG`, an undefined offset on DCN 3.1.2 inside `RB_DCIO_WEDGE_LO..HI` `[0x2928..0x2d8e]`). That read wedges the DCN register fabric: canary `0x501c` (`mmOTG0_OTG_MASTER_EN`) reads `0xFFFFFFFF` immediately afterward (`dal_tr15`, `vhs_canraw=0xffffffff`), 344 of the next 345 reads return `0xFFFFFFFF` (`vhs_eq=344` at `S00`), and `setupBootWatermarks #2` (`0xbfa18f9`, read idx `1234..1241`) captures `dre_rg0..7` (`0x39c9, 0x3a00, 0x39ff, 0x39ca, 0x39cb, 0x39cc, 0x39cd, 0x3aeb`). Non-DCN MMIO (`0x17644=0x78587459`, `0x17648=0x7c516051`, `0xdae0=0`) and PCI config (`RBFBPci*`) remain alive.
+
+**Disassembly of `build/re/AMDRadeonX6000Framebuffer` (`F527F501-CD46-34D0-AEB3-C8E5C8ADF2C8`).**
+- `AmdRegisterAccess::hwReadReg32` (`0xbf70c4e`), `readValidateReg32` (`0xbf70cc8`), and `writeReg32` (`0xbf70bda`) all shift `%esi << 2` and access `*(m_mmRegBase + reg * 4)` using **absolute BAR5 dword offsets**. `readValidateReg32` indexes `m_mmRegBase` directly without calling `hwReadReg32`.
+- All write helpers (`writeReg32` 4-arg, `writeRegList`, `writeIndirectReg`, `writeFrameBuffer32`, `AmdMCILHelper::AppleMcilRegWrite`) dispatch via vtable `+0x138` (`writeReg32`); no unhooked BAR5 write path exists (`dal_passed == 0`).
+- `AmdDeviceMemoryManagerNavi2::intializeReservedVram` (`0xbfa6d84`) maps selector `0xe` (DMUB) at `BAR0 + 0x400000` (1 MB), separate from the pre-OS DMCUB carve-out at `0x1fe00000` (`RBFBDmubRingFbOff=0x1fe40000`), ruling out DMCUB overwrite.
+- `AmdDalHelper::dalAtomReadRegister32` (`0xbf9e22e`), `dalAtomWriteRegister32` (`0xbf9e244`), `AmdBiosParserHelper::readReg32` (`0xbf6b714`), and `AmdBiosParserHelper::writeReg32` (`0xbf6b72c`) are **static** methods (`ctx` in `%rdi`, no `this`). Earlier hooks declared an extra `void *self`, shifting `reg`/`val`.
+- `RB_DPR_OTG0_DW` in `src/common/rb_dalregress.h` was `0x1b41u` (relative) instead of `0x5001u` (`0x34c0 + 0x1b41`), causing `3dre-b` to probe dword `0x1b41` (read `0`) instead of `OTG0_CONTROL` (`0x11201`).
+
+**Changes (`3dpg`).**
+- `src/common/rb_dalphy.h`: pure C wedge-band read guard (`[0x5de8..0x624e]`, substitution `0`, up to 16 distinct hits recorded).
+- `src/common/rb_dalregress.h`: `RB_DPR_OTG0_DW` `0x1b41u -> 0x5001u` (`OTG0_CONTROL` absolute BAR5 dword).
+- `src/plugin/kern_start.cpp`: guard `hooked_dal_hwr_2pj` and new `hooked_dal_rvr` (`__ZN32AMDRadeonX6000_AmdRegisterAccess17readValidateReg32Ej`, installed in `__attribute__((noinline))` `rbgpu_dpg_apply` to keep `processX6000FB` under 1024 B stack); default-on with `-rbgpudal` (`-rbgpunodalphyguard` disarms); fixed 4 static DAL hook signatures (`atomr`, `atomw`, `biosr`, `biosw`). Note `hooked_dal_biosr_2pj` does not pass `reg` through `rbgpu_dal_rd_off` since `AmdBiosParserHelper::readReg32` shifts byte->dword before calling `readValidateReg32` (guarded at `hooked_dal_rvr`).
+- `tools/hosttest/dalphy_test.c`, `tools/hosttest/dalregress_test.c`, `tools/hosttest/hosttest.c`, `Makefile`: host tests for `rb_dalphy.h` boundaries/arming/dedup/saturation/publish and updated `RB_DPR_OTG0_DW` assertions.
+
+**Verified.**
+- `make hosttest` (with ASan+UBSan enabled, `SAN_OK=1`): `dalregress: ok`, `dalphy: ok`, `hosttest: all passed`; `agdc_lookup_test`, `otg_kernel_test`, `fb_vbl_test` all passed.
+- Rule 48 break-it sweep on `src/common/rb_dalphy.h` (6 mutations: `M1_lo_gt`, `M2_hi_lt`, `M3_armed`, `M4_recn`, `M5_pub1`, `M6_null`): 6/6 failed build or hosttest/UBSan as expected; clean tree re-tested and passed.
+- `make plugin`: UUID `A949639B-3826-3137-A0DA-EAE2D617B846`; `kmutil libraries -p`: 0 from `SystemKernelExtensions.kc`; `Info.plist` `IOGraphicsFamily`: 0; `nm -u` forbidden symbols: 0. Not yet loaded on hardware.
+
+**Pre-boot predictions (next armed boot with current DAL args).**
+`dpg_armed=1`, `dpg_rvr_routed=1`, `dpg_hits >= 1`, `dpg_first=24046` (`0x5dee`), `dpr_last_ok_val=70145` (`0x11201`), `dpr_dead_n=0`, `dre_regs=0`, `vhs_canfix=0`, `RBFBOtgLive0=70145`, `RBFBBlDeadReads=0`.
