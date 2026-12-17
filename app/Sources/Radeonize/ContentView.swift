@@ -120,13 +120,38 @@ struct ContentView: View {
 
     private var releaseSection: some View {
         Section("Radeonized release") {
+            switch model.embeddedState {
+            case .present(let built):
+                Text("Using the release built into this app (\(built.tag)). Nothing is downloaded.")
+                    .foregroundStyle(.secondary)
+            case .damaged(let why):
+                Label("The release built into this app cannot be used: \(why).",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            case .absent:
+                EmptyView()
+            }
+
             if let release = model.release {
                 LabeledContent("Verified version", value: release.tag)
-            } else {
+            } else if case .absent = model.embeddedState {
                 Text("Not downloaded yet.").foregroundStyle(.secondary)
             }
-            Button("Download and verify latest release") {
-                Task { await model.fetchRelease() }
+
+            if case .absent = model.embeddedState {
+                Button("Download and verify latest release") {
+                    Task { await model.fetchRelease() }
+                }
+            } else {
+                // Secondary on purpose: the release built into the app is the default, and
+                // this is the only control that contacts GitHub.
+                Button("Check online for a newer release") {
+                    Task { await model.fetchRelease() }
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                Text("Needs a network connection. Only this button contacts GitHub.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
