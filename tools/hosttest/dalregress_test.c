@@ -464,9 +464,9 @@ static void case_probe_first_dead(void) {
 /* ---- 3dre-b: the probe argument (P9) and its formatting ------------------- */
 static void case_probe_arg(void) {
     uint32_t a = 0xdeadu;
-    ck(rb_dpr_arg(RB_DPR_UNITS_DWORD, RB_DPR_OTG0_DW, &a) == RB_DPR_ARG_OK && a == 0x1b41u,
+    ck(rb_dpr_arg(RB_DPR_UNITS_DWORD, RB_DPR_OTG0_DW, &a) == RB_DPR_ARG_OK && a == 0x5001u,
        "dword units pass the offset (P9)");
-    ck(rb_dpr_arg(RB_DPR_UNITS_BYTE, RB_DPR_OTG0_DW, &a) == RB_DPR_ARG_OK && a == 0x6d04u,
+    ck(rb_dpr_arg(RB_DPR_UNITS_BYTE, RB_DPR_OTG0_DW, &a) == RB_DPR_ARG_OK && a == 0x14004u,
        "byte units pass the offset shifted by 2 (P9)");
     ck(rb_dpr_arg(0u, RB_DPR_OTG0_DW, &a) == RB_DPR_ARG_UNITS && a == 0u,
        "unknown units are refused with arg 0 (rule 14)");

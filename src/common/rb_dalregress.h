@@ -99,7 +99,7 @@
 /* 3dre-b probe. Every value here is a dword or a count, never an address. */
 #define RB_DPR_EVERY         4u          /* probe on every 4th hooked read     */
 #define RB_DPR_CTX           RB_DRE_RING /* ops kept before a DEAD sighting    */
-#define RB_DPR_OTG0_DW    0x1b41u        /* OTG0_CONTROL, dword, BASE_IDX 2 (rb_regs.h) */
+#define RB_DPR_OTG0_DW    0x5001u        /* OTG0_CONTROL, absolute BAR5 dword (0x34c0 + 0x1b41) */
 #define RB_DPR_NONE       0xffffffffu    /* dpr_first_dead_idx when no sighting */
 #define RB_DPR_BY_HOOK       1u          /* first DEAD seen from the DAL hook   */
 #define RB_DPR_BY_PERIODIC   2u          /* RESERVED: the periodic path is not built (see the kext) */

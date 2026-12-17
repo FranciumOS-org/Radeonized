@@ -33,6 +33,7 @@
 #include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
+#include "rb_dalphy.h"    /* 3dpg: RDPCS/DPCS wedge-band read guard */
 
 #ifndef RB_HWID_MP1
 #define RB_HWID_MP1 1
@@ -10027,12 +10028,14 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
 static uint64_t g_dal_r_hw = 0, g_dal_r_atom = 0, g_dal_r_bios = 0;
 static uint64_t g_dal_w_atom = 0, g_dal_w_bios = 0;
 
-using t_rbDalHwR  = uint32_t (*)(void *, uint32_t);
-using t_rbDalAtomR = uint32_t (*)(void *, void *, uint32_t);
-using t_rbDalAtomW = void     (*)(void *, void *, uint32_t, uint32_t);
-using t_rbDalBiosR = uint32_t (*)(void *, void *, uint32_t);
-using t_rbDalBiosW = void     (*)(void *, void *, uint32_t, uint32_t);
-static t_rbDalHwR   orig_dal_hwr_2pj  = nullptr;
+using t_rbDalHwR   = uint32_t (*)(void *, uint32_t);
+using t_rbDalRvr   = uint32_t (*)(void *, uint32_t);
+using t_rbDalAtomR = uint32_t (*)(void *, uint32_t);
+using t_rbDalAtomW = void     (*)(void *, uint32_t, uint32_t);
+using t_rbDalBiosR = uint32_t (*)(void *, uint32_t);
+using t_rbDalBiosW = void     (*)(void *, uint32_t, uint32_t);
+static t_rbDalHwR   orig_dal_hwr_2pj   = nullptr;
+static t_rbDalRvr   orig_dal_rvr       = nullptr;
 static t_rbDalAtomR orig_dal_atomr_2pj = nullptr;
 static t_rbDalAtomW orig_dal_atomw_2pj = nullptr;
 static t_rbDalBiosR orig_dal_biosr_2pj = nullptr;
@@ -10260,7 +10263,49 @@ static uint32_t rbgpu_vhs_canary(void *self, uint32_t reg, uint32_t v) {
     return out;
 }
 
+/* 3dpg: RDPCS/DPCS wedge-band read guard (rb_dalphy.h). Blocks DAL reads
+ * into [0x5de8..0x624e] (e.g. DPCSTX_DEBUG_CONFIG 0x5dee) before they touch
+ * hardware, returning RB_DPG_SUBST instead of letting the read wedge DCN. */
+static bool           g_dpg_armed = false;
+static rb_dpg_state_t g_dpg;
+
+static void rbgpu_dpg_publish(int isNew, uint32_t prevDistinct) {
+    rbgpu_diag_set_num("dpg_hits",     g_dpg.hits);
+    rbgpu_diag_set_num("dpg_first",    g_dpg.first_reg);
+    rbgpu_diag_set_num("dpg_distinct", g_dpg.distinct);
+    if (isNew && prevDistinct < RB_DPG_REC_N) {
+        char key[16];
+        snprintf(key, sizeof(key), "dpg_r%u", prevDistinct);
+        rbgpu_diag_set_num(key, g_dpg.regs[prevDistinct]);
+    }
+}
+
+static bool rbgpu_dpg_guard(uint32_t reg, uint32_t *outVal) {
+    if (!rb_dpg_should_block(g_dpg_armed ? 1u : 0u, reg))
+        return false;
+    const uint32_t prevDistinct = g_dpg.distinct;
+    const int isNew = rb_dpg_note(&g_dpg, reg);
+    if (g_dpg.hits == 1u) {
+        rbgpu_log("3dpg: blocked wedge-band read reg %#x -> returning %#x (first hit)",
+                  reg, RB_DPG_SUBST);
+    }
+    if (rb_dpg_publish_due(g_dpg.hits, isNew))
+        rbgpu_dpg_publish(isNew, prevDistinct);
+    *outVal = RB_DPG_SUBST;
+    return true;
+}
+
+static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
+    uint32_t subst = 0;
+    if (rbgpu_dpg_guard(reg, &subst))
+        return subst;
+    return orig_dal_rvr(self, rbgpu_dal_rd_off(reg));
+}
+
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
+    uint32_t subst = 0;
+    if (rbgpu_dpg_guard(reg, &subst))
+        return subst;
     uint32_t v = orig_dal_hwr_2pj(self, rbgpu_dal_rd_off(reg));
     rbgpu_dal_ring_note('r', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_hw", &g_dal_r_hw);
@@ -10269,31 +10314,31 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     rbgpu_dal_trace('r', reg, v);
     return rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
 }
-static uint32_t hooked_dal_atomr_2pj(void *self, void *ctx, uint32_t reg) {
-    uint32_t v = orig_dal_atomr_2pj(self, ctx, rbgpu_dal_rd_off(reg));
+static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {
+    uint32_t v = orig_dal_atomr_2pj(ctx, rbgpu_dal_rd_off(reg));
     rbgpu_dal_ring_note('A', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_atom", &g_dal_r_atom);
     return v;
 }
-static void hooked_dal_atomw_2pj(void *self, void *ctx, uint32_t reg, uint32_t val) {
+static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_count("dal_w_atom", &g_dal_w_atom);
     rbgpu_dal_record(reg, val, "A", __builtin_frame_address(0));
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, &use))
-        orig_dal_atomw_2pj(self, ctx, use, val);
+        orig_dal_atomw_2pj(ctx, use, val);
 }
-static uint32_t hooked_dal_biosr_2pj(void *self, void *ctx, uint32_t reg) {
-    uint32_t v = orig_dal_biosr_2pj(self, ctx, rbgpu_dal_rd_off(reg));
+static uint32_t hooked_dal_biosr_2pj(void *ctx, uint32_t reg) {
+    uint32_t v = orig_dal_biosr_2pj(ctx, reg);
     rbgpu_dal_ring_note('B', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_bios", &g_dal_r_bios);
     return v;
 }
-static void hooked_dal_biosw_2pj(void *self, void *ctx, uint32_t reg, uint32_t val) {
+static void hooked_dal_biosw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_count("dal_w_bios", &g_dal_w_bios);
     rbgpu_dal_record(reg, val, "B", __builtin_frame_address(0));
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, &use))
-        orig_dal_biosw_2pj(self, ctx, use, val);
+        orig_dal_biosw_2pj(ctx, use, val);
 }
 
 static uint32_t hooked_dal_r3_2pi(void *self, uint32_t reg, uint32_t a, uint8_t b) {
@@ -11908,6 +11953,34 @@ static void rbgpu_vhs_apply(KernelPatcher &patcher, size_t id,
     }
 }
 
+/* 3dpg: seed dpg_* diag keys and route readValidateReg32 out of processX6000FB's
+ * stack frame (-Wframe-larger-than=1024). */
+__attribute__((noinline))
+static void rbgpu_dpg_apply(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size) {
+    rbgpu_diag_set_num("dpg_armed", g_dpg_armed ? 1 : 0);
+    rbgpu_diag_set_num("dpg_rvr_routed", 0);
+    rbgpu_diag_set_num("dpg_hits", 0);
+    rbgpu_diag_set_num("dpg_first", 0);
+    rbgpu_diag_set_num("dpg_distinct", 0);
+    for (uint32_t i = 0; i < RB_DPG_REC_N; i++) {
+        char dpgKey[16];
+        snprintf(dpgKey, sizeof(dpgKey), "dpg_r%u", i);
+        rbgpu_diag_set_num(dpgKey, 0);
+    }
+    KernelPatcher::RouteRequest rvr(
+        "__ZN32AMDRadeonX6000_AmdRegisterAccess17readValidateReg32Ej",
+        hooked_dal_rvr, orig_dal_rvr);
+    const bool rvrOk = patcher.routeMultiple(id, &rvr, 1, address, size);
+    if (!rvrOk) {
+        patcher.clearError();
+        rbgpu_log("3dpg: FAILED to route readValidateReg32");
+    } else {
+        rbgpu_log("3dpg: routed readValidateReg32");
+    }
+    rbgpu_diag_set_num("dpg_rvr_routed", rvrOk ? 1 : 0);
+}
+
 /* 3nwt: the opt-in early stop of Apple's register waits in
  * AMDRadeonX6000Framebuffer (-rbgpudalnowait). The patterns, the windows, the
  * plan and every refusal code live in src/common/rb_nowait.h; this file scans
@@ -12181,6 +12254,8 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_str("dpr_first_dead_ctx0", "");
     rbgpu_diag_set_str("dpr_first_dead_ctx1", "");
     rbgpu_diag_set_str("dpr_first_dead_ctx2", "");
+
+    rbgpu_dpg_apply(patcher, id, address, size);
 
     KernelPatcher::RouteRequest ga(
         "__ZN29AMDRadeonX6000_AmdGpuWrangler24vendor_doDeviceAttributeEjPmmS0_S0_P25IOExternalMethodArguments",
@@ -13361,6 +13436,9 @@ void RGPU::init() {
     g_dal_on = checkKernelArgument("-rbgpudal");
     rbgpu_log("2ph: DAL dry run %s (records and DROPS every register write)",
               g_dal_on ? "ARMED by -rbgpudal" : "off (add -rbgpudal)");
+    g_dpg_armed = g_dal_on && !checkKernelArgument("-rbgpunodalphyguard");
+    rbgpu_log("3dpg: RDPCS/DPCS wedge-band read guard [%#x..%#x] %s (-rbgpunodalphyguard disarms)",
+              RB_DPG_ABS_LO, RB_DPG_ABS_HI, g_dpg_armed ? "ARMED" : "off");
     g_dal_pass = checkKernelArgument("-rbgpudalpass");
     char encbuf[12] = {};
     if (PE_parse_boot_argn("rbgpudalenc", encbuf, sizeof(encbuf)) && encbuf[0]) {
