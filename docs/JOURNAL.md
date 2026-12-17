@@ -74816,3 +74816,16 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 
 **Pre-boot predictions (next armed boot with same DAL + `-rbgpudalaux2` boot-args; `-rbgpudalpass` OFF).**
 `dpg_phy_remap > 0`, `3dpg-c: DP-alt read 0x5fb6 -> 0x6233 returned 0x0`, `"Alt mode has timed out"` does NOT fire on Link 2, `dal_aux2_w > 130` and `dal_aux2_r > 280` during `detectAllDisplays()`, and `det_conn_mask` / `det_edid_mask` show whether `dc_link_detect` on Link 2 reads DPCD/EDID and reaches `ATY,Belknap` connector/display creation.
+
+## 3bdp (2026-12-17): boot 180302 results, HEVC decode verdict, and establishBootDisplay's 0xE00002F0 is harmless (static read)
+
+**1. Boot `20261217-180302-316`** (armed 1, arm_why 0, plugin `620280FB`, `-rbgpudalaux2`, `-rbgpudalpass` OFF). Measured: `dpg_phy_remap` 1, `dpg_phy_pass` 1, `dal_aux2_w` 36096, `dal_aux2_r` 70608, `dal_aux2_stat` `0x01000001`, `dal_passed` 36096, `dal_denied` 777, `dal_wall_blk` 2816 (panel 1361, dmcub 1437, phy 15, smu 3), `det_calls` 5, `det_conn_mask` 5 (links 0 and 2), `det_edid_mask` 4 (link 2 only), `det_last_sig` `0x20` (DisplayPort), `csk_pu_ret` 0, `csk_agdc_ret` 0, `csk_boot_ret` `0xE00002F0`, `diag_used` 1085 of 1536.
+
+**2. HEVC (`-rbgpuhevc`), same boot.** Measured with `build/out/vtcaps`: `hevc_gate` 1, `hevc_rb` 3, `hevc_was` 0. `IOGVAHEVCDecode` and `IOGVAHEVCEncode` are `"1"` on the accelerator. `VTIsHardwareDecodeSupported` HEVC is YES (it was NO before the boot-arg); H.264, VP9 and AV1 are NO. Encode: 2 hardware HEVC encoders are LISTED, but a hardware-required HEVC compression session fails with err `-12903`, so listed and working disagree. Not established: why. No user-observed screen-share result yet.
+
+**3. Static read, `AMDRadeonX6000Framebuffer` 25G342.** `AmdRadeonController::establishBootDisplay` (`0xbfa1e20`) returns `0xE00002F0` from either (a) `supportsFeature(0x11)` false on the AmdProjectFeatures at `controller+0x78e8`, or (b) `AmdBootModeParser::getStartUpMode` (`0xbf7aad6`) returning it when byte `+0x328` bit 0 is clear, i.e. `parseEfiBootData` found neither `ATY,EFIBootMode` nor `saved-config` (both measured absent from `ioreg -l` and `nvram -p` in this boot), or (c) a per-display link check, which would log a line. (a) and (b) are not separated. `powerUp` (call at `0xbfa19b6`) IGNORES the return value and goes on to `createAgdc`. So `csk_boot_ret` is not why there is no picture, and nothing shows the dropped writes cause it. This corrects the handoff note that suggested otherwise.
+
+**4. `detectAllDisplays` (`0xbfa1d64`).** It calls `AmdLink::detectLink`, then `AmdLink::commitLinkStatus` (`0xbf9a284`), which only copies the 0x440-byte status into `link+0x8d0`; it notifies nobody. Measured, live `ioreg` in the same boot: `ATY,Belknap@0..4` all have `display-type` NONE and `port-number` -1, `IOFramebufferUserClient` present, and no display child. Not established: how `AmdRadeonFramebuffer` learns of link 2's connection. Next static reads: `getAppleSense` (`0xbf59a4a`), `getAttributeForConnection` (`0xbf8acea`), `enableController` (`0xbf68d94`).
+
+**5. Inferred, not measured.** The 3daw wall blocks DMCUB and PHY-range writes, and journal 3rmb suggests link enable goes through the VBIOS/DMCUB path. So scoped writes behind the current wall may never light the monitor.
+
