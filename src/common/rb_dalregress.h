@@ -13,9 +13,24 @@
  * A register that is never seen is not in the table until its first read, so
  * a first read of DEAD inserts it with valid=0.
  *
- * WHAT IS CAPTURED. The first regression only: the 1-based read index, the
+ * WHAT IS CAPTURED. The first regression in full: the 1-based read index, the
  * register, the last valid value it held, and the RB_DRE_CTX ops before it,
  * oldest first. The regression op itself is NOT in its own context (R8).
+ *
+ * 3dre-b, THE ORDER OF DEATHS. The first regression of each DISTINCT register
+ * is also recorded, in order, up to RB_DRE_RGN (16) records: {reg, read index,
+ * prev}. A register that stays dead regresses on every read, so recording every
+ * regression would fill the 16 slots with one register; recording first-per-
+ * register answers "which block died after which read". `regregs` still counts
+ * all distinct registers; records beyond RB_DRE_RGN are counted by that alone.
+ *
+ * 3dre-b, THE LIVENESS PROBE (rb_dpr_*). The kext reads OTG0_CONTROL through the
+ * same accessor on every RB_DPR_EVERY-th DAL read and asks whether the answer is
+ * DEAD. The pure part decides when a probe runs, refuses a re-entrant one (a
+ * probe whose original read re-enters the hook must not count as a probe), and
+ * records the first DEAD that follows a VALID probe with the DAL ring at that
+ * moment. A dead-from-the-start run is distinguishable from never probed by
+ * dpr_valid_seen.
  *
  * PURE. No kernel calls, no allocation, no locks. The kext supplies the state
  * and the publish; everything that decides is here, so hosttest decides it too
@@ -44,18 +59,50 @@
  *   R11 the formatter refuses to write past outlen (never silent truncation).
  *   R12 the formatter refuses a range beyond ctx_n (never stale ops).
  *   R13 the hex writer prints 0 as "0", not as nothing.
+ *   R14 a regression record's idx is the 1-based read index (not reads - 1).
+ *   R15 a record is made once per DISTINCT register (not per regression).
+ *   R16 the record array is bounded at RB_DRE_RGN; a 17th register does not write past it.
+ *   R17 a record packs reg in the low 32 bits and idx in the high 32, and refuses a wide idx.
+ *   R18 a record's prev is the last valid value of THAT register.
+ *   R19 the table hash spans the whole table (a wrong shift leaves the top slots unreachable).
+ *   P1  a probe runs only on every RB_DPR_EVERY-th read (and never on read 0).
+ *   P2  a re-entrant call while a probe is in flight is refused, not run.
+ *   P3  a refused re-entrant call is not counted as a probe.
+ *   P4  a DEAD probe is a sighting only after a VALID probe (valid_seen).
+ *   P5  the first sighting is kept; a later DEAD does not overwrite it.
+ *   P6  last_ok_idx is the read index of the last NON-DEAD probe only.
+ *   P7  the probe context is the ring, oldest first, min(ring_n, RB_DPR_CTX) ops.
+ *   P8  a self pointer below the kalloc floor is refused before any read.
+ *   P9  the probe argument is the dword offset (units 1) or the offset << 2 (units 2).
+ *   P10 the probe ends (inprobe cleared) on every path that began it.
+ *   P11 first_dead_by records the caller's path, not a constant.
  */
 #ifndef RB_DALREGRESS_H
 #define RB_DALREGRESS_H
 
 #include <stdint.h>
 
-#define RB_DRE_TABLE       128u          /* register slots, power of two       */
-#define RB_DRE_HASH_SHIFT   25u          /* 32 - log2(RB_DRE_TABLE)            */
+/* 3dre-b: 128 -> 1024 slots. The kext state is a static BSS array (about 12 KB),
+ * never on a stack. Every slot costs one linear probe step on a miss, so a full
+ * table makes each unseen register cost 1024 compares; dre_full says when that
+ * happened. */
+#define RB_DRE_TABLE      1024u          /* register slots, power of two       */
+#define RB_DRE_HASH_SHIFT   22u          /* 32 - log2(RB_DRE_TABLE)            */
 #define RB_DRE_RING          8u          /* ops kept, power of two             */
 #define RB_DRE_CTX           6u          /* ops copied into a capture          */
+#define RB_DRE_RGN          16u          /* regression records, in order       */
 #define RB_DRE_DEAD   0xffffffffu        /* what a block that did not answer reads */
 #define RB_DRE_BUFSZ        63u          /* string buffer, NUL included: the ioreg print truncates at 63 */
+#define RB_DRE_RG_REFUSED 0xffffffffffffffffull  /* pack refused: never a record */
+#define RB_DRE_KFLOOR 0xffffff8000000000ull     /* rule 19: kalloc'd objects sit above this */
+
+/* 3dre-b probe. Every value here is a dword or a count, never an address. */
+#define RB_DPR_EVERY         4u          /* probe on every 4th hooked read     */
+#define RB_DPR_CTX           RB_DRE_RING /* ops kept before a DEAD sighting    */
+#define RB_DPR_OTG0_DW    0x1b41u        /* OTG0_CONTROL, dword, BASE_IDX 2 (rb_regs.h) */
+#define RB_DPR_NONE       0xffffffffu    /* dpr_first_dead_idx when no sighting */
+#define RB_DPR_BY_HOOK       1u          /* first DEAD seen from the DAL hook   */
+#define RB_DPR_BY_PERIODIC   2u          /* RESERVED: the periodic path is not built (see the kext) */
 
 enum {
     RB_DRE_OK          = 0,
@@ -88,9 +135,18 @@ typedef struct {
     uint8_t     captured;
 } rb_dre_capture_t;
 
+/* 3dre-b: the first regression of one register, in order of death. */
+typedef struct {
+    uint64_t idx;      /* 1-based read index of the regression                */
+    uint32_t reg;      /* the register the DAL asked for (pre-remap)          */
+    uint32_t prev;     /* the last valid value that register held             */
+} rb_dre_rec_t;
+
 typedef struct {
     rb_dre_slot_t    tab[RB_DRE_TABLE];
     rb_dre_capture_t cap;
+    rb_dre_rec_t     rg[RB_DRE_RGN];  /* first regression of each register, in order */
+    uint32_t         rg_n;         /* records held, 0..RB_DRE_RGN (saturates)  */
     uint64_t         reads;        /* every op passed to rb_dre_note_read     */
     uint64_t         regressions;  /* reads that returned DEAD over a valid   */
     uint64_t         regregs;      /* distinct registers that regressed       */
@@ -162,6 +218,14 @@ static inline int rb_dre_note_read(rb_dre_state_t *st, uint32_t reg, uint32_t va
             if (!s->regressed) {                         /* R5 */
                 s->regressed = 1u;
                 st->regregs++;
+                /* 3dre-b, R14-R16, R18: the order of deaths, first per register. */
+                if (st->rg_n < RB_DRE_RGN) {             /* R16 */
+                    rb_dre_rec_t *r = &st->rg[st->rg_n];
+                    r->idx = st->reads;                  /* R14 */
+                    r->reg = reg;
+                    r->prev = s->last_valid;             /* R18 */
+                    st->rg_n++;
+                }
             }
             if (!st->cap.captured) {                     /* R4 */
                 /* R8: the ring still holds only the ops BEFORE this one. */
@@ -244,6 +308,150 @@ static inline int rb_dre_format_ctx(const rb_dre_capture_t *c, unsigned first,
 overflow:
     out[0] = '\0';
     return RB_DRE_FMT_OVERFLOW;
+}
+
+/* ---- 3dre-b: the order-of-deaths record, as one diag value ---------------- */
+
+/* R17: reg in the low 32 bits, the 1-based read index in the high 32. A real
+ * record has idx >= 1, so 0 is free to mean "none" on a key seeded at install.
+ * A wide index is REFUSED (RB_DRE_RG_REFUSED), never truncated. */
+static inline uint64_t rb_dre_pack(const rb_dre_rec_t *r) {
+    if (r == 0 || r->idx == 0u || r->idx > 0xffffffffull)
+        return RB_DRE_RG_REFUSED;
+    return (r->idx << 32) | (uint64_t)r->reg;
+}
+
+/* ---- 3dre-b: the liveness probe ------------------------------------------ */
+
+/* Units of the DAL's register argument, as rbgpu_dal_allow() declares them:
+ * rbgpudalenc=dword is 1, rbgpudalenc=byte is 2. */
+#define RB_DPR_UNITS_DWORD 1u
+#define RB_DPR_UNITS_BYTE  2u
+
+enum {
+    RB_DPR_SKIP   = 0,   /* not a probe read (P1)                              */
+    RB_DPR_GO     = 1,   /* run the probe; the caller MUST call rb_dpr_end     */
+    RB_DPR_REENT  = 2,   /* a probe is in flight (P2, P3)                      */
+    RB_DPR_NOSELF = 3,   /* self below the kalloc floor (P8)                   */
+};
+
+enum {
+    RB_DPR_ARG_OK    = 0,
+    RB_DPR_ARG_UNITS = 1,   /* units are neither dword nor byte                */
+    RB_DPR_ARG_WIDE  = 2,   /* dw << 2 would not fit in 32 bits                */
+};
+
+typedef struct {
+    uint64_t    n;              /* probes started (GO only)                    */
+    uint64_t    dead_n;         /* probes that read DEAD                       */
+    uint64_t    reent;          /* re-entrant calls refused (not probes)       */
+    uint64_t    selfbad;        /* probe-due calls refused for a bad self      */
+    uint64_t    last_ok_idx;    /* read index of the last NON-DEAD probe; 0 = none */
+    uint32_t    last_ok_val;    /* the value of the last NON-DEAD probe        */
+    uint32_t    valid_seen;     /* 1 once any probe read non-DEAD              */
+    uint64_t    first_dead_idx; /* read index of the first DEAD-after-valid probe; 0 = none */
+    uint32_t    first_dead_by;  /* RB_DPR_BY_*; 0 = none                        */
+    uint32_t    ctx_n;          /* ops in ctx, 0..RB_DPR_CTX                   */
+    rb_dre_op_t ctx[RB_DPR_CTX];   /* the DAL ring at the sighting, oldest first */
+    uint32_t    inprobe;        /* the re-entrancy flag: 1 while a probe runs  */
+} rb_dpr_state_t;
+
+/* P8, rule 19: a self pointer must sit above the kalloc floor and not wrap. */
+static inline int rb_dpr_self_ok(uint64_t self) {
+    return self >= RB_DRE_KFLOOR && self <= (uint64_t)-1 - 0xfffu;
+}
+
+/* P9: the argument the DAL's hwReadReg32 takes for a base-less dword offset.
+ * Dword units pass the offset; byte units pass the byte address (offset << 2).
+ * *arg is written on EVERY outcome, 0 on a refusal (rule 14). */
+static inline int rb_dpr_arg(uint32_t units, uint32_t dw, uint32_t *arg) {
+    if (arg) *arg = 0u;
+    if (units == RB_DPR_UNITS_DWORD) {
+        if (arg) *arg = dw;
+        return RB_DPR_ARG_OK;
+    }
+    if (units == RB_DPR_UNITS_BYTE) {
+        if (dw > (0xffffffffu >> 2))
+            return RB_DPR_ARG_WIDE;
+        if (arg) *arg = dw << 2;
+        return RB_DPR_ARG_OK;
+    }
+    return RB_DPR_ARG_UNITS;
+}
+
+/* Decide whether this hooked read also runs a probe. Call once per DAL read,
+ * AFTER rb_dre_note_read so reads already counts this read. A GO must be paired
+ * with rb_dpr_end. */
+static inline unsigned rb_dpr_begin(rb_dpr_state_t *st, uint64_t reads, int self_ok) {
+    if (reads == 0u || (reads % RB_DPR_EVERY) != 0u)
+        return RB_DPR_SKIP;                                   /* P1 */
+    if (!self_ok) {
+        st->selfbad++;
+        return RB_DPR_NOSELF;                                 /* P8 */
+    }
+    if (st->inprobe) {
+        st->reent++;
+        return RB_DPR_REENT;                                  /* P2, P3 */
+    }
+    st->inprobe = 1u;
+    st->n++;                                                  /* P3: only here */
+    return RB_DPR_GO;
+}
+
+static inline void rb_dpr_end(rb_dpr_state_t *st) {
+    st->inprobe = 0u;                                         /* P10 */
+}
+
+/* Record one probe's value. `by` is the path that ran it (P11). Returns 1 ONLY
+ * on the first DEAD that follows a VALID probe, which is the sighting the kext
+ * logs and captures. The context is the DAL ring at that moment: the caller has
+ * already pushed the read that triggered the probe, so that op is the newest. */
+static inline int rb_dpr_note(rb_dpr_state_t *st, const rb_dre_state_t *dre,
+                              uint64_t read_idx, uint32_t val, uint32_t by) {
+    if (val != RB_DRE_DEAD) {
+        st->last_ok_idx = read_idx;                           /* P6 */
+        st->last_ok_val = val;
+        st->valid_seen = 1u;
+        return 0;
+    }
+    st->dead_n++;
+    if (!st->valid_seen)                                      /* P4 */
+        return 0;
+    if (st->first_dead_idx != 0u)                             /* P5 */
+        return 0;
+    st->first_dead_idx = read_idx;
+    st->first_dead_by = by;                                   /* P11 */
+    uint32_t n = dre->ring_n;                                 /* P7 */
+    if (n > RB_DPR_CTX)
+        n = RB_DPR_CTX;
+    for (uint32_t j = 0; j < n; j++) {
+        st->ctx[j] = dre->ring[(dre->ring_head + RB_DRE_RING - n + j)
+                               & (RB_DRE_RING - 1u)];
+    }
+    st->ctx_n = n;
+    return 1;
+}
+
+/* Publish on the first probe, every 64th, and always on a sighting. Counters
+ * are published periodically, so a reading is stale by design (rule 31). */
+static inline int rb_dpr_publish_due(const rb_dpr_state_t *st, int sighting) {
+    return sighting || st->n == 1u || (st->n & 63u) == 0u;
+}
+
+/* Renders ops [first, first+count) of the probe context, for the diag string
+ * keys. Three ops always fit in the 63-byte value (3 * 18 + 2 = 56 at the worst
+ * width), which is why the kext publishes three keys and not one. */
+static inline int rb_dpr_format_part(const rb_dpr_state_t *st, unsigned first,
+                                     unsigned count, char *out, unsigned outlen) {
+    rb_dre_capture_t c = {0};
+    if (out && outlen)
+        out[0] = '\0';
+    if (count > RB_DRE_CTX || first + count > st->ctx_n)
+        return RB_DRE_FMT_RANGE;
+    for (unsigned j = 0; j < count; j++)
+        c.ctx[j] = st->ctx[first + j];
+    c.ctx_n = count;
+    return rb_dre_format_ctx(&c, 0u, count, out, outlen);
 }
 
 #endif /* RB_DALREGRESS_H */
