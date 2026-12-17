@@ -211,6 +211,62 @@ static void case_state_and_publish(void) {
     ck(rb_daw_publish_due(1u) == 1 && rb_daw_publish_due(2u) == 0 &&
        rb_daw_publish_due(255u) == 0 && rb_daw_publish_due(256u) == 1,
        "publish_due cadence 1 and every 256");
+
+    ck(rb_daw_note_wait(NULL, 0x544cu, 1) == 0, "NULL note_wait safe");
+    ck(rb_daw_note_aux2_read(NULL, 0x544cu, 0x7000001u) == 0, "NULL note_aux2_read safe");
+    ck(rb_daw_note_wait(&st, 0x544au, 1) == 1, "first passed wait publishes");
+    ck(rb_daw_note_wait(&st, 0x544cu, 1) == 0, "second passed wait does not publish");
+    ck(rb_daw_note_wait(&st, 0x5fb6u, 0) == 1, "first skipped wait publishes");
+    ck(st.wait_pass == 2u && st.wait_skip == 1u &&
+       st.wait_first == 0x544au && st.wait_last == 0x544cu,
+       "wait counters and first/last tracked");
+
+    ck(rb_daw_note_aux2_read(&st, 0x5fb6u, 0x63333u) == 0, "non-AUX2 read ignored");
+    ck(rb_daw_note_aux2_read(&st, 0x544cu, 0u) == 1, "first AUX2 read publishes");
+    ck(rb_daw_note_aux2_read(&st, 0x544cu, 0x7000001u) == 1,
+       "AUX_SW_DONE status read always publishes");
+    ck(rb_daw_note_aux2_read(&st, 0x544eu, 0x120a8400u) == 0,
+       "subsequent AUX2 data read uses cadence");
+    ck(st.aux2_r == 3u && st.aux2_stat_last == 0x7000001u,
+       "AUX2 read count and last status tracked");
+}
+
+static void case_selective_wait(void) {
+    uint32_t dw = 0xdeadu;
+
+    ck(rb_daw_need_wait_route(0u, 0u, 1u, RB_DCN_ENC_DWORD) == 0,
+       "disarmed nowait never needs wait route");
+    ck(rb_daw_need_wait_route(1u, 0u, 0u, RB_DCN_ENC_DWORD) == 0,
+       "neither pass_all nor pass_aux2 needs wait route");
+    ck(rb_daw_need_wait_route(1u, 0u, 1u, RB_DCN_ENC_NONE) == 0,
+       "unknown enc refuses wait route");
+    ck(rb_daw_need_wait_route(1u, 0u, 1u, RB_DCN_ENC_DWORD) == 1,
+       "nowait + aux2 + enc needs wait route");
+    ck(rb_daw_need_wait_route(1u, 1u, 0u, RB_DCN_ENC_BYTE) == 1,
+       "nowait + pass_all + byte enc needs wait route");
+
+    ck(rb_daw_should_wait(0x544cu, RB_DCN_ENC_DWORD, 0u, 1u, 1u, &dw) == 1 && dw == 0x544cu,
+       "AUX2 mode waits on DP_AUX2_SW_STATUS 0x544c");
+    ck(rb_daw_should_wait(0x544au, RB_DCN_ENC_DWORD, 0u, 1u, 1u, &dw) == 1 && dw == 0x544au,
+       "AUX2 mode waits on DP_AUX2_ARB_CONTROL 0x544a");
+    ck(rb_daw_should_wait(0x5414u, RB_DCN_ENC_DWORD, 0u, 1u, 1u, &dw) == 0 && dw == 0x5414u,
+       "AUX2 mode skips walled panel AUX0_SW_STATUS");
+    ck(rb_daw_should_wait(0x5fb6u, RB_DCN_ENC_DWORD, 0u, 1u, 1u, &dw) == 0 && dw == 0x5fb6u,
+       "AUX2 mode skips walled PHY register 0x5fb6");
+    ck(rb_daw_should_wait(0x574bu, RB_DCN_ENC_DWORD, 0u, 1u, 1u, &dw) == 0 && dw == 0x574bu,
+       "AUX2 mode skips dropped DIG2 register");
+    ck(rb_daw_should_wait(0x3658u, RB_DCN_ENC_DWORD, 1u, 0u, 1u, &dw) == 0,
+       "full+remap mode skips walled DMCUB wait");
+    ck(rb_daw_should_wait(0x3561u, RB_DCN_ENC_DWORD, 1u, 0u, 1u, &dw) == 1 && dw == 0x3561u,
+       "full+remap waits on redirectable register");
+    ck(rb_daw_should_wait(0x3549u, RB_DCN_ENC_DWORD, 1u, 0u, 1u, &dw) == 0,
+       "full+remap skips blocked unmoved register");
+    ck(rb_daw_should_wait(0x544cu << 2, RB_DCN_ENC_BYTE, 0u, 1u, 1u, &dw) == 1 && dw == 0x544cu,
+       "byte-encoded AUX2 wait translates");
+    ck(rb_daw_should_wait((0x544cu << 2) | 1u, RB_DCN_ENC_BYTE, 0u, 1u, 1u, &dw) == 0,
+       "misaligned byte wait refused");
+    ck(rb_daw_should_wait(0x544cu, RB_DCN_ENC_NONE, 0u, 1u, 1u, &dw) == 0,
+       "enc=NONE wait refused");
 }
 
 int dalwrite_tests(void) {
@@ -219,6 +275,7 @@ int dalwrite_tests(void) {
     case_aux2_boundaries_and_disjoint();
     case_decide_matrix();
     case_state_and_publish();
+    case_selective_wait();
     if (fails == 0)
         printf("dalwrite: ok\n");
     return fails;
