@@ -21,6 +21,36 @@ extern "C" {
 #include <vector>
 
 using UInt32=uint32_t;
+/* 3pci: the PCI config names the kext uses, with the SDK's values. */
+enum : unsigned {
+    kIOPCIConfigVendorID=0x00, kIOPCIConfigDeviceID=0x02, kIOPCIConfigCommand=0x04,
+    kIOPCIConfigBaseAddress0=0x10, kIOPCIConfigBaseAddress5=0x24,
+    kIOPCIConfigCapabilitiesPtr=0x34,
+    kIOPCIPowerManagementCapability=0x01
+};
+/* A config space the test fills in. Reads are little-endian, and
+ * findPCICapability walks the list from 0x34 the way the SDK does: only when
+ * status bit 4 (CAP_LIST) is set, returning the capability's dword (non-zero
+ * because its ID byte is in it). Read-only, like the kext's use of it. */
+class IOPCIDevice {
+public:
+    uint8_t cfg[256]={0};
+    uint16_t configRead16(unsigned long off) const {
+        return (uint16_t)(cfg[off&0xff] | (cfg[(off+1)&0xff]<<8));
+    }
+    uint32_t configRead32(unsigned long off) const {
+        return (uint32_t)configRead16(off) | ((uint32_t)configRead16(off+2)<<16);
+    }
+    uint32_t findPCICapability(uint8_t id, uint8_t *off) const {
+        if (!(cfg[0x06] & 0x10)) return 0;
+        uint8_t p = cfg[kIOPCIConfigCapabilitiesPtr];
+        for (int n=0; p && n<48; n++) {
+            if (cfg[p] == id) { if (off) *off = p; return configRead32(p); }
+            p = cfg[(p+1)&0xff];
+        }
+        return 0;
+    }
+};
 using UInt64=uint64_t;
 using IOSelect=uint32_t;
 using IOReturn=int32_t;
@@ -323,6 +353,12 @@ public:
     uint32_t auxStatus[5]={0,0,0,0,0}, auxArb[5]={0,0,0,0,0};
     uint32_t auxEnMask=0, auxMatchMask=0;
     uint32_t otgLive[4]={0,0,0,0};
+    /* 3pci: mirrored the moment the kext gained them (the 2B1 lesson). The
+     * provider is a stub IOPCIDevice with a 256-byte config space, so the
+     * sampler's real code runs in both the NULL and the present case. */
+    uint64_t pciSamples=0;
+    IOPCIDevice *pci=nullptr;
+    void pciPublish(void);
     void auxSample(void) {}
     /* 2C0: the RDPCSTX PHY survey. Mirrored here because
      * RBAMDFramebufferVBL.cpp compiles into the hosttest and publishes

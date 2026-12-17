@@ -56,6 +56,7 @@ int smufast_tests(void);      /* 3smf */
 int nowait_tests(void);       /* 3nwt */
 int dalring_tests(void);      /* 3dr */
 int dalregress_tests(void);  /* 3dre */
+int pcicfg_tests(void);      /* 3pci */
 int vhs_tests(void);         /* 3vhs */
 int clfilter_tests(void);    /* 3ext-n */
 int dmubscr_tests(void);     /* 3dmc-c */
@@ -920,6 +921,7 @@ int main(int argc, char **argv)
     failures += nowait_tests();      /* 3nwt */
     failures += dalring_tests();     /* 3dr */
     failures += dalregress_tests();  /* 3dre */
+    failures += pcicfg_tests();      /* 3pci */
     failures += vhs_tests();         /* 3vhs */
     failures += clfilter_tests();    /* 3ext-n */
     failures += dmubscr_tests();     /* 3dmc-c */

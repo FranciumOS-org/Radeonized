@@ -38,7 +38,63 @@ static void tickSlow(RBAMDFramebuffer &fb,FakeCall &call,uint64_t overheadNs) {
     assert(call.queued);clockNs=call.deadline+overheadNs;call.queued=0;
     RBAMDFramebuffer::vblFired(&fb,nullptr);
 }
+/* 3pci: the config-space sampler, through the real publish code. Two cases:
+ * no provider (VID must carry the NULL sentinel, never a read), and a stub
+ * device with a known config space, read in full. The stub's PM capability
+ * sits at 0x50 with PMCSR at 0x54, so a wrong offset (rule 26: the +4) reads
+ * a different word and fails here. */
+static void pciCase(void) {
+    RBAMDFramebuffer f;
+    f.publishVBLState();
+    assert(f.properties.at("RBFBPciVid")==0xFFFFFFFEull);   /* P4/P5: NULL */
+    assert(f.properties.at("RBFBPciN")==0);                  /* unchanged */
+    assert(f.properties.count("RBFBPciDid")==0);             /* not read */
+    assert(f.properties.count("RBFBPciPmcsr")==0);
+
+    IOPCIDevice dev;
+    dev.cfg[0x00]=0x02; dev.cfg[0x01]=0x10;                  /* VID 0x1002 */
+    dev.cfg[0x02]=0x81; dev.cfg[0x03]=0x16;                  /* DID 0x1681 */
+    dev.cfg[0x04]=0x06;                                      /* CMD mem+bm */
+    dev.cfg[0x06]=0x10;                                      /* CAP_LIST   */
+    dev.cfg[0x10]=0x0C; dev.cfg[0x11]=0x00; dev.cfg[0x12]=0x00; dev.cfg[0x13]=0x80;
+    dev.cfg[0x24]=0x00; dev.cfg[0x25]=0x00; dev.cfg[0x26]=0x00; dev.cfg[0x27]=0xFE;
+    dev.cfg[0x34]=0x50;
+    dev.cfg[0x50]=0x01; dev.cfg[0x51]=0x00;                  /* PM cap, end */
+    dev.cfg[0x54]=0x03; dev.cfg[0x55]=0x80;                  /* D3hot, PME */
+    f.pci=&dev;
+    f.publishVBLState();
+    assert(f.properties.at("RBFBPciN")==1);                   /* monotonic */
+    assert(f.properties.at("RBFBPciVid")==0x1002ull);
+    assert(f.properties.at("RBFBPciDid")==0x1681ull);
+    assert(f.properties.at("RBFBPciCmd")==0x0006ull);
+    assert(f.properties.at("RBFBPciBar0")==0x8000000Cull);
+    assert(f.properties.at("RBFBPciBar5")==0xFE000000ull);
+    assert(f.properties.at("RBFBPciPmValid")==1);
+    assert(f.properties.at("RBFBPciPmOff")==0x50);
+    assert(f.properties.at("RBFBPciPmcsr")==0x8003ull);      /* the register */
+    assert(f.properties.at("RBFBPciDState")==3);             /* P1 through kext */
+    f.publishVBLState();
+    assert(f.properties.at("RBFBPciN")==2);                   /* live, not stale */
+    dev.cfg[0x54]=0x00; dev.cfg[0x55]=0x00;                  /* back to D0 */
+    f.publishVBLState();
+    assert(f.properties.at("RBFBPciDState")==0);
+    /* No capability: NONE, and PmOff 0, never a raw zero read as D0. */
+    dev.cfg[0x06]=0x00;
+    f.publishVBLState();
+    assert(f.properties.at("RBFBPciPmValid")==0);
+    assert(f.properties.at("RBFBPciPmOff")==0);
+    assert(f.properties.at("RBFBPciPmcsr")==0xFFFFFFFFull);  /* P2/P3 */
+    assert(f.properties.at("RBFBPciDState")==0xFFFFFFFFull); /* P6 */
+    /* Off the bus: the read happened and answered all ones. */
+    dev.cfg[0x00]=0xFF; dev.cfg[0x01]=0xFF;
+    f.publishVBLState();
+    assert(f.properties.at("RBFBPciVid")==0xFFFFull);        /* P5 */
+    assert(f.properties.at("RBFBPciN")==5);                   /* 5 reads */
+    f.pci=nullptr;
+}
+
 int main() {
+    pciCase();                                               /* 3pci */
     RBAMDFramebuffer fb;FakeCall timer;fb.vblCall=&timer;Counts counts;
     void *own=nullptr, *pipe=nullptr;OSObject pipeTarget;
     fb.publishVBLState();

@@ -5,6 +5,7 @@
 #else
 #include "RBAMDFramebuffer.hpp"
 #include <IOKit/IOLib.h>
+#include <IOKit/pci/IOPCIDevice.h>   /* 3pci: config reads on the provider */
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #define LOG(fmt, ...) IOLog("RBAMDFramebuffer: " fmt "\n", ##__VA_ARGS__)
@@ -23,6 +24,7 @@
 #include "rb_strprog.h"
 #include "rb_dpcd.h"
 #include "rb_dpdto.h"
+#include "rb_pcicfg.h"  /* 3pci: needed on BOTH sides - the 2B1 lesson */
 
 /* -- the vblank ---------------------------------------------------------- */
 
@@ -74,6 +76,60 @@ void RBAMDFramebuffer::publishVBLStateHot(void)
     }
     pubHotDone++;
     publishVBLState();
+}
+
+/* 3pci: the PCI config space of the whole device, READ ONLY.
+ *
+ * Our display registers read 0xFFFFFFFF from about 45 s into a boot. Config
+ * reads still work with BAR decode off, so these say which of three things
+ * happened: the device left the bus (VID 0xFFFF), went to a low power state
+ * (DSTATE 3), or lost memory decode / bus mastering (CMD bits 1 and 2) while
+ * its config space still answers - against a display block that is gated on
+ * its own with everything else fine.
+ *
+ * Nothing here writes. No setConfig, no configWrite, no memory or bus-master
+ * enable and no PCI power-state change: the kext reads what the firmware left.
+ *
+ * NULL PROVIDER: RBFBPciN is published unchanged and RBFBPciVid carries
+ * RB_PCICFG_NULL_PROVIDER, so "no read happened" is never a reading (rule 14).
+ * Every other key is published only when a read did happen.
+ */
+void RBAMDFramebuffer::pciPublish(void)
+{
+    const int have = pci != NULL;
+    uint16_t vid = 0, did = 0, cmd = 0, pmcsr = 0;
+    uint32_t bar0 = 0, bar5 = 0;
+    uint8_t pmOff = 0;
+    int pmValid = 0;
+    if (have) {
+        pciSamples++;
+        vid = pci->configRead16(kIOPCIConfigVendorID);
+        did = pci->configRead16(kIOPCIConfigDeviceID);
+        cmd = pci->configRead16(kIOPCIConfigCommand);
+        bar0 = pci->configRead32(kIOPCIConfigBaseAddress0);
+        bar5 = pci->configRead32(kIOPCIConfigBaseAddress5);
+        /* findPCICapability returns the capability register, which is
+         * non-zero when the capability exists (its ID byte is in it). */
+        pmValid = pci->findPCICapability(kIOPCIPowerManagementCapability, &pmOff) != 0;
+        if (pmValid) {
+            /* PMCSR sits 4 bytes into the PM capability. Bits 1:0 are the
+             * power state: 0 D0, 3 D3hot. */
+            pmcsr = pci->configRead16(pmOff + 4u);
+        }
+    }
+    setProperty("RBFBPciN", pciSamples, 64);
+    setProperty("RBFBPciVid", rb_pcicfg_vid_word(have, vid), 64);
+    if (!have) {
+        return;
+    }
+    setProperty("RBFBPciDid", (uint64_t)did, 64);
+    setProperty("RBFBPciCmd", (uint64_t)cmd, 64);
+    setProperty("RBFBPciBar0", (uint64_t)bar0, 64);
+    setProperty("RBFBPciBar5", (uint64_t)bar5, 64);
+    setProperty("RBFBPciPmValid", (uint64_t)pmValid, 64);
+    setProperty("RBFBPciPmOff", (uint64_t)(pmValid ? pmOff : 0), 64);
+    setProperty("RBFBPciPmcsr", rb_pcicfg_pmcsr_word(pmValid, pmcsr), 64);
+    setProperty("RBFBPciDState", rb_pcicfg_dstate_word(pmValid, pmcsr), 64);
 }
 
 void RBAMDFramebuffer::publishVBLState(void)
@@ -559,6 +615,7 @@ void RBAMDFramebuffer::publishVBLState(void)
         snprintf(key, sizeof(key), "RBFBOtgLive%u", i);
         setProperty(key, (uint64_t)otgLive[i], 64);
     }
+    pciPublish();                       /* 3pci: config space, read-only */
     setProperty("RBFBAuxDpcdArmed", auxDpcdArmed);
     setProperty("RBFBAuxDpcdAttempts", auxDpcdAttempts, 64);
     setProperty("RBFBAuxDpcdOks", auxDpcdOks, 64);
