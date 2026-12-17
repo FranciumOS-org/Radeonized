@@ -78,7 +78,12 @@
                                     * install a table that does not match the
                                     * running kernel, so this bit records the
                                     * claim and that tool enforces it. */
-#define RB_OSD_ALL      (RB_OSD_KEXTOFF | RB_OSD_MTLCAVE | RB_OSD_XHCI)
+#define RB_OSD_DALBIND  (1u << 3)  /* 3bnd: the fixed-display-binding bytes
+                                    * (initializeFixedDisplayBinding, 195 B).
+                                    * Per Darwin MAJOR here; the per-BUILD gate
+                                    * is the FNV hash in rb_dalbind.h, which is
+                                    * what refuses 25G332 under this row. */
+#define RB_OSD_ALL      (RB_OSD_KEXTOFF | RB_OSD_MTLCAVE | RB_OSD_XHCI | RB_OSD_DALBIND)
 
 struct rb_os_row {
     int          darwin;
@@ -111,8 +116,8 @@ static const struct rb_os_row rb_os_rows[] = {
     { RB_OS_SEQUOIA, "Sequoia", RB_OSD_KEXTOFF | RB_OSD_MTLCAVE,
       "where every offset in the tree was derived; boots 1-231" },
     { RB_OS_TAHOE,   "Tahoe",
-      RB_OSD_KEXTOFF | RB_OSD_MTLCAVE | RB_OSD_XHCI,
-      "offsets carried over and re-measured in use (boot 247); cave re-derived (2xt); USB table derived (2xv)" },
+      RB_OSD_KEXTOFF | RB_OSD_MTLCAVE | RB_OSD_XHCI | RB_OSD_DALBIND,
+      "offsets carried over and re-measured in use (boot 247); cave re-derived (2xt); USB table derived (2xv); fixed-display-binding bytes disassembled on 25G342 (3bnd, build-gated by hash)" },
 };
 
 #define RB_OS_ROW_COUNT \

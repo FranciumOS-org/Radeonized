@@ -60,6 +60,7 @@ int pcicfg_tests(void);      /* 3pci */
 int vhs_tests(void);         /* 3vhs */
 int dalphy_tests(void);      /* 3dpg */
 int dalwrite_tests(void);    /* 3daw */
+int dalbind_tests(void);     /* 3bnd */
 int clfilter_tests(void);    /* 3ext-n */
 int dmubscr_tests(void);     /* 3dmc-c */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
@@ -927,6 +928,7 @@ int main(int argc, char **argv)
     failures += vhs_tests();         /* 3vhs */
     failures += dalphy_tests();      /* 3dpg */
     failures += dalwrite_tests();    /* 3daw */
+    failures += dalbind_tests();     /* 3bnd */
     failures += clfilter_tests();    /* 3ext-n */
     failures += dmubscr_tests();     /* 3dmc-c */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */

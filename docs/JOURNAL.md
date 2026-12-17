@@ -74829,3 +74829,40 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 
 **5. Inferred, not measured.** The 3daw wall blocks DMCUB and PHY-range writes, and journal 3rmb suggests link enable goes through the VBIOS/DMCUB path. So scoped writes behind the current wall may never light the monitor.
 
+
+## 3bnd (2026-12-17): fbprobe shows re-detect alone does not bind; -rbgpudalbind built
+
+**Reading (from the fbprobe run, not re-measured here).** Probe 2 of `fbprobe` returned success. Across the probe, `det_calls` went 5 -> 10, `dal_passed` 36096 -> 39680 and `dal_aux2_r` 70608 -> 79656. All five `ATY,Belknap` nodes still read `display-type` NONE. The machine survived. Re-running `AmdLink::detectLink` therefore moves the DAL counters but does not bind the USB-C link to a framebuffer.
+
+**Why the link stays unbound.** Apple's `initializeFixedDisplayBinding` (25G342, VM `0xbf691e6`, 195 bytes) does three stores per display object and one flag, and only for framebuffer index 0. Its guard is the byte at `fb+0x1e0`: non-zero means the body is skipped and the function returns 0. Index 1 is therefore never bound. Disassembly confirms the sequence the brief describes: controller `+0x8a40`, `getLink` at vtable `+0x8e8`, `setStreamState` at `+0x1b8`, `isConnected` at `+0x188`, display objects at `fb+0x81d0` and `fb+0x81c8` (`+0x719`, `+0xd0`, `+0xec`), done flag `fb+0x89a4 |= 0x20`.
+
+**Built (not yet loaded on hardware).**
+- `src/common/rb_dalbind.h`: the pure decision logic. Refusal codes, not bools. Guards are ordered so that nothing with a side effect runs before every read it depends on has been checked.
+- `tools/hosttest/dalbind_test.c`, wired into `Makefile` and `hosttest.c`. `make hosttest` passes, including `dalbind: ok`.
+- `src/plugin/kern_start.cpp`: the bind runs inside the existing `hooked_fdb_3ext` route, after the original call. No second `RouteRequest` was added. The route is installed in every `-rbgpudal` configuration that reaches `processX6000FB`, including the `-rbgpudalfb` private arm (boot 586, `fdb_routed 1`), so installation is unchanged. `rbgpu_dalbind_seed` seeds the `bind_*` keys at route time.
+- `src/common/rb_osver.h`: `RB_OSD_DALBIND` on the Tahoe row. This is per Darwin major.
+- `CLAUDE.md`: one opt-in line for `-rbgpudalbind`.
+
+**Deviations from the brief, stated.**
+1. Call order. The brief orders `getLink`, `isConnected`, then `setStreamState(0,0)`. The original calls `setStreamState` before `isConnected`. I followed the brief, because `isConnected` gates the stream state: an unconnected link is never streamed.
+2. The OS gate is per build, not per OS. `rb_osver` rows are per Darwin major, so 25G332 and 25G342 share the Tahoe row and the row alone cannot refuse 25G332. The bind also requires the function's own 195 bytes to hash (FNV-1a 64) to `0x2243c6fc37f82840`, taken from `build/re/AMDRadeonX6000Framebuffer` at file offset `0x151e6`. The hash is taken before the route is installed, so the patched prologue is never hashed. Hashing avoids copying Apple machine code into the tree.
+3. The byte at `fb+0x1e0` is named "fb index" in the brief. The disassembly shows only that non-zero skips the body. The kext publishes the byte as `bind_idxmask` and treats it as the index. That is an inference to be checked on hardware.
+4. Prefix check. `-rbgpudal` is an existing token and a prefix of `-rbgpudalbind`, so the brief's "no prefix" check cannot pass literally. The same relation already holds for `-rbgpudalfb`/`-rbgpudalfbreal`. Matching is exact: `checkKernelArgument` in the kext, and `tools/efi_config.py` splits on whitespace and tests `in`. No existing token is prefixed by `-rbgpudalbind`.
+
+**Refusal codes** (`bind_why`): 0 applied; 1 not armed; 2 OS row; 3 function hash; 4 framebuffer pointer; 5 not index 1 (nothing to do, not a refusal); 6 controller pointer or vtable; 7 link count not above 2; 8 and 9 display object A or B pointer; 10 `getLink(2)` unusable; 11 `getLink(2)` differs from array entry `+0x128+16`; 12 link vtable or slot unusable; 13 not connected (change nothing); 14 readback did not confirm both display objects. Diags: `bind_armed`, `bind_calls` (seeded 0 at route time), `bind_idxmask`, `bind_why`, `bind_applied`, `bind_conn`, `bind_path1`, `bind_path2`, `bind_readback`, `bind_readbackb`, `bind_fnhash`, `bind_fnok`, `bind_osok`. Thirteen new keys. Diag use was 1085 of 1536 on the last boot.
+
+**Break-it results (rule 48).** Each break replaces one guard with `guard && 0` in a scratch copy, so every parameter stays referenced and `-Werror` cannot fire first. Each was run against the hosttest and read for `FAIL` and `error:`. The unbroken control is clean.
+- Every decision guard fired its own case: armed, OS, hash, self, index, controller, link count, display A, display B, link NULL, link mismatch, link vtable, connected, readback.
+- The FNV operator break fired the vector cases.
+- The NULL check on the function bytes crashed the test (SIGILL). It is recorded as firing, but it is a crash, not a `FAIL` line.
+- The length check `n != RB_DALBIND_FN_BYTES` fired nothing. The hash already refuses a short read, so that term is a belt, not a guard.
+- No break tripped `-Werror`.
+
+**Build.** `make plugin` succeeds with 45 warnings, all pre-existing (sign-conversion and shadow in untouched code); the one warning in new code was fixed. `kmutil libraries -p`: nothing from `SystemKernelExtensions.kc`. `grep -c IOGraphicsFamily src/plugin/Info.plist`: 0. `nm -u`: no `yc_`, `rbgpu`, `_rb_`, `Rembrandt`, `RBAMD` or `RBGPU` symbols (control: 387 undefined symbols in total, so the grep can see them). UUID **83F994AB-6E8D-397E-B199-28AF712B92D7**, moved from the last UUID recorded in this journal, `620280FB` (line 74815).
+
+**Not verified.**
+- Nothing has been loaded on hardware. The brief forbids loading, so the bind's effect is unmeasured. Whether a bound index 1 makes the USB-C link drive a picture is open.
+- The live hash match and the live `bind_fnok` value are unread. The hash is computed from the Mach-O on disk, not from the running kext.
+- The index-byte reading (deviation 3) and the link-array layout (`+0x120` count, `+0x128` array) rest on 3ext-d's static reads, not on a boot.
+- Pass/fail of the FNV test vectors depends on my reference values for `"foobar"`; the test passed, so they agree with the implementation.
+- The OS gate is still per Darwin major for every other artifact; only this bind has the per-build hash.

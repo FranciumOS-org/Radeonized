@@ -35,6 +35,7 @@
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
 #include "rb_dalphy.h"    /* 3dpg: RDPCS/DPCS wedge-band read guard */
 #include "rb_dalwrite.h"  /* 3daw: DAL write safety wall & scoped AUX2 pass-through */
+#include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
 
 #ifndef RB_HWID_MP1
 #define RB_HWID_MP1 1
@@ -10832,6 +10833,183 @@ static void rbgpu_fdb_read_disp(uintptr_t self, uint32_t off,
         *reinterpret_cast<volatile uint32_t *>(slot + RB_FDB_DISP_LINK));
 }
 
+/* 3bnd (2026-12-17): -rbgpudalbind, the framebuffer-1 binding to the USB-C link.
+ *
+ * WHY. fbprobe (journal 3bnd) showed that re-running DAL detection does not bind
+ * the USB-C link: the five ATY,Belknap nodes still read display type NONE. Apple's
+ * initializeFixedDisplayBinding does three field stores on two display objects
+ * plus one flag, and only for framebuffer index 0: its guard byte at fb+0x1e0 is
+ * non-zero for index 1, so the body is skipped and returns 0. Nothing binds the
+ * link. This arm binds it, after the original, and only when every guard in
+ * src/common/rb_dalbind.h holds.
+ *
+ * WHERE. The route is the one 3ext installed on this function, unchanged. This
+ * block adds no RouteRequest (rule 3). That route is installed under -rbgpudal in
+ * every configuration that reaches processX6000FB, including the -rbgpudalfb
+ * private arm (boot 586: fdb_routed 1), so installation does not change.
+ *
+ * THE GATE IS PER BUILD. rb_osver.h's row is per Darwin major and does not separate
+ * 25G332 from 25G342, so the bind also requires the function's own bytes to hash to
+ * the value measured on 25G342. The hash is taken before the route is installed,
+ * so the patched prologue never enters it. Rule 41. */
+static bool     g_dalbind_armed   = false;   /* -rbgpudalbind                   */
+static bool     g_dalbind_osok    = false;   /* rb_osver row claims RB_OSD_DALBIND */
+static bool     g_dalbind_fnok    = false;   /* function bytes are the 25G342 bytes */
+static uint32_t g_dalbind_calls   = 0;
+static uint32_t g_dalbind_idxmask = 0;
+
+/* Publishes every bind_* key at route time, so a key that reads 0 is a measured
+ * zero and an absent key is a dropped one (rule 14). */
+static void rbgpu_dalbind_seed(KernelPatcher &patcher, size_t id) {
+    rbgpu_diag_set_num("bind_armed",    g_dalbind_armed ? 1 : 0);
+    rbgpu_diag_set_num("bind_calls",    0);
+    rbgpu_diag_set_num("bind_idxmask",  0);
+    rbgpu_diag_set_num("bind_why",      0);
+    rbgpu_diag_set_num("bind_applied",  0);
+    rbgpu_diag_set_num("bind_conn",     0);
+    rbgpu_diag_set_num("bind_path1",    0);
+    rbgpu_diag_set_num("bind_path2",    0);
+    rbgpu_diag_set_num("bind_readback", 0);
+    rbgpu_diag_set_num("bind_readbackb", 0);
+    rbgpu_diag_set_num("bind_fnhash",   0);
+    rbgpu_diag_set_num("bind_fnok",     0);
+    rbgpu_diag_set_num("bind_osok",     0);
+    g_dalbind_osok = false;
+    g_dalbind_fnok = false;
+    g_dalbind_calls = 0;
+    g_dalbind_idxmask = 0;
+    if (!g_dalbind_armed) {
+        return;
+    }
+    g_dalbind_osok = rb_os_derived(getKernelVersion(), RB_OSD_DALBIND) != 0;
+    rbgpu_diag_set_num("bind_osok", g_dalbind_osok ? 1 : 0);
+
+    const mach_vm_address_t fn = patcher.solveSymbol(id,
+        "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer29initializeFixedDisplayBindingEv");
+    if (fn && rb_dalbind_text_ok(fn)) {
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn));
+        rbgpu_diag_set_num("bind_fnhash", rb_dalbind_fnv1a(p, RB_DALBIND_FN_BYTES));
+        g_dalbind_fnok = rb_dalbind_fn_ok(p, RB_DALBIND_FN_BYTES) != 0;
+    }
+    rbgpu_diag_set_num("bind_fnok", g_dalbind_fnok ? 1 : 0);
+    rbgpu_log("3bnd: fixed-display bind armed; os row %s, function bytes %s",
+              g_dalbind_osok ? "claims it" : "does NOT claim it",
+              g_dalbind_fnok ? "are the 25G342 bytes" : "are NOT the 25G342 bytes");
+}
+
+/* One bind attempt, run after the original on every call while armed. Each refusal
+ * publishes bind_why and returns before any side effect that follows it. */
+typedef uint64_t (*t_rbBindGetLink)(void *self, uint8_t idx);
+typedef bool     (*t_rbBindIsConn)(void *self);
+typedef void     (*t_rbBindSetStream)(void *self, uint32_t a, uint32_t b);
+
+static void rbgpu_dalbind_run(uintptr_t s, int selfOk) {
+    rbgpu_diag_set_num("bind_calls", ++g_dalbind_calls);
+
+    uint32_t idx = 0xffu;   /* unreadable sentinel, published as such via bind_why */
+    if (selfOk) {
+        idx = *reinterpret_cast<volatile uint8_t *>(s + RB_DALBIND_OFF_IDX);
+        if (idx < 32u) {
+            g_dalbind_idxmask |= 1u << idx;
+        }
+        rbgpu_diag_set_num("bind_idxmask", g_dalbind_idxmask);
+    }
+
+    /* Only index 1 reads the controller and the display objects. Index 0 is the
+     * panel and is never touched here; the original has already done its work. */
+    uint64_t ctrl = 0, dispA = 0, dispB = 0;
+    int ctrlOk = 0, dispAOk = 0, dispBOk = 0;
+    uint32_t nlinks = 0;
+    uint64_t vtCtrl = 0, fnGet = 0;
+    if (selfOk && idx == RB_DALBIND_FB_IDX) {
+        ctrl = *reinterpret_cast<volatile uint64_t *>(s + RB_DALBIND_OFF_CTRL);
+        if (rb_dalbind_heap_ok(ctrl)) {
+            vtCtrl = *reinterpret_cast<volatile uint64_t *>(ctrl);
+            if (rb_dalbind_text_ok(vtCtrl)) {
+                fnGet = *reinterpret_cast<volatile uint64_t *>(vtCtrl + RB_DALBIND_VT_GETLINK);
+                ctrlOk = rb_dalbind_text_ok(fnGet);
+            }
+        }
+        if (ctrlOk) {
+            nlinks = *reinterpret_cast<volatile uint8_t *>(ctrl + RB_DALBIND_CTRL_NLINKS);
+        }
+        dispA = *reinterpret_cast<volatile uint64_t *>(s + RB_DALBIND_OFF_DISP_A);
+        dispB = *reinterpret_cast<volatile uint64_t *>(s + RB_DALBIND_OFF_DISP_B);
+        dispAOk = rb_dalbind_heap_ok(dispA);
+        dispBOk = rb_dalbind_heap_ok(dispB);
+        rbgpu_diag_set_num("bind_path1", dispA);
+        rbgpu_diag_set_num("bind_path2", dispB);
+    }
+
+    const uint32_t pre = rb_dalbind_pre(g_dalbind_armed, g_dalbind_osok,
+                                        g_dalbind_fnok, selfOk, idx, ctrlOk,
+                                        nlinks, dispAOk, dispBOk);
+    rbgpu_diag_set_num("bind_why", pre);
+    if (pre != RB_DALBIND_OK) {
+        return;
+    }
+
+    /* Stage 2: getLink(2), then the link checks. Nothing here changes state. */
+    const uint64_t link = reinterpret_cast<t_rbBindGetLink>(static_cast<uintptr_t>(fnGet))(
+        reinterpret_cast<void *>(static_cast<uintptr_t>(ctrl)),
+        static_cast<uint8_t>(RB_DALBIND_LINK_IDX));
+    const uint64_t arr2 = *reinterpret_cast<volatile uint64_t *>(
+        ctrl + RB_DALBIND_CTRL_LINKS + 8u * RB_DALBIND_LINK_IDX);
+    const int linkOk = rb_dalbind_heap_ok(link);
+    uint64_t lvt = 0, fnSS = 0, fnConn = 0;
+    int vtOk = 0;
+    if (linkOk) {
+        lvt = *reinterpret_cast<volatile uint64_t *>(link);
+        if (rb_dalbind_text_ok(lvt)) {
+            fnSS   = *reinterpret_cast<volatile uint64_t *>(lvt + RB_DALBIND_VT_SETSTREAM);
+            fnConn = *reinterpret_cast<volatile uint64_t *>(lvt + RB_DALBIND_VT_ISCONN);
+            vtOk = rb_dalbind_text_ok(fnSS) && rb_dalbind_text_ok(fnConn);
+        }
+    }
+    const uint32_t lst = rb_dalbind_link(linkOk, link == arr2, vtOk);
+    rbgpu_diag_set_num("bind_why", lst);
+    if (lst != RB_DALBIND_OK) {
+        return;
+    }
+
+    /* Stage 3: isConnected, which gates everything below. */
+    const int conn = reinterpret_cast<t_rbBindIsConn>(static_cast<uintptr_t>(fnConn))(
+        reinterpret_cast<void *>(static_cast<uintptr_t>(link))) ? 1 : 0;
+    rbgpu_diag_set_num("bind_conn", static_cast<uint64_t>(conn));
+    const uint32_t cst = rb_dalbind_conn(conn);
+    rbgpu_diag_set_num("bind_why", cst);
+    if (cst != RB_DALBIND_OK) {
+        return;
+    }
+
+    /* Stage 4: setStreamState(0,0), then the three stores per display object and
+     * the done flag, exactly as the original writes them for index 0. */
+    reinterpret_cast<t_rbBindSetStream>(static_cast<uintptr_t>(fnSS))(
+        reinterpret_cast<void *>(static_cast<uintptr_t>(link)), 0u, 0u);
+
+    *reinterpret_cast<volatile uint8_t *>(dispA + RB_DALBIND_DISP_CONN)  = static_cast<uint8_t>(conn);
+    *reinterpret_cast<volatile uint32_t *>(dispA + RB_DALBIND_DISP_BOUND) = 1u;
+    *reinterpret_cast<volatile uint32_t *>(dispA + RB_DALBIND_DISP_LINK)  = RB_DALBIND_LINK_IDX;
+    *reinterpret_cast<volatile uint8_t *>(dispB + RB_DALBIND_DISP_CONN)  = static_cast<uint8_t>(conn);
+    *reinterpret_cast<volatile uint32_t *>(dispB + RB_DALBIND_DISP_BOUND) = 1u;
+    *reinterpret_cast<volatile uint32_t *>(dispB + RB_DALBIND_DISP_LINK)  = RB_DALBIND_LINK_IDX;
+    const uint8_t fl = *reinterpret_cast<volatile uint8_t *>(s + RB_DALBIND_OFF_FLAGS);
+    *reinterpret_cast<volatile uint8_t *>(s + RB_DALBIND_OFF_FLAGS) =
+        static_cast<uint8_t>(fl | RB_DALBIND_FLAG_DONE);
+
+    /* Rule 20: the readback is published beside `applied`, and `applied` is set
+     * only when both display objects read back the link index. */
+    const uint32_t rbA = *reinterpret_cast<volatile uint32_t *>(dispA + RB_DALBIND_DISP_LINK);
+    const uint32_t rbB = *reinterpret_cast<volatile uint32_t *>(dispB + RB_DALBIND_DISP_LINK);
+    rbgpu_diag_set_num("bind_readback",  rbA);
+    rbgpu_diag_set_num("bind_readbackb", rbB);
+    const uint32_t rbst = rb_dalbind_readback(rbA, rbB, RB_DALBIND_LINK_IDX);
+    rbgpu_diag_set_num("bind_applied", rbst == RB_DALBIND_OK ? 1 : 0);
+    rbgpu_diag_set_num("bind_why", rbst);
+    rbgpu_log("3bnd: framebuffer 1 bind to DAL link %u: conn %d, readback %u/%u, why %u",
+              (unsigned)RB_DALBIND_LINK_IDX, conn, (unsigned)rbA, (unsigned)rbB, (unsigned)rbst);
+}
+
 static uint32_t hooked_fdb_3ext(void *self) {
     /* Published FIRST and unconditionally, because the whole question is
      * whether this line executes at all, and an instrument that only reports
@@ -10873,6 +11051,10 @@ static uint32_t hooked_fdb_3ext(void *self) {
                             "fdb_a_link", "fdb_a_why");
         rbgpu_fdb_read_disp(s, RB_FDB_OFF_DISP_B, "fdb_b_conn", "fdb_b_bound",
                             "fdb_b_link", "fdb_b_why");
+    }
+    /* 3bnd: the binding, after the original, every call while armed. */
+    if (g_dalbind_armed) {
+        rbgpu_dalbind_run(s, selfOk ? 1 : 0);
     }
     return ret;
 }
@@ -12441,6 +12623,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         g_dal_aux2 = false;
         g_dal_remap = false;
         g_dalfb_real = false;
+        g_dalbind_armed = false;
         return;
     }
     rbgpu_diag_set_num("dal_on", g_dal_on ? 1 : 0);
@@ -12554,6 +12737,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * and never calls through is distinguishable from a boot where the route
      * failed and from one where this build was not loaded at all. Rule 14:
      * absence is not a result, and a missing ioreg key reads as 0xffffffff. */
+    rbgpu_dalbind_seed(patcher, id);   /* 3bnd: seeds bind_*, no route */
     KernelPatcher::RouteRequest fdb(
         "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer29initializeFixedDisplayBindingEv",
         hooked_fdb_3ext, orig_fdb_3ext);
@@ -13749,6 +13933,10 @@ void RGPU::init() {
               (unsigned)RB_DCN_REMAP_COUNT, 73u);
 
     g_dalfb_real = checkKernelArgument("-rbgpudalfbreal");
+    /* 3bnd: opt-in. The bind runs only inside processX6000FB's sentinel gate. */
+    g_dalbind_armed = checkKernelArgument("-rbgpudalbind");
+    rbgpu_log("3bnd: fixed-display bind of framebuffer 1 to the USB-C link %s",
+              g_dalbind_armed ? "ARMED by -rbgpudalbind" : "off");
     rbgpu_log("2pk: Wrangler promotion %s - it will take IOFramebuffer, let "
               "DAL run with writes dropped, then DECLINE so IONDRVFramebuffer "
               "keeps the panel",
