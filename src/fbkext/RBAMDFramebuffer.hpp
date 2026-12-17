@@ -413,6 +413,9 @@ private:
     uint32_t           auxEnMask;
     uint32_t           auxMatchMask;   /* vs instance 0 - see rb_aux.h      */
     uint32_t           otgLive[4];
+    /* 3pci: PCI config-space samples taken, MONOTONIC. Counts only reads that
+     * happened, so a reader can tell the sampler is live (rule 31). */
+    uint64_t           pciSamples = 0;
     /* 2BA: the DPCD read. auxDpcdRefuse is a CODE and not a bool, because
      * "the DMCUB had the engine" and "no engine is bound to that HPD" are
      * different facts that a single failure flag would merge (rule 14):
@@ -976,6 +979,7 @@ private:
     int                otgProgVerdict;    /* RB_OTGPROG_V_*                   */
     void               otgSample(void);
     void               otgPublish(void);
+    void               pciPublish(void);   /* 3pci: read-only config space */
     uint32_t           otgProgram(uint32_t inst, uint32_t refreshHz,
                                   const struct rb_otgprog_mode *mode);
 
