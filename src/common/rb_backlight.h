@@ -70,6 +70,23 @@
 #define RB_BL_LOCK_UPDATE_PENDING    0x00000100u  /* ..._REG_UPDATE_PENDING */
 #define RB_BL_LOCK_IGNORE_MASTER     0x80000000u  /* ..._IGNORE_MASTER_LOCK_EN */
 
+/* 3dre-b: what a PWRSEQ0 register reads when the block did not answer. After
+ * powerUp the DCN register blocks read all-ones (3dre: BL_PWM_CNTL,
+ * BL_PWM_GRP1_REG_LOCK and a HUBP register), and an all-ones CNTL has
+ * BL_PWM_EN set and a non-zero period, so the gate below would ACCEPT it
+ * unless this is named. None of the three values measured live (2os) is
+ * all-ones. */
+#define RB_BL_DEAD                   0xffffffffu
+
+/* The blSetLevel refusal codes this header decides. They are the values of
+ * RBAMDFramebuffer::blRefuse (RBFBBlRefuse in the registry), set in
+ * src/fbkext/RBAMDFramebufferBacklight.cpp. 6 is the gate below (rb_bl_can_
+ * control refused); 7 is a dead read (3dre-b). 8 is unused, and 9 is the DCN
+ * deny list (blSetup gate 3, not reachable from blSetLevel). */
+#define RB_BL_REFUSE_OK              0u
+#define RB_BL_REFUSE_GATE            6u
+#define RB_BL_REFUSE_DEAD            7u
+
 /* The connection attribute a brightness set arrives as. NOT chosen:
  * IOFramebufferParameterHandler::doIntegerSet (IOGraphicsFamily 0x14fce436)
  * byte-swaps the first four bytes of the parameter NAME into the attribute it
@@ -123,8 +140,19 @@ static inline uint32_t rb_bl_bitcnt(uint32_t period_cntl)
  * BL_PWM_EN clear means the PWM output is off, so a duty cycle would change
  * a signal nobody is driving the panel with - also a refusal, and also a sign
  * the panel is lit some other way. */
+static inline int rb_bl_dead(uint32_t v)
+{
+    return v == RB_BL_DEAD;
+}
+
 static inline int rb_bl_can_control(uint32_t cntl, uint32_t period_cntl)
 {
+    /* 3dre-b: an all-ones read means the block did not answer, NOT that every
+     * bit is set. Checked before the gate below, because an all-ones CNTL
+     * passes that gate (PWM_EN set, period non-zero). */
+    if (rb_bl_dead(cntl) || rb_bl_dead(period_cntl)) {
+        return 0;
+    }
     if ((cntl & RB_BL_CNTL_PWM_EN) == 0u) {
         return 0;               /* the PWM is not driving anything */
     }
@@ -132,6 +160,24 @@ static inline int rb_bl_can_control(uint32_t cntl, uint32_t period_cntl)
         return 0;               /* 2or's falsification test, failing */
     }
     return 1;
+}
+
+/* 3dre-b: the whole pre-write decision for blSetLevel, in one place so the
+ * hosttest owns the codes. Returns RB_BL_REFUSE_OK, RB_BL_REFUSE_DEAD or
+ * RB_BL_REFUSE_GATE. The DEAD test runs first: a dead CNTL or PERIOD would
+ * otherwise come back as GATE through rb_bl_can_control, and the two are
+ * different findings (the block stopped answering vs the PWM is off). LOCK is
+ * included because a write to a block whose lock register reads all-ones is a
+ * write to a block that is not there; it is refused before the first store. */
+static inline uint32_t rb_bl_set_gate(uint32_t cntl, uint32_t period_cntl, uint32_t lock)
+{
+    if (rb_bl_dead(cntl) || rb_bl_dead(period_cntl) || rb_bl_dead(lock)) {
+        return RB_BL_REFUSE_DEAD;
+    }
+    if (!rb_bl_can_control(cntl, period_cntl)) {
+        return RB_BL_REFUSE_GATE;
+    }
+    return RB_BL_REFUSE_OK;
 }
 
 /* --- read: duty cycle -> level ---------------------------------------- */

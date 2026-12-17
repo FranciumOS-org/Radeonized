@@ -30,6 +30,7 @@
 #include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
 #include "rb_smufast.h"    /* 3smf: -rbgpudalsmufast, the SMU poll count in the framebuffer */
 #include "rb_nowait.h"     /* 3nwt: -rbgpudalnowait, two register waits made to return */
+#include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 
 #ifndef RB_HWID_MP1
@@ -9886,7 +9887,7 @@ static uint32_t rbgpu_dal_rd_off(uint32_t reg) {
  * Diag keys, 18 new: dal_ring0..dal_ring7, dal_ring_n, dal_rep, dal_rep_reg,
  * dal_rep_kind, dal_rep_max, dal_pu_thr, dal_ops_same_thr, dal_ops_other_thr,
  * dal_rep_ret1, dal_rep_ret2 (the full 64-bit return addresses of the last op).
- * Worst case: the nopu comment's 885 + 18 = 903 of RBGPU_MAX_DIAGS 1024. */
+ * Worst case: the nopu comment's 885 + 18 = 903 of RBGPU_MAX_DIAGS (1536, 3dre). */
 #define RB_DALRING_PUB_LEVEL 1u
 static rb_dalring_t g_dalring = {};
 static uint64_t     g_dal_pu_thread = 0;       /* stamped at hooked_csk_dalpu entry */
@@ -10042,10 +10043,54 @@ static void rbgpu_dal_count(const char *key, uint64_t *n) {
         rbgpu_diag_set_num(key, *n);
 }
 
+/* 3dre: the first DAL read that returns DEAD over a register that held a
+ * valid value (rb_dalregress.h). Fed from the hook above, AFTER the original
+ * read, so v is the value the DAL actually got. The state is zero-initialised
+ * BSS, so it needs no init call, and no route is added. dre_armed is seeded by
+ * the route install (0 if the route did not land) so absence is not zero. */
+static rb_dre_state_t g_dre;
+static char g_dre_buf[RB_DRE_BUFSZ];          /* static: not on the hook's stack */
+
+static void rbgpu_dre_publish_counts(void) {
+    rbgpu_diag_set_num("dre_reads",   g_dre.reads);
+    rbgpu_diag_set_num("dre_regs",    g_dre.regressions);
+    rbgpu_diag_set_num("dre_regregs", g_dre.regregs);
+    rbgpu_diag_set_num("dre_always",  g_dre.always);
+    rbgpu_diag_set_num("dre_full",    g_dre.full);
+}
+
+static void rbgpu_dre_note(uint32_t reg, uint32_t v) {
+    const int first = rb_dre_note_read(&g_dre, reg, v);
+    /* Counters republish on the first read and every 256th, like rbgpu_dal_count,
+     * and again on the first regression, so the capture and the counts agree. */
+    if (first || g_dre.reads == 1u || (g_dre.reads & 0xffu) == 0u)
+        rbgpu_dre_publish_counts();
+    if (!first)
+        return;
+    rbgpu_diag_set_num("dre_idx",  g_dre.cap.idx);
+    rbgpu_diag_set_num("dre_reg",  g_dre.cap.reg);
+    rbgpu_diag_set_num("dre_prev", g_dre.cap.prev);
+    /* Six ops in one string when they fit; otherwise two keys of three. The
+     * formatter refuses rather than truncating (rule 14), so a refused string
+     * is never published as a shorter one. */
+    const unsigned n = g_dre.cap.ctx_n;
+    if (rb_dre_format_ctx(&g_dre.cap, 0u, n, g_dre_buf, RB_DRE_BUFSZ) == RB_DRE_FMT_OK) {
+        rbgpu_diag_set_str("dre_ctx", g_dre_buf);
+    } else {
+        const unsigned a = n < 3u ? n : 3u;
+        if (rb_dre_format_ctx(&g_dre.cap, 0u, a, g_dre_buf, RB_DRE_BUFSZ) == RB_DRE_FMT_OK)
+            rbgpu_diag_set_str("dre_ctx0", g_dre_buf);
+        if (n > 3u &&
+            rb_dre_format_ctx(&g_dre.cap, 3u, n - 3u, g_dre_buf, RB_DRE_BUFSZ) == RB_DRE_FMT_OK)
+            rbgpu_diag_set_str("dre_ctx1", g_dre_buf);
+    }
+}
+
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     uint32_t v = orig_dal_hwr_2pj(self, rbgpu_dal_rd_off(reg));
     rbgpu_dal_ring_note('r', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_hw", &g_dal_r_hw);
+    rbgpu_dre_note(reg, v);                                         /* 3dre */
     rbgpu_dal_trace('r', reg, v);
     return v;
 }
@@ -11165,7 +11210,7 @@ static rb_csk_counts g_csk_pu         = {};
  * inside hooked_csk_dalpu, the 3ext-k route, so no route is added here.
  * Five diag keys, all published at apply time with seeds so none is absent:
  *   csk_nopu_armed, csk_nopu_calls, csk_nopu_skipped, csk_nopu_ret, csk_nopu_why.
- * Diag table (RBGPU_MAX_DIAGS 1024, RembrandtGPUPeer.cpp): the highest diag_used
+ * Diag table (RBGPU_MAX_DIAGS 1536 since 3dre, was 1024; RembrandtGPUPeer.cpp): the highest diag_used
  * reading in docs/JOURNAL.md (grep) is 880 (boot 644); the latest is 805 (boot
  * 651, 3ext-n). These five keys are new, so the worst case is 880 + 5 = 885,
  * leaving 139 slots. No boot has yet measured the table with them in it.
@@ -11894,6 +11939,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                   "register write will be recorded and DROPPED");
     }
     rbgpu_diag_set_num("dal_wroutes", g_dal_safe ? 1 : 0);
+    rbgpu_diag_set_num("dre_armed", g_dal_safe ? 1 : 0);   /* 3dre: seeded, so absence is not zero */
 
     KernelPatcher::RouteRequest ga(
         "__ZN29AMDRadeonX6000_AmdGpuWrangler24vendor_doDeviceAttributeEjPmmS0_S0_P25IOExternalMethodArguments",

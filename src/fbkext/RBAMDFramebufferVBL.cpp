@@ -658,6 +658,7 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBBlSets", blSets, 64);
     setProperty("RBFBBlGets", blGets, 64);
     setProperty("RBFBBlPendTimeouts", blPendTimeouts, 64);
+    setProperty("RBFBBlDeadReads", blDeadReads, 64);   /* 3dre-b */
     setProperty("RBFBBlParmAdds", blParmAdds, 64);
     /* 2xy: the AppleBacklightDisplay match. RBFBBlBuiltIn says the boot armed
      * it; the two counters separate "the probe never asked" from "it asked

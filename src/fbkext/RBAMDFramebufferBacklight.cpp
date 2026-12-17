@@ -188,6 +188,7 @@ bool RBAMDFramebuffer::blSetup(void)
     dmubWptrMoves = 0;
     dmubRptrMoves = 0;
     blPendTimeouts = 0;
+    blDeadReads = 0;     /* 3dre-b: seeded here, published unconditionally */
     blParmAdds = 0;
     blFlagsGets = 0;
     blSenseGets = 0;
@@ -397,12 +398,22 @@ bool RBAMDFramebuffer::blSetLevel(uint32_t level)
 
     const uint32_t period = blRegs[kRbDmuSeg2Bl + RB_BL_DW_PERIOD];
     const uint32_t cntl   = blRegs[kRbDmuSeg2Bl + RB_BL_DW_CNTL];
+    const uint32_t lock0  = blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK];
 
     /* Re-check the gate against what the chip says NOW, not against what it
      * said in start(). If the PWM has been disabled or the period zeroed
-     * since, a duty cycle computed from it would be meaningless. */
-    if (!rb_bl_can_control(cntl, period)) {
-        blRefuse = 6;
+     * since, a duty cycle computed from it would be meaningless.
+     *
+     * 3dre-b: all three reads are taken BEFORE the first store, and an all-ones
+     * read on any of them is refused as RB_BL_REFUSE_DEAD (7), not GATE (6).
+     * Boot evidence: after powerUp the block reads all-ones, and the old gate
+     * accepted that (PWM_EN set, period non-zero), so the store went ahead and
+     * the 2000-spin pending wait below ran on dead reads inside WindowServer's
+     * IOFramebufferOpen. The decision is rb_bl_set_gate() so the hosttest owns it. */
+    const uint32_t gate = rb_bl_set_gate(cntl, period, lock0);
+    if (gate != RB_BL_REFUSE_OK) {
+        if (gate == RB_BL_REFUSE_DEAD) { blDeadReads++; }
+        blRefuse = gate;
         return false;
     }
 
@@ -413,7 +424,6 @@ bool RBAMDFramebuffer::blSetLevel(uint32_t level)
      * REG_UPDATE_2(BL_PWM_GRP1_IGNORE_MASTER_LOCK_EN, 1, BL_PWM_GRP1_REG_LOCK, 1).
      * Read-modify-write so the frame-start and readback bits keep whatever
      * the firmware chose. */
-    const uint32_t lock0 = blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK];
     blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK] =
         (lock0 & ~RB_BL_LOCK_UPDATE_PENDING) |
         RB_BL_LOCK_IGNORE_MASTER | RB_BL_LOCK_REG_LOCK;
@@ -431,8 +441,15 @@ bool RBAMDFramebuffer::blSetLevel(uint32_t level)
     {
         unsigned spins = RB_BL_PENDING_SPINS;
         while (spins--) {
-            if ((blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK] &
-                 RB_BL_LOCK_UPDATE_PENDING) == 0u) {
+            const uint32_t lk = blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK];
+            /* 3dre-b: the block stopped answering during our own write. Every
+             * further read would be dead too, and each costs a bus round trip,
+             * so stop now. Not counted as a timeout: spins is not -1 here. */
+            if (rb_bl_dead(lk)) {
+                blDeadReads++;
+                break;
+            }
+            if ((lk & RB_BL_LOCK_UPDATE_PENDING) == 0u) {
                 break;
             }
             IODelay(1);

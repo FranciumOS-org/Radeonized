@@ -70,7 +70,15 @@ OSDefineMetaClassAndStructors(RembrandtGPUPeer, IOService)
 // key's update always lands (the match loop precedes the bound), so a
 // saturated table degrades only for keys published for the first time, which
 // is precisely what a new instrument consists of.
-#define RBGPU_MAX_DIAGS 1024
+// 3dre (2026-12-17): raised to 1536. The last reading was diag_used 997 of
+// 1024, which left 27 slots. 3dre adds up to fourteen NEW keys (dre_armed,
+// dre_reads, dre_regs, dre_regregs, dre_always, dre_full, dre_idx, dre_reg,
+// dre_prev, and dre_ctx or dre_ctx0/dre_ctx1), and a new key that finds the
+// table full is dropped in silence, the failure this comment already records
+// twice. Worst case 997 + 14 = 1011 of 1536. The NVRAM summary is NOT a copy
+// of this table: it is a fixed key list (kRbgpuNvramKeys) read by name, so a
+// larger table does not change what it writes. The 512-byte note is unaffected.
+#define RBGPU_MAX_DIAGS 1536
 #define RBGPU_BUF_SIZE  4096
 
 struct LogEntry {
