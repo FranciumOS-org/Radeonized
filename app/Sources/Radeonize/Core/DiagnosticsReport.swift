@@ -56,9 +56,14 @@ enum DiagnosticsReport {
     private static func latestOperationLog() -> String {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: OperationLog.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        guard let newest = files.filter({ $0.pathExtension == "log" }).max(by: { modified($0) < modified($1) }),
+        // A launch that verifies the built-in release writes a log of its own on every start.
+        // Skip those, so the report shows the last install, restore or download, not a launch.
+        let operations = files.filter {
+            $0.pathExtension == "log" && !$0.lastPathComponent.hasSuffix("-offline-verify.log")
+        }
+        guard let newest = operations.max(by: { modified($0) < modified($1) }),
               let text = try? String(contentsOf: newest, encoding: .utf8) else {
-            return "no operation has run yet"
+            return "no install, restore or download has run yet"
         }
         return "\(newest.lastPathComponent)\n" + lastLines(text, 300)
     }

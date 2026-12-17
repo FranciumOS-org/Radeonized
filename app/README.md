@@ -6,7 +6,7 @@ A small macOS app that installs [Radeonized](https://github.com/FranciumOS-org/R
 ## What it does
 
 1. **Checks the Mac:** Intel only, a Rembrandt GPU on the PCI bus, macOS Sequoia (15) or Tahoe (26). Warns when an NVIDIA GPU is active, which means hybrid mode.
-2. **Downloads the latest GitHub release** and checks its `.sha256` before unpacking anything.
+2. **Gets the release:** from the release built into the app when there is one (no network), or otherwise by downloading the latest GitHub release. Either way the zip is checked against its `.sha256` before anything is unpacked.
 3. **Lists EFI partitions** (mounted or not, internal or USB, SSD or HDD) and marks the one with OpenCore.
 4. **Installs two kexts, by two mechanisms:**
    - `RembrandtGPU.kext` → `EFI/OC/Kexts/`, after Lilu, with `config.plist` edited (same as `tools/efi.sh`).
@@ -17,10 +17,69 @@ A small macOS app that installs [Radeonized](https://github.com/FranciumOS-org/R
 ## Build
 
 ```sh
-./scripts/make-app.sh      # → build/Radeonize.app (ad-hoc signed, Intel)
+./scripts/make-app.sh      # → build/Radeonize.app (ad-hoc signed, Intel, online only)
+./scripts/make-dmg.sh      # → build/Radeonize-<version>.dmg, the app and an Applications link
 ```
 
-Requires the Command Line Tools (`swift build`). No Xcode project is needed.
+Requires the Command Line Tools (`swift build`). No Xcode project is needed. The version is
+`RADEONIZE_VERSION` in `make-app.sh` (default `0.1.0`); `make-dmg.sh` reads it back from the
+built app, so the image name cannot drift from the app.
+
+## Offline installer
+
+Some Macs have no Ethernet or Wi-Fi while they are being set up, and the app is carried over
+on a USB stick. An app built with a release inside installs with no network at all.
+
+**Build it.** Put the release zip and its `.sha256` where you can reach them, then:
+
+```sh
+./scripts/make-dmg.sh --offline ../Radeonized-0.1.1.zip    # → build/Radeonize-0.1.0-offline.dmg
+./scripts/make-app.sh --bundle-release ../Radeonized-0.1.1.zip   # → build/Radeonize.app only
+```
+
+`RADEONIZE_RELEASE_ZIP=<zip>` does the same as the flag. Without it the build is online only,
+exactly as before. The offline image is named with `-offline`, so the two cannot be mixed up.
+
+**What the build refuses.** `make-app.sh` checks the zip before it compiles anything, and stops
+with exit status 1 and a reason for each of these: a `.sha256` that is missing, or does not
+match the zip; a zip that does not contain both `RembrandtGPU.kext` and `RBAMDFramebuffer.kext`;
+and any video BIOS in the zip. The last covers an `ATY,bin_image` key, a property-list data
+blob of 4 KB or more, the `ATOMBIOS` signature inside either kext, and any `.rom` or `vfct.aml`
+file. The checks are in `scripts/check-release-zip.py`.
+
+**What it carries.** The image holds the app and the Applications link, as the online image
+does. Inside the app, `Contents/Resources/offline/` holds the zip, its `.sha256`, and a
+`manifest.json` with the tag, the zip name and the SHA-256. The app is signed after those files
+are added, so the signature covers them.
+
+**How it behaves.** An app with a release inside is offline-first. At launch it checks the
+embedded zip against both its own `.sha256` and the manifest, unpacks it the same way a download
+is unpacked (into `~/Library/Application Support/Radeonize/releases/<tag>/`), and shows
+*Using the release built into this app (vX.Y.Z)*. It opens no network connection on its own.
+The only control that goes online is **Check online for a newer release**, which runs the
+download path. The diagnostics report is still built and sent only when you ask.
+
+**Check the checksum by hand.** Open the app's contents (right-click, Show Package Contents, or
+`cd` into `Radeonize.app/Contents/Resources/offline`), then:
+
+```sh
+shasum -a 256 -c Radeonized-0.1.1.zip.sha256    # prints "Radeonized-0.1.1.zip: OK"
+grep sha256 manifest.json                        # the same 64 hex digits
+```
+
+**No video BIOS in the release.** The offline installer carries the release's own files and
+nothing else. The release has no video BIOS, and the driver reads the machine's own ACPI `VFCT`
+table at boot, as described above. The build refuses a zip that carries one. A development
+`build/` plugin is never a release and must not be handed out.
+
+**Test it without a network.** `Radeonize.app/Contents/MacOS/Radeonize --selftest-offline` runs
+the built-in check with no window, prints the tag and the two kext paths, and exits. To show that
+it needs no network, run it under a sandbox that denies sockets:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+    build/Radeonize.app/Contents/MacOS/Radeonize --selftest-offline
+```
 
 ## Privileged steps
 

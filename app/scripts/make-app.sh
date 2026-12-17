@@ -2,11 +2,63 @@
 # Builds Radeonize.app from the SwiftPM package. Ad-hoc signed; no notarization
 # (the driver targets Intel Macs, and this app is for personal use).
 #
-#   ./scripts/make-app.sh          -> build/Radeonize.app
+#   ./scripts/make-app.sh                                 -> build/Radeonize.app (online only)
+#   ./scripts/make-app.sh --bundle-release <zip>          -> the same, with that release inside
+#   RADEONIZE_RELEASE_ZIP=<zip> ./scripts/make-app.sh     -> the same as --bundle-release
+#   RADEONIZE_VERSION=0.2.0 ./scripts/make-app.sh        -> CFBundleShortVersionString (default 0.1.0)
+#
+# An app with a release inside verifies and unpacks that release itself, with no
+# network, and goes online only when the user presses "Check online".
 set -eu
 
+usage() {
+    echo "usage: $0 [--bundle-release <Radeonized-X.Y.Z.zip>]" >&2
+    exit 2
+}
+
+release_zip="${RADEONIZE_RELEASE_ZIP:-}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --bundle-release)
+            [ $# -ge 2 ] || usage
+            release_zip="$2"
+            shift 2
+            ;;
+        -h|--help) usage ;;
+        *) echo "make-app.sh: unknown argument: $1" >&2; usage ;;
+    esac
+done
+
+# The version is set here and nowhere else. make-dmg.sh reads it back from the
+# built app's Info.plist, so the .dmg name cannot drift from the app.
+version="${RADEONIZE_VERSION:-0.1.0}"
+if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; then
+    echo "make-app.sh: REFUSING - version '$version' is not X.Y or X.Y.Z." >&2
+    exit 1
+fi
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -n "$release_zip" ]; then
+    if [ ! -f "$release_zip" ]; then
+        echo "make-app.sh: REFUSING - no such release zip: $release_zip" >&2
+        exit 1
+    fi
+    # Absolute before the cd below, so a relative path means what the caller typed.
+    release_zip="$(cd "$(dirname "$release_zip")" && pwd)/$(basename "$release_zip")"
+fi
 cd "$root"
+
+# OFFLINE RELEASE: check the zip BEFORE anything is built, so a bad one fails in a
+# second and not after a compile. scripts/check-release-zip.py does the checks: the
+# name, the .sha256 sidecar, the archive, both kexts, and no video BIOS in them
+# (CLAUDE.md: a build/ plugin carries this board's own VBIOS, which LICENSE.amdgpu
+# does not cover; only RELEASE builds are shippable).
+if [ -n "$release_zip" ]; then
+    verdict="$(python3 -I "$root/scripts/check-release-zip.py" "$release_zip")" \
+        || { echo "make-app.sh: REFUSING - the release zip failed its checks (see above)." >&2; exit 1; }
+    set -- $verdict
+    tag="$1"; zip_name="$2"; zip_sha="$3"
+fi
 
 swift build -c release
 bin_dir="$(swift build -c release --show-bin-path)"
@@ -50,7 +102,7 @@ if ! head -n 1 "$helper" | grep -q '^#!'; then
     exit 1
 fi
 
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -59,7 +111,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>org.franciumos.radeonize</string>
   <key>CFBundleExecutable</key><string>Radeonize</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -68,5 +120,30 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 
+# OFFLINE RELEASE, embedded. The zip and its sidecar are copied beside a manifest.
+# The app reads the manifest, never the network, to know which release it carries.
+if [ -n "$release_zip" ]; then
+    offline="$app/Contents/Resources/offline"
+    mkdir -p "$offline"
+    cp "$release_zip" "$offline/$zip_name"
+    cp "$release_zip.sha256" "$offline/$zip_name.sha256"
+    printf '{\n  "tag": "%s",\n  "zip": "%s",\n  "sha256": "%s"\n}\n' \
+        "$tag" "$zip_name" "$zip_sha" > "$offline/manifest.json"
+    # The copy is what ships, so hash the copy, not the source it came from.
+    copied="$(shasum -a 256 "$offline/$zip_name" | cut -d' ' -f1)"
+    if [ "$copied" != "$zip_sha" ]; then
+        echo "make-app.sh: REFUSING - the embedded copy hashes to $copied, not $zip_sha." >&2
+        exit 1
+    fi
+fi
+
+# Signed last, after every resource is in place, so the seal covers the offline
+# folder too. The verify is the same check a user's machine would make.
 codesign --force --sign - "$app"
-echo "built $app"
+codesign --verify --deep --strict "$app"
+echo "built $app (version $version)"
+if [ -n "$release_zip" ]; then
+    echo "  offline: release $tag built in ($zip_name, sha256 $zip_sha)"
+else
+    echo "  online only: no release built in"
+fi

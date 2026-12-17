@@ -9,10 +9,119 @@ struct ReleaseBundle: Hashable {
     let framebufferKext: URL  // RBAMDFramebuffer.kext -> /Library/Extensions
 }
 
+/// A release built into this copy of the app (`make-app.sh --bundle-release`). The build
+/// writes `offline/manifest.json` beside the zip and its `.sha256`; nothing else describes it.
+struct EmbeddedRelease: Decodable, Hashable {
+    let tag: String
+    let zip: String
+    let sha256: String
+}
+
+/// What the app's own bundle says about a built-in release. `damaged` is not `absent`:
+/// an app that carries a release it cannot read still carries one, so it stays offline-first.
+enum EmbeddedState: Equatable {
+    case absent
+    case present(EmbeddedRelease)
+    case damaged(String)
+}
+
 /// Downloads the latest GitHub release of Radeonized, checks its SHA-256, and unpacks it.
-/// Only the GitHub API and the release assets are contacted.
+/// Only the GitHub API and the release assets are contacted, and only by `fetchLatest`,
+/// which runs when the user asks for it. `offlineBundle` never touches the network.
 enum ReleaseFetcher {
     static let repo = "FranciumOS-org/Radeonized"
+
+    /// The release built into this app, if any. Reads one small file and no network.
+    static func embeddedState() -> EmbeddedState {
+        guard let folder = embeddedFolder else { return .absent }
+        let manifest = folder.appendingPathComponent("manifest.json")
+        guard FileManager.default.fileExists(atPath: manifest.path) else { return .absent }
+        do {
+            let release = try JSONDecoder().decode(EmbeddedRelease.self, from: Data(contentsOf: manifest))
+            return .present(release)
+        } catch {
+            return .damaged("its manifest.json cannot be read (\(error.localizedDescription))")
+        }
+    }
+
+    /// Verifies and unpacks the release built into this app. Offline-first: this creates no
+    /// URLSession and makes no request. The embedded zip is copied into the cache, and the
+    /// COPY is hashed and must match both the embedded .sha256 and the manifest before it is
+    /// unpacked, exactly as the online path unpacks a download.
+    static func offlineBundle(report: @escaping @Sendable (ProgressEvent) -> Void) throws -> ReleaseBundle {
+        let built: EmbeddedRelease
+        switch embeddedState() {
+        case .present(let found):
+            built = found
+        case .absent:
+            throw RadeonizeError.message("This copy of Radeonize has no release built into it. Use the online check instead.")
+        case .damaged(let why):
+            throw RadeonizeError.message("The release built into this app cannot be used: \(why). Nothing was installed. Use the online check, or rebuild the app.")
+        }
+
+        let total = 3
+        report(.step(1, total, "Using the release built into this app (\(built.tag))"))
+
+        // The manifest is data read from the bundle. Its tag names a folder and its zip
+        // name is a file, so neither may carry a separator or a relative part.
+        let sha = built.sha256.lowercased()
+        guard built.tag.range(of: #"^v[0-9][0-9A-Za-z._-]*$"#, options: .regularExpression) != nil,
+              built.zip.hasSuffix(".zip"), !built.zip.contains("/"), built.zip != "..",
+              sha.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil,
+              let folder = embeddedFolder else {
+            throw RadeonizeError.message("The release manifest built into this app is malformed. Nothing was installed.")
+        }
+        let source = folder.appendingPathComponent(built.zip)
+        let sidecar = folder.appendingPathComponent(built.zip + ".sha256")
+        guard FileManager.default.fileExists(atPath: source.path),
+              let sidecarText = try? String(contentsOf: sidecar, encoding: .utf8) else {
+            throw RadeonizeError.message("The release built into this app is incomplete: \(built.zip) or its .sha256 is missing. Nothing was installed.")
+        }
+        let sidecarSum = sidecarText.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+
+        report(.step(2, total, "Checking the SHA-256 against the built-in .sha256 and manifest"))
+        let cache = try cacheFolder(for: built.tag)
+        let zipPath = cache.appendingPathComponent("release.zip")
+        try? FileManager.default.removeItem(at: zipPath)
+        try FileManager.default.copyItem(at: source, to: zipPath)
+        let actual = try sha256Hex(of: zipPath)
+        guard actual == sha, actual == sidecarSum else {
+            try? FileManager.default.removeItem(at: zipPath)
+            throw RadeonizeError.message("The release built into this app does not match its own checksums (zip \(actual), manifest \(sha), .sha256 \(sidecarSum)). Nothing was installed.")
+        }
+
+        report(.step(3, total, "Unpacking the two kexts"))
+        return try unpack(zipPath, folder: cache, tag: built.tag)
+    }
+
+    /// Hidden launch argument `--selftest-offline`: runs `offlineBundle` with no window, prints
+    /// what it found, and exits. Run it with the network blocked to show the path needs none.
+    static func selfTestOffline() -> Never {
+        do {
+            let bundle = try offlineBundle { event in
+                switch event {
+                case let .step(number, total, label): print("step \(number)/\(total) \(label)")
+                case let .sub(_, text): print("  \(text)")
+                }
+            }
+            print("tag \(bundle.tag)")
+            print("efi \(bundle.efiKext.path)")
+            print("framebuffer \(bundle.framebufferKext.path)")
+            exit(0)
+        } catch {
+            print("FAILED \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    private static var embeddedFolder: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("offline", isDirectory: true)
+    }
+
+    private static func sha256Hex(of url: URL) throws -> String {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// `report` gets the four steps and the download's byte progress as they happen.
     static func fetchLatest(report: @escaping @Sendable (ProgressEvent) -> Void) async throws -> ReleaseBundle {
@@ -77,7 +186,12 @@ enum ReleaseFetcher {
         let zipPath = folder.appendingPathComponent("release.zip")
         try? FileManager.default.removeItem(at: zipPath)
         try FileManager.default.moveItem(at: downloaded, to: zipPath)
+        return try unpack(zipPath, folder: folder, tag: release.tag_name)
+    }
 
+    /// Unpacks a release zip into `folder/unpacked` and finds the two kexts. Shared by the
+    /// online and the built-in path, so both unpack the same way.
+    private static func unpack(_ zipPath: URL, folder: URL, tag: String) throws -> ReleaseBundle {
         let unpacked = folder.appendingPathComponent("unpacked", isDirectory: true)
         try? FileManager.default.removeItem(at: unpacked)
         let unzip = Shell.run("/usr/bin/ditto", ["-x", "-k", zipPath.path, unpacked.path])
@@ -89,7 +203,7 @@ enum ReleaseFetcher {
               let fb = findBundle(named: "RBAMDFramebuffer.kext", in: unpacked) else {
             throw RadeonizeError.message("The release does not contain both RembrandtGPU.kext and RBAMDFramebuffer.kext.")
         }
-        return ReleaseBundle(tag: release.tag_name, folder: unpacked, efiKext: efi, framebufferKext: fb)
+        return ReleaseBundle(tag: tag, folder: unpacked, efiKext: efi, framebufferKext: fb)
     }
 
     private static func cacheFolder(for tag: String) throws -> URL {

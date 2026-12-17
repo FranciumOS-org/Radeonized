@@ -9,6 +9,8 @@ final class AppModel: ObservableObject {
     @Published var volumes: [EFIVolume] = []
     @Published var selectedVolume: String?
     @Published var release: ReleaseBundle?
+    /// The release built into this copy of the app, if any. Read once at launch; no network.
+    @Published private(set) var embeddedState: EmbeddedState
     @Published var backups: [BackupItem] = []
     @Published var status = ""
     @Published var busy = false
@@ -18,6 +20,10 @@ final class AppModel: ObservableObject {
 
     /// Live view of the operation that is running (or the last one that ran).
     let progress = OperationProgress()
+
+    init() {
+        embeddedState = ReleaseFetcher.embeddedState()
+    }
 
     var selected: EFIVolume? { volumes.first { $0.id == selectedVolume } }
     var owner: String { NSUserName() }
@@ -35,8 +41,36 @@ final class AppModel: ObservableObject {
         backups = BackupStore.list()
     }
 
+    /// Launch. When a release is built into the app, verifies and unpacks it; that operation
+    /// ends with a refresh of this Mac. Otherwise reads this Mac. Offline-first: the network
+    /// is not touched here.
+    func start() async {
+        if release == nil, case .present = embeddedState {
+            await useEmbeddedRelease()
+        } else {
+            await refresh()
+        }
+    }
+
     // MARK: Release
 
+    /// The release built into this app: verify its zip against the embedded .sha256 and the
+    /// manifest, then unpack it. Reports the same steps the online path reports.
+    func useEmbeddedRelease() async {
+        guard case .present(let built) = embeddedState else { return }
+        let progress = self.progress
+        await perform("Using the release built into this app (\(built.tag))", slug: "offline-verify") {
+            let bundle = try await Task.detached(priority: .userInitiated) {
+                try ReleaseFetcher.offlineBundle { event in
+                    Task { @MainActor in progress.apply(event) }
+                }
+            }.value
+            self.release = bundle
+            return "Verified \(bundle.tag) from this app's own copy: SHA-256 matched. Nothing was downloaded. Unpacked to \(bundle.folder.path)"
+        }
+    }
+
+    /// The online path. Runs only when the user asks for it.
     func fetchRelease() async {
         let progress = self.progress
         await perform("Downloading the latest Radeonized", slug: "download") {
