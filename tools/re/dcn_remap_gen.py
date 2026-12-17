@@ -199,15 +199,17 @@ def main():
         text.append(" * DCN 3.0.2 -> 3.1.2 RAW DWORD OFFSETS, BASE_IDX %d only."
                     % args.base_idx)
         text.append(" *")
-        text.append(" * These are the units Apple's register accessor takes:")
-        text.append(" * `AmdRegisterAccess::hwReadReg32(uint)` has one argument and no")
-        text.append(" * base in the call, and 2pn resolved four observed reads 4-for-4 as")
-        text.append(" * BASE_IDX 2 offsets and 0-for-4 as absolute addresses. A register")
-        text.append(" * that changes BASE_IDX is NOT here: its destination is in another")
-        text.append(" * segment and the accessor is never told which. Sources:")
+        text.append(" * For relative-offset paths only. A register that changes")
+        text.append(" * BASE_IDX is NOT here: its destination is in another segment.")
+        text.append(" * Sources:")
     else:
-        text.append(" * DCN 3.0.2 -> 3.1.2 absolute dword addresses, for cross-checking")
-        text.append(" * only - NOT the units the hook applies. Sources:")
+        text.append(" * DCN 3.0.2 -> 3.1.2 ABSOLUTE BAR5 DWORD ADDRESSES (base + offset).")
+        text.append(" *")
+        text.append(" * Disassembly of AMDRadeonX6000Framebuffer (25G342) and hardware")
+        text.append(" * captures (3dpg, boot 163901) establish that Apple's")
+        text.append(" * AmdRegisterAccess::{hwReadReg32,readValidateReg32,writeReg32}")
+        text.append(" * and AmdDalHelper::dalAtom{Read,Write}Register32 all pass")
+        text.append(" * absolute BAR5 dword offsets across all segments. Sources:")
     text.append(" *   %s" % args.old)
     text.append(" *   %s" % args.new)
     text.append(" * Segment bases used: %s"
@@ -237,6 +239,8 @@ def main():
         text.append("    { 0x%04xu, 0x%04xu },  /* %s */" % (frm, to, name))
     text.append("};")
     text.append("")
+    text.append("#define RB_DCN_REMAP_ABSOLUTE %uu"
+                % (1 if args.key == "absolute" else 0))
     text.append("#define RB_DCN_REMAP_COUNT "
                 "(sizeof(rb_dcn_remap_tbl) / sizeof(rb_dcn_remap_tbl[0]))")
     text.append("")

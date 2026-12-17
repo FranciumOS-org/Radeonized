@@ -34,6 +34,7 @@
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
 #include "rb_dalphy.h"    /* 3dpg: RDPCS/DPCS wedge-band read guard */
+#include "rb_dalwrite.h"  /* 3daw: DAL write safety wall & scoped AUX2 pass-through */
 
 #ifndef RB_HWID_MP1
 #define RB_HWID_MP1 1
@@ -9722,9 +9723,11 @@ static void rbgpu_dal_trace(char kind, uint32_t reg, uint32_t val) {
 // promotion, display intact) produced four reads, and `dal_tr0` now captures
 // them with their addresses. Four numbers settle it.
 static bool     g_dal_pass    = false;     // -rbgpudalpass
+static bool     g_dal_aux2    = false;     // -rbgpudalaux2 (scoped AUX2 write pass-through)
 static uint8_t  g_dal_enc     = 0;         // 0 unknown, 1 dword, 2 byte
 static uint64_t g_dal_passed  = 0;
 static uint64_t g_dal_denied  = 0;
+static rb_daw_state_t g_daw   = {};
 
 // 3dcn-c: REDIRECTING INSTEAD OF DROPPING, which is what addresses 2po.
 //
@@ -9755,95 +9758,117 @@ static uint64_t g_dal_rdr     = 0;         // reads redirected
 static uint64_t g_dal_blk     = 0;         // writes blocked (no destination)
 static uint64_t g_dal_untr    = 0;         // units wrong: cannot translate
 
+static const char *rbgpu_daw_wall_name(uint32_t reason) {
+    switch (reason) {
+    case RB_DAW_WALL_PHY:   return "phy";
+    case RB_DAW_WALL_DMCUB: return "dmcub";
+    case RB_DAW_WALL_SMU:   return "smu";
+    case RB_DAW_WALL_PANEL: return "panel";
+    default:                return "none";
+    }
+}
+
+__attribute__((noinline))
+static void rbgpu_daw_seed(void) {
+    const uint32_t aux2Armed = (g_dal_aux2 && g_dal_enc != 0) ? 1u : 0u;
+    rbgpu_diag_set_num("dal_aux2_armed", aux2Armed);
+    rbgpu_diag_set_num("dal_aux2_w",     0);
+    rbgpu_diag_set_num("dal_aux2_first", 0);
+    rbgpu_diag_set_num("dal_aux2_last",  0);
+    rbgpu_diag_set_num("dal_wall_blk",   0);
+    rbgpu_diag_set_num("dal_wall_first", 0);
+    rbgpu_diag_set_num("dal_wall_phy",   0);
+    rbgpu_diag_set_num("dal_wall_dmcub", 0);
+    rbgpu_diag_set_num("dal_wall_smu",   0);
+    rbgpu_diag_set_num("dal_wall_panel", 0);
+}
+
 // Returns true if this write should reach the chip, and writes the offset to
 // use into *reg_out ON EVERY OUTCOME - the unchanged input when the answer is
 // "drop it", so the trace reports what was refused and not merely that
 // something was (rule 14).
-static bool rbgpu_dal_allow(uint32_t reg, uint32_t *reg_out) {
+static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t *reg_out) {
     if (reg_out) { *reg_out = reg; }
-    if (!g_dal_pass || g_dal_enc == 0) {
-        g_dal_denied++;
-        return false;                      // the default is still: drop it
-    }
-    const uint32_t dw = (g_dal_enc == 2) ? (reg >> 2) : reg;
+    uint32_t use = reg;
+    uint32_t wall_reason = RB_DAW_WALL_NONE;
+    const uint32_t passAll  = g_dal_pass ? 1u : 0u;
+    const uint32_t passAux2 = g_dal_aux2 ? 1u : 0u;
+    const uint32_t remap    = g_dal_remap ? 1u : 0u;
+    const uint32_t dec = rb_daw_decide(reg, enc, passAll, passAux2, remap,
+                                       &use, &wall_reason);
 
-    if (g_dal_remap) {
-        // The decode, the lookup and the re-encode are ONE call in
-        // src/common, not three steps here, because the re-encode is where
-        // the hazard is: `arg >> 2` then `to << 2` silently realigns a
-        // misaligned byte address. rb_dcn_dal_action_enc() refuses that
-        // instead, and the hosttest covers it.
-        uint32_t use = reg;
-        const uint32_t act = rb_dcn_dal_action_enc(reg, g_dal_enc, &use);
-        /* 3ret-f: NO MARK ON THE WRITE PATH, and the reason is 2fo.
-         *
-         * Three bounded marks on the write counter were written here and then
-         * removed before any boot ran them. 2fo's comment on `rbgpu_gate_2en`
-         * is explicit: ~24 synchronous NVRAM device transactions inside
-         * `IOService::start` are the one thing present in all 24 wedged boots
-         * of that family and absent from the twenty milestones before it, and
-         * "the trail has never been removed and the chain never run without
-         * it." Putting a flash commit inside the DAL write classifier - which
-         * runs during Apple's `start()`, the exact window 2fo indicts - would
-         * add commits to the path being measured. Rule 16: the instrument is a
-         * suspect, and when a measurement and a suspect are both new, remove
-         * the suspect rather than reason about it.
-         *
-         * Boot 582 crawled with `w=3`, so the commit budget this boot is
-         * small and the five marks that remain (700-704) are all outside the
-         * write path. The write counters are still published to the diag table
-         * by the two start hooks, which is where they were always read from. */
-        if (act == RB_DCN_ACT_REDIRECT) {
-            if (reg_out) { *reg_out = use; }
-            g_dal_wrr++;
-            if (g_dal_wrr <= 16)
-                rbgpu_log("3dcn-c: REDIRECT write %#x -> %#x (dword %#x)",
-                          reg, use, dw);
-            /* 3dcn-d: NO diag publish from here. rbgpu_diag_set_num() takes a
-             * lock, this runs per register access, and the periodic refresh
-             * already publishes dal_wrr - rule 31 applied to our own
-             * instrument, which is what 2sv/2xm paid for. */
-            return true;
+    if (dec == RB_DAW_DEC_DROP) {
+        g_dal_denied++;
+        return false;
+    }
+
+    const uint32_t dw = (enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
+
+    if (dec == RB_DAW_DEC_WALL) {
+        const int pub = rb_daw_note_wall(&g_daw, dw, wall_reason);
+        g_dal_blk++;
+        if (g_daw.wall_blk <= 16u) {
+            rbgpu_log("3daw: WALL(%s) blocked write reg %#x (dw %#x)",
+                      rbgpu_daw_wall_name(wall_reason), reg, dw);
         }
-        if (act == RB_DCN_ACT_BLOCK) {
-            g_dal_blk++;
-            if (g_dal_blk <= 16)
-                rbgpu_log("3dcn-c: BLOCK write dword %#x - no 3.1.2 "
-                          "destination and the offset is a different "
-                          "register here", dw);
-            return false;
+        if (pub) {
+            rbgpu_diag_set_num("dal_wall_blk",   g_daw.wall_blk);
+            rbgpu_diag_set_num("dal_wall_first", g_daw.wall_first);
+            rbgpu_diag_set_num("dal_wall_phy",   g_daw.wall_phy);
+            rbgpu_diag_set_num("dal_wall_dmcub", g_daw.wall_dmcub);
+            rbgpu_diag_set_num("dal_wall_smu",   g_daw.wall_smu);
+            rbgpu_diag_set_num("dal_wall_panel", g_daw.wall_panel);
         }
-        if (act == RB_DCN_ACT_UNTRANSLATABLE) {
-            // Only reachable with rbgpudalenc=byte and a misaligned
-            // argument, which says the declared units are wrong. Drop it and
-            // say so loudly rather than translate it wrongly.
-            g_dal_untr++;
-            if (g_dal_untr <= 16)
-                rbgpu_log("3dcn-c: UNTRANSLATABLE write arg %#x under "
-                          "units=%u - DROPPED. A register address is "
-                          "4-aligned, so rbgpudalenc= is probably wrong.",
-                          reg, g_dal_enc);
-            rbgpu_diag_set_num("dal_untr", g_dal_untr);
-            return false;
-        }
-        g_dal_passed++;
-        if (g_dal_passed == 1 || (g_dal_passed & 0xff) == 0)
-            rbgpu_diag_set_num("dal_passed", g_dal_passed);
+        return false;
+    }
+    if (dec == RB_DAW_DEC_BLOCK) {
+        g_dal_blk++;
+        if (g_dal_blk <= 16)
+            rbgpu_log("3dcn-e: BLOCK write dword %#x - no 3.1.2 "
+                      "destination and the offset is a different "
+                      "register here", dw);
+        return false;
+    }
+    if (dec == RB_DAW_DEC_UNTRANSLATABLE) {
+        g_dal_untr++;
+        if (g_dal_untr <= 16)
+            rbgpu_log("3dcn-e: UNTRANSLATABLE write arg %#x under "
+                      "units=%u - DROPPED. A register address is "
+                      "4-aligned, so rbgpudalenc= is probably wrong.",
+                      reg, enc);
+        rbgpu_diag_set_num("dal_untr", g_dal_untr);
+        return false;
+    }
+    if (dec == RB_DAW_DEC_REDIRECT) {
+        if (reg_out) { *reg_out = use; }
+        g_dal_wrr++;
+        if (g_dal_wrr <= 16)
+            rbgpu_log("3dcn-e: REDIRECT write %#x -> %#x (dword %#x)",
+                      reg, use, dw);
         return true;
     }
 
-    if (rb_dcn_is_denied(dw)) {
-        g_dal_denied++;
-        if (g_dal_denied <= 16)
-            rbgpu_log("2pm: DENIED write to %#x (dword %#x) - this register "
-                      "moved between dcn302 and dcn312", reg, dw);
-        rbgpu_diag_set_num("dal_denied", g_dal_denied);
-        return false;
-    }
+    /* RB_DAW_DEC_PASS */
+    if (reg_out) { *reg_out = use; }
     g_dal_passed++;
+    if (rb_daw_is_aux2(dw)) {
+        const int pubAux = rb_daw_note_aux2(&g_daw, dw);
+        if (g_daw.aux2_w <= 16u) {
+            rbgpu_log("3daw: PASS AUX2 write reg %#x (dw %#x)", reg, dw);
+        }
+        if (pubAux) {
+            rbgpu_diag_set_num("dal_aux2_w",     g_daw.aux2_w);
+            rbgpu_diag_set_num("dal_aux2_first", g_daw.aux2_first);
+            rbgpu_diag_set_num("dal_aux2_last",  g_daw.aux2_last);
+        }
+    }
     if (g_dal_passed == 1 || (g_dal_passed & 0xff) == 0)
         rbgpu_diag_set_num("dal_passed", g_dal_passed);
     return true;
+}
+
+static bool rbgpu_dal_allow(uint32_t reg, uint32_t *reg_out) {
+    return rbgpu_dal_allow_enc(reg, g_dal_enc, reg_out);
 }
 
 // The offset a READ should use. Reads are REDIRECTED and never blocked: a
@@ -10281,6 +10306,15 @@ static void rbgpu_dpg_publish(int isNew, uint32_t prevDistinct) {
 }
 
 static bool rbgpu_dpg_guard(uint32_t reg, uint32_t *outVal) {
+    if (g_dpg_armed && rb_dpg_is_safe_phy_read(reg)) {
+        if (rb_dpg_note_pass(&g_dpg)) {
+            if (g_dpg.phy_pass == 1u) {
+                rbgpu_log("3dpg-b: allowing safe PHY status read reg %#x", reg);
+            }
+            rbgpu_diag_set_num("dpg_phy_pass", g_dpg.phy_pass);
+        }
+        return false;
+    }
     if (!rb_dpg_should_block(g_dpg_armed ? 1u : 0u, reg))
         return false;
     const uint32_t prevDistinct = g_dpg.distinct;
@@ -10337,7 +10371,8 @@ static void hooked_dal_biosw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_count("dal_w_bios", &g_dal_w_bios);
     rbgpu_dal_record(reg, val, "B", __builtin_frame_address(0));
     uint32_t use = reg;
-    if (rbgpu_dal_allow(reg, &use))
+    /* AmdBiosParserHelper::writeReg32 takes a byte offset before converting to dword. */
+    if (rbgpu_dal_allow_enc(reg, RB_DCN_ENC_BYTE, &use))
         orig_dal_biosw_2pj(ctx, use, val);
 }
 
@@ -11960,9 +11995,11 @@ static void rbgpu_dpg_apply(KernelPatcher &patcher, size_t id,
                             mach_vm_address_t address, size_t size) {
     rbgpu_diag_set_num("dpg_armed", g_dpg_armed ? 1 : 0);
     rbgpu_diag_set_num("dpg_rvr_routed", 0);
-    rbgpu_diag_set_num("dpg_hits", 0);
-    rbgpu_diag_set_num("dpg_first", 0);
+    rbgpu_diag_set_num("dpg_hits",     0);
+    rbgpu_diag_set_num("dpg_phy_pass", 0);
+    rbgpu_diag_set_num("dpg_first",    0);
     rbgpu_diag_set_num("dpg_distinct", 0);
+    rbgpu_daw_seed();
     for (uint32_t i = 0; i < RB_DPG_REC_N; i++) {
         char dpgKey[16];
         snprintf(dpgKey, sizeof(dpgKey), "dpg_r%u", i);
@@ -12177,6 +12214,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         rbgpu_diag_set_num("dal_on", 0);
         g_dal_on = false;
         g_dal_pass = false;
+        g_dal_aux2 = false;
         g_dal_remap = false;
         g_dalfb_real = false;
         return;
@@ -13440,6 +13478,7 @@ void RGPU::init() {
     rbgpu_log("3dpg: RDPCS/DPCS wedge-band read guard [%#x..%#x] %s (-rbgpunodalphyguard disarms)",
               RB_DPG_ABS_LO, RB_DPG_ABS_HI, g_dpg_armed ? "ARMED" : "off");
     g_dal_pass = checkKernelArgument("-rbgpudalpass");
+    g_dal_aux2 = g_dal_on && checkKernelArgument("-rbgpudalaux2");
     char encbuf[12] = {};
     if (PE_parse_boot_argn("rbgpudalenc", encbuf, sizeof(encbuf)) && encbuf[0]) {
         if (!strncmp(encbuf, "dword", 5)) g_dal_enc = 1;
@@ -13452,29 +13491,38 @@ void RGPU::init() {
                   "Read dal_tr0 from a controller-only boot first.");
         rbgpu_diag_set_num("dal_pass_refused", 1);
     }
+    if (g_dal_aux2 && g_dal_enc == 0) {
+        rbgpu_log("3daw: -rbgpudalaux2 REFUSED - rbgpudalenc= is not set, so "
+                  "AUX2 writes stay DROPPED.");
+        rbgpu_diag_set_num("dal_aux2_refused", 1);
+        g_dal_aux2 = false;
+    }
     rbgpu_diag_set_num("dal_pass", (g_dal_pass && g_dal_enc) ? g_dal_enc : 0);
-    rbgpu_log("2pm: selective pass-through %s (deny list %u offsets)",
+    rbgpu_log("2pm: selective pass-through %s (absdeny list %u offsets)",
               (g_dal_pass && g_dal_enc)
                   ? (g_dal_enc == 1 ? "ARMED units=dword" : "ARMED units=byte")
                   : "off - every write dropped",
-              RB_DCN_DENY_COUNT);
+              (unsigned)RB_DCN_ABSDENY_COUNT);
+    rbgpu_log("3daw: surgical AUX2 write pass-through %s (safety wall active: "
+              "phy/dmcub/smu/panel blocked)",
+              (g_dal_aux2 && g_dal_enc) ? "ARMED (-rbgpudalaux2)" : "off");
 
-    // 3dcn-c: the remap depends on the pass-through arm and on the units, so
+    // 3dcn-e: the remap depends on the pass-through arm and on the units, so
     // it refuses rather than arming half of itself (rule 34).
     g_dal_remap = checkKernelArgument("-rbgpudalremap");
     if (g_dal_remap && !(g_dal_pass && g_dal_enc)) {
-        rbgpu_log("3dcn-c: -rbgpudalremap REFUSED - it needs -rbgpudalpass "
+        rbgpu_log("3dcn-e: -rbgpudalremap REFUSED - it needs -rbgpudalpass "
                   "and rbgpudalenc=, which are not both set. Falling back to "
-                  "2pm's policy: every moved write DROPPED.");
+                  "default policy.");
         rbgpu_diag_set_num("dal_remap_refused", 1);
         g_dal_remap = false;
     }
     rbgpu_diag_set_num("dal_remap", g_dal_remap ? 1 : 0);
-    rbgpu_log("3dcn-c: dcn302->dcn312 remap %s (%u redirects, %u blocked; "
+    rbgpu_log("3dcn-e: dcn302->dcn312 absolute BAR5 remap %s (%u redirects, %u blocked; "
               "reads redirected, never blocked)",
               g_dal_remap ? "ARMED by -rbgpudalremap"
-                          : "off - 2pm deny-only, which is 2po's configuration",
-              (unsigned)RB_DCN_REMAP_COUNT, 29u);
+                          : "off",
+              (unsigned)RB_DCN_REMAP_COUNT, 73u);
 
     g_dalfb_real = checkKernelArgument("-rbgpudalfbreal");
     rbgpu_log("2pk: Wrangler promotion %s - it will take IOFramebuffer, let "
