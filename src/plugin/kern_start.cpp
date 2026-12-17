@@ -32,6 +32,7 @@
 #include "rb_nowait.h"     /* 3nwt: -rbgpudalnowait, two register waits made to return */
 #include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
+#include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
 
 #ifndef RB_HWID_MP1
 #define RB_HWID_MP1 1
@@ -10086,13 +10087,78 @@ static void rbgpu_dre_note(uint32_t reg, uint32_t v) {
     }
 }
 
+/* 3vhs: the validateHwState instrument (-rbgpudalnoremoval). Opt-in, routed
+ * ONLY when armed (rb_vhs_gate: the argument AND a measured OS). The pure logic
+ * is in src/common/rb_vhs.h. This hook is measurement only: it counts, captures
+ * the first equal-and-DEAD call, and then ALWAYS calls the original and returns
+ * its result. See rb_vhs.h for why the return-value replacement is not here.
+ * The state is zero-initialised BSS, so no init call is needed. */
+typedef uint32_t (*t_rbVhsValidate)(void *, uint32_t, uint32_t, uint32_t);
+static t_rbVhsValidate orig_vhs_validate = nullptr;
+static rb_vhs_state_t  g_vhs;
+static uint32_t        g_vhs_armed = 0u;
+
+static void rbgpu_vhs_publish(void) {
+    rbgpu_diag_set_num("vhs_calls",    g_vhs.calls);
+    rbgpu_diag_set_num("vhs_eq",       g_vhs.eq);
+    rbgpu_diag_set_num("vhs_ffff",     g_vhs.ffff);
+    rbgpu_diag_set_num("vhs_captured", g_vhs.captured);
+}
+
+static uint32_t hooked_vhs_validate(void *self, uint32_t reg, uint32_t p2, uint32_t p3) {
+    const int cap = rb_vhs_note(&g_vhs, reg, p2, p3);
+    if (rb_vhs_publish_due(g_vhs.calls, cap))
+        rbgpu_vhs_publish();
+    if (cap) {
+        rbgpu_diag_set_num("vhs_first_reg", g_vhs.first_reg);
+        rbgpu_diag_set_num("vhs_first_idx", g_vhs.first_idx);
+    }
+    return orig_vhs_validate(self, reg, p2, p3);
+}
+
+/* 3vhs-c: the canary substitution (rb_vhs.h, C1-C17). Runs at the very end of
+ * hooked_dal_hwr_2pj, AFTER the original read and after the ring and trace
+ * notes, which therefore keep the real value. It changes only the RETURNED
+ * value, and only for a read of the canary id, only when armed. Armed means the
+ * argument AND the OS gate, read here from the same two terms the route gate
+ * used. Read-only except for the returned value: no write to the object. */
+static uint32_t g_vhs_argset = 0u;
+static uint32_t g_vhs_osok   = 0u;
+
+static void rbgpu_vhs_can_publish(void) {
+    rbgpu_diag_set_num("vhs_canreads", g_vhs.canreads);
+    rbgpu_diag_set_num("vhs_canfix",   g_vhs.canfix);
+    rbgpu_diag_set_num("vhs_canraw",   g_vhs.canraw);
+}
+
+static uint32_t rbgpu_vhs_canary(void *self, uint32_t reg, uint32_t v) {
+    if (!g_vhs_armed)
+        return v;
+    /* rule 19: refuse a self pointer below the kalloc floor before reading. */
+    const int selfOk = rb_vhs_self_ok(reinterpret_cast<uint64_t>(self)) ? 1 : 0;
+    const uint32_t canary = selfOk
+        ? *reinterpret_cast<volatile uint32_t *>(reinterpret_cast<uint8_t *>(self) + RB_VHS_CANARY_OFF)
+        : RB_VHS_NONE;
+    if (rb_vhs_can_note_canary(&g_vhs, canary, selfOk))
+        rbgpu_diag_set_num("vhs_canary", canary);
+    uint32_t out = v;
+    const unsigned code = rb_vhs_can_step(&g_vhs, g_vhs_argset, g_vhs_osok,
+                                          selfOk, reg, canary, v, &out);
+    if (rb_vhs_can_publish_due(&g_vhs, code))
+        rbgpu_vhs_can_publish();
+    if (code == RB_VHS_CAN_FIX && g_vhs.canfix == 1u)
+        rbgpu_log("3vhs-c: canary 0x%x read all-ones on reg 0x%x - returned 0 "
+                  "(first substitution)", canary, reg);
+    return out;
+}
+
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     uint32_t v = orig_dal_hwr_2pj(self, rbgpu_dal_rd_off(reg));
     rbgpu_dal_ring_note('r', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_hw", &g_dal_r_hw);
     rbgpu_dre_note(reg, v);                                         /* 3dre */
     rbgpu_dal_trace('r', reg, v);
-    return v;
+    return rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
 }
 static uint32_t hooked_dal_atomr_2pj(void *self, void *ctx, uint32_t reg) {
     uint32_t v = orig_dal_atomr_2pj(self, ctx, rbgpu_dal_rd_off(reg));
@@ -11689,6 +11755,50 @@ static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
     rbgpu_smf2_apply(address, size, armed, osOk, textOk, n);
 }
 
+/* 3vhs: installs the validateHwState route when armed. Seeded BEFORE the route
+ * can fire, so every key exists on every path (rule 14): vhs_routed 0 and
+ * vhs_captured 0 mean "not routed" and "not seen", and the capture fields carry
+ * RB_VHS_NONE until a capture writes them. Rule 1: defined in nm -m at 0xbf70a10.
+ * Rule 2: the first five bytes are 55 48 89 e5 41 (push rbp; mov rbp,rsp; the
+ * opening of push r15), no branch. Rule 3: no other RouteRequest names it in
+ * src/ or tools/. Rule 5: the length prefixes 32 and 15 match the name. */
+__attribute__((noinline))
+static void rbgpu_vhs_apply(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size) {
+    const uint32_t argset = checkKernelArgument("-rbgpudalnoremoval") ? 1u : 0u;
+    const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+    g_vhs_argset = argset;
+    g_vhs_osok   = osOk;
+    g_vhs_armed  = rb_vhs_gate(argset, osOk);
+    rbgpu_diag_set_num("vhs_armed",     g_vhs_armed);
+    rbgpu_diag_set_num("vhs_routed",    0);
+    rbgpu_diag_set_num("vhs_calls",     0);
+    rbgpu_diag_set_num("vhs_eq",        0);
+    rbgpu_diag_set_num("vhs_ffff",      0);
+    rbgpu_diag_set_num("vhs_captured",  0);
+    rbgpu_diag_set_num("vhs_first_reg", RB_VHS_NONE);
+    rbgpu_diag_set_num("vhs_first_idx", RB_VHS_NONE);
+    rbgpu_diag_set_num("vhs_canary",    RB_VHS_NONE);   /* 3vhs-c: seeded, so absence is not an id */
+    rbgpu_diag_set_num("vhs_canreads",  0);
+    rbgpu_diag_set_num("vhs_canfix",    0);
+    rbgpu_diag_set_num("vhs_canraw",    RB_VHS_NONE);
+    if (!g_vhs_armed)
+        return;
+
+    KernelPatcher::RouteRequest vh(
+        "__ZN32AMDRadeonX6000_AmdRegisterAccess15validateHwStateEjjj",
+        hooked_vhs_validate, orig_vhs_validate);
+    if (patcher.routeMultiple(id, &vh, 1, address, size)) {
+        rbgpu_diag_set_num("vhs_routed", 1);
+        rbgpu_log("3vhs: routed validateHwState (armed, measurement only) - "
+                  "the first equal-DEAD call will be captured");
+    } else {
+        patcher.clearError();
+        rbgpu_log("3vhs: FAILED to route validateHwState - the instrument is "
+                  "absent this boot; nothing else is changed by it");
+    }
+}
+
 /* 3nwt: the opt-in early stop of Apple's register waits in
  * AMDRadeonX6000Framebuffer (-rbgpudalnowait). The patterns, the windows, the
  * plan and every refusal code live in src/common/rb_nowait.h; this file scans
@@ -12154,6 +12264,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
 
     rbgpu_csj_apply(patcher, id);
     rbgpu_csk_apply(patcher, id, address, size);
+    rbgpu_vhs_apply(patcher, id, address, size);   /* 3vhs: opt-in, armed only */
 
     rbgpu_dal_mark(700);   /* every DAL route installed; the remap is in force */
     KernelPatcher::RouteRequest st(
