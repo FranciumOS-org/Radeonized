@@ -13,6 +13,7 @@
  * file offset 2480, size 0x1ec6a8 for 25G342):
  *   cc -std=gnu11 -O2 -Wall -Wextra -Werror -I src/common tools/re/nwtscan.c -o build/re/nwtscan
  *   build/re/nwtscan build/re/AMDRadeonX6000Framebuffer 0xbf549b0 2480 0x1ec6a8
+ * (3nwt-c: eight sites. The three leaf sites scan S5..S7.)
  * Exit status is the number of sites that did not verify.
  */
 #include <stdio.h>
@@ -26,13 +27,19 @@ static const uint8_t pat_s1[] = { RB_NWT_S1_BYTES };
 static const uint8_t pat_s2[] = { RB_NWT_S2_BYTES };
 static const uint8_t pat_s3[] = { RB_NWT_S3_BYTES };
 static const uint8_t pat_s4[] = { RB_NWT_S4_BYTES };
+static const uint8_t pat_s5[] = { RB_NWT_S5_BYTES };   /* 3nwt-c leaf 0xc02b717 */
+static const uint8_t pat_s6[] = { RB_NWT_S6_BYTES };   /* 3nwt-c leaf 0xc02b6be */
+static const uint8_t pat_s7[] = { RB_NWT_S7_BYTES };   /* 3nwt-c leaf 0xbfdcea8 */
 
 static const uint8_t *pat_for(uint32_t site, uint32_t *len) {
     switch (rb_nwt_pat(site)) {
     case RB_NWT_PAT_S1: *len = sizeof(pat_s1); return pat_s1;
     case RB_NWT_PAT_S2: *len = sizeof(pat_s2); return pat_s2;
     case RB_NWT_PAT_S3: *len = sizeof(pat_s3); return pat_s3;
-    default:            *len = sizeof(pat_s4); return pat_s4;
+    case RB_NWT_PAT_S4: *len = sizeof(pat_s4); return pat_s4;
+    case RB_NWT_PAT_S5: *len = sizeof(pat_s5); return pat_s5;
+    case RB_NWT_PAT_S6: *len = sizeof(pat_s6); return pat_s6;
+    default:            *len = sizeof(pat_s7); return pat_s7;
     }
 }
 
@@ -42,7 +49,10 @@ static const char *name_of(uint32_t site) {
     case RB_NWT_SITE_B:  return "B  pure poll, entry";
     case RB_NWT_SITE_C:  return "C  count 0xc103edb -> 0xc02b717";
     case RB_NWT_SITE_D1: return "D1 count 0xbfdcc44 -> 0xbfdcea8";
-    default:             return "D2 count 0xbfdcc44 -> 0xc02b6be";
+    case RB_NWT_SITE_D2: return "D2 count 0xbfdcc44 -> 0xc02b6be";
+    case RB_NWT_SITE_L717:  return "L717 leaf 0xc02b717 count -> xor";
+    case RB_NWT_SITE_L6BE:  return "L6BE leaf 0xc02b6be count -> xor";
+    default:                return "LDCEA leaf 0xbfdcea8 count -> xor";
     }
 }
 

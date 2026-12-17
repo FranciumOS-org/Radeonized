@@ -3,6 +3,15 @@
 
     objdump -d --no-show-raw-insn build/re/AMDRadeonX6000Framebuffer > build/re/fb.dis
     python3 tools/re/nwtgraph.py build/re/fb.dis 0xbfb9fa6 0xc02b717 0xc02b779
+    python3 tools/re/nwtgraph.py --loops build/re/fb.dis       # whole file (3nwt-c)
+
+--loops walks EVERY function, not only the subtree of a root (3nwt-c). For each
+counted delay loop (a backward branch whose span holds a delay call) it prints
+the function, the loop, the register reads and writes inside, and the BOUND
+the loop's compare tests: a constant, or the register's last writer before the
+loop head (an entry argument when there is none). That is the classification
+behind the 3nwt-c site table: a count from an argument or a field can be
+clamped inside the poll; a constant count is a different (immediate) edit.
 
 Reads an objdump listing, cuts it into functions at call targets and at
 `push %rbp` entries that follow a terminator (ret, unconditional jmp, ud2),
@@ -248,7 +257,113 @@ def eax_read_after(a, insns, order):
     return "NONE"
 
 
+FAMILY = {}
+for _fam, _names in {
+    "a": ["%eax", "%rax", "%al", "%ax"], "b": ["%ebx", "%rbx", "%bl"],
+    "c": ["%ecx", "%rcx", "%cl"], "d": ["%edx", "%rdx", "%dl"],
+    "si": ["%esi", "%rsi", "%sil"], "di": ["%edi", "%rdi", "%dil"],
+    "r8": ["%r8d", "%r8", "%r8b"], "r9": ["%r9d", "%r9", "%r9b"],
+    "r12": ["%r12d", "%r12", "%r12b"], "r13": ["%r13d", "%r13", "%r13b"],
+    "r14": ["%r14d", "%r14", "%r14b"], "r15": ["%r15d", "%r15", "%r15b"],
+}.items():
+    for _n in _names:
+        FAMILY[_n] = _fam
+ARG_FAMILIES = {"di", "si", "d", "c", "r8", "r9"}
+WRITERS = ("mov", "xor", "lea", "add", "sub", "dec", "inc", "and", "or", "shl",
+           "shr", "sar", "imul", "neg")
+
+
+def bound_of(insns, order, f, L, region):
+    """The register or constant that the loop's compare tests, and its last writer."""
+    lo, _hi = region[f]
+    i = order.index(L["back"])
+    ctl = None
+    prev = insns[order[i - 1]][0]
+    if not prev.startswith(("dec", "inc")):      # a decl right before jne is the counter
+        for b in order[max(0, i - 4):i]:
+            m, o = insns[b]
+            if m.startswith(("cmp", "test")):
+                ctl = (m, o)
+    if ctl is None:
+        # decl/incl-counted loop: the counter is its own bound, its INITIAL
+        # writer is the count (0xc0d62d5, 0xc0e6f33 in 3nwt-c)
+        for b in order[max(0, i - 4):i]:
+            m, o = insns[b]
+            if m.startswith(("dec", "inc")):
+                ctl = ("cmp", o)
+        if ctl is None:
+            return "no compare or counter before the back branch"
+        ops = [x.strip() for x in ctl[1].split(",")]
+        bound = ops[-1]
+        if bound.startswith("%") is False:
+            return "counter %s" % ctl[1]
+        fam = FAMILY.get(bound)
+        if fam is None:
+            return "counter %s" % bound
+        return "counter %s, initial value: %s" % (bound, _writer(insns, order, lo, L, fam))
+    ops = [x.strip() for x in ctl[1].split(",")]
+    if not ctl[0].startswith("cmp") or len(ops) != 2:
+        return "counter only (%s %s)" % ctl
+    bound = ops[0]                      # AT&T cmp src, dst: src is the bound
+    if bound.startswith("$"):
+        return "CONST %s" % bound
+    if "(" in bound or bound.startswith("0x"):
+        return "MEM %s" % bound
+    fam = FAMILY.get(bound)
+    if fam is None:
+        return "? %s" % bound
+    return "%s: %s" % (bound, _writer(insns, order, lo, L, fam))
+
+
+def _writer(insns, order, lo, L, fam):
+    """The last write to register family fam before the loop head, or the
+    entry value when none (the argument families are named)."""
+    writer = None
+    for b in order:
+        if b >= L["head"] or b < lo:
+            continue
+        m, o = insns[b]
+        if not m.startswith(WRITERS):
+            continue
+        dst = o.split(",")[-1].strip() if "," in o else o.strip()
+        if FAMILY.get(dst) == fam:
+            writer = (b, m, o)
+    if writer is None:
+        return "entry value (%s)" % ("argument" if fam in ARG_FAMILIES else "not an argument")
+    return "set at 0x%x %s %s" % (writer[0], writer[1], writer[2])
+
+
+def loops_all(insns, order, starts, region):
+    n = 0
+    for f in starts:
+        for L in loops_in(f, region, insns, order):
+            n += 1
+            lo, hi = region[f]
+            span = [b for b in order if L["head"] <= b <= L["back"]]
+            reads = []
+            for b in span:
+                m, o = insns[b]
+                if m.startswith("call"):
+                    t = target_of(m, o)
+                    if t in DELAY_STUBS:
+                        continue
+                    if t == READ_CALL:
+                        reads.append("direct")
+                    elif t is None and o.startswith("*"):
+                        reads.append("ind " + o)
+            print("0x%x size %4d loop back 0x%x head 0x%x (%s) delays %d reads [%s] writes %d" % (
+                f, hi - lo, L["back"], L["head"], L["mnem"], len(L["delays"]),
+                ", ".join(reads), len(L["writes"])))
+            print("        bound: " + bound_of(insns, order, f, L, region))
+    print("delay loops: %d" % n)
+    return 0
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--loops":
+        insns, order = parse(sys.argv[2])
+        starts, region = build_functions(insns, order)
+        return loops_all(insns, order, starts, region)
     if len(sys.argv) < 3:
         print(__doc__)
         return 2

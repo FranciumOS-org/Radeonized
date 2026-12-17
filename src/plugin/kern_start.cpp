@@ -11649,14 +11649,15 @@ static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
  * plan and every refusal code live in src/common/rb_nowait.h; this file scans
  * the loaded kext and writes a site only when that site's plan is READY.
  *
- * Five sites, each with its own scan, plan, write under setKernelWriting,
+ * Eight sites, each with its own scan, plan, write under setKernelWriting,
  * readback and changed bit (rule 20). A and B return at entry (0x55 -> 0xc3).
  * C, D1 and D2 rewrite the iteration COUNT immediate of a counted poll in its
- * caller (0x186a0 -> a small count), so the poll times out after 17 reads
- * with its own code instead of after 100001 (3nwt-b; see the header for why
- * an entry return to 0 is refused). Independent of -rbgpudalsmufast. The scan
- * runs whenever the OS is measured, armed or not, so a disarmed boot publishes
- * its match counts (rule 14). */
+ * caller (0x186a0 -> a small count). L717, L6BE and LDCEA (3nwt-c) rewrite the
+ * count COPY inside the poll itself (movl %esi -> xorl), so every caller is
+ * covered, including the indirect one boot D found. A zero count is one read
+ * and the stock timeout code (3nwt-c; see the header). Independent of
+ * -rbgpudalsmufast. The scan runs whenever the OS is measured, armed or not,
+ * so a disarmed boot publishes its match counts (rule 14). */
 struct rbgpu_nwt_site_t {
     uint32_t matches;
     uint32_t eligible;
@@ -11723,7 +11724,10 @@ static void rbgpu_nwt_apply(mach_vm_address_t address, size_t size) {
     static const uint8_t kS2[RB_NWT_LEN_B] = { RB_NWT_S2_BYTES };
     static const uint8_t kS3[RB_NWT_LEN_C] = { RB_NWT_S3_BYTES };
     static const uint8_t kS4[RB_NWT_LEN_D] = { RB_NWT_S4_BYTES };
-    const uint8_t *const kPats[4] = { kS1, kS2, kS3, kS4 };
+    static const uint8_t kS5[RB_NWT_LEN_L717] = { RB_NWT_S5_BYTES };
+    static const uint8_t kS6[RB_NWT_LEN_L6BE] = { RB_NWT_S6_BYTES };
+    static const uint8_t kS7[RB_NWT_LEN_LDCEA] = { RB_NWT_S7_BYTES };
+    const uint8_t *const kPats[RB_NWT_PAT_COUNT] = { kS1, kS2, kS3, kS4, kS5, kS6, kS7 };
 
     const uint32_t armed = checkKernelArgument("-rbgpudalnowait") ? 1u : 0u;
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
