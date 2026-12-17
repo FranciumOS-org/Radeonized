@@ -121,6 +121,14 @@ typedef struct {
     uint64_t aux2_w;
     uint32_t aux2_first;
     uint32_t aux2_last;
+    uint64_t aux2_r;
+    uint32_t aux2_stat_last;
+    uint32_t wait_armed;
+    uint32_t wait_routed;
+    uint64_t wait_pass;
+    uint64_t wait_skip;
+    uint32_t wait_first;
+    uint32_t wait_last;
     uint64_t wall_blk;
     uint32_t wall_first;
     uint64_t wall_phy;
@@ -132,6 +140,69 @@ typedef struct {
 static inline int rb_daw_publish_due(uint64_t count)
 {
     return (count == 1u || (count & 0xffu) == 0u) ? 1 : 0;
+}
+
+static inline int rb_daw_need_wait_route(uint32_t nowait_armed,
+                                         uint32_t pass_all,
+                                         uint32_t pass_aux2,
+                                         uint32_t enc)
+{
+    if (nowait_armed == 0u || enc == RB_DCN_ENC_NONE)
+        return 0;
+    return (pass_all != 0u || pass_aux2 != 0u) ? 1 : 0;
+}
+
+/* Decide whether generic_reg_wait(arg) should run for real instead of
+ * returning early under -rbgpudalnowait. Returns 1 ONLY when a write to `arg`
+ * is allowed to reach hardware under the current policy (PASS or REDIRECT);
+ * walled, dropped, blocked and untranslatable registers stay short-circuited. */
+static inline int rb_daw_should_wait(uint32_t arg, uint32_t enc,
+                                     uint32_t pass_all, uint32_t pass_aux2,
+                                     uint32_t remap, uint32_t *dw_out)
+{
+    uint32_t out = 0u, wr = RB_DAW_WALL_NONE;
+    uint32_t dec;
+    if (dw_out) { *dw_out = 0u; }
+    if (enc == RB_DCN_ENC_DWORD) {
+        if (dw_out) { *dw_out = arg; }
+    } else if (enc == RB_DCN_ENC_BYTE) {
+        if (arg & 3u)
+            return 0;
+        if (dw_out) { *dw_out = arg >> 2; }
+    } else {
+        return 0;
+    }
+    dec = rb_daw_decide(arg, enc, pass_all, pass_aux2, remap, &out, &wr);
+    return (dec == RB_DAW_DEC_PASS || dec == RB_DAW_DEC_REDIRECT) ? 1 : 0;
+}
+
+static inline int rb_daw_note_wait(rb_daw_state_t *st, uint32_t abs_dw, int passed)
+{
+    if (!st)
+        return 0;
+    if (passed) {
+        st->wait_pass++;
+        if (st->wait_pass == 1u)
+            st->wait_first = abs_dw;
+        st->wait_last = abs_dw;
+        return rb_daw_publish_due(st->wait_pass);
+    }
+    st->wait_skip++;
+    return rb_daw_publish_due(st->wait_skip);
+}
+
+static inline int rb_daw_note_aux2_read(rb_daw_state_t *st, uint32_t abs_dw,
+                                        uint32_t val)
+{
+    if (!st || !rb_daw_is_aux2(abs_dw))
+        return 0;
+    st->aux2_r++;
+    if (abs_dw == 0x544cu) {
+        st->aux2_stat_last = val;
+        if (val & 1u)
+            return 1;
+    }
+    return rb_daw_publish_due(st->aux2_r);
 }
 
 static inline int rb_daw_note_aux2(rb_daw_state_t *st, uint32_t abs_dw)

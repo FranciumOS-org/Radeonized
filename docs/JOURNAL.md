@@ -74768,3 +74768,27 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalpass` OFF) reached the acceler
 
 **Pre-boot predictions (next armed boot with `-rbgpudalaux2` added; `-rbgpudalpass` still OFF).**
 `dpg_armed=1`, `dpg_phy_pass >= 1` (`0x5fb6` read reaches hardware), `dpg_hits=10` (down from 11), `dal_aux2_armed=1`, `dal_aux2_w > 0`, `dal_wall_blk > 0` (`dal_wall_phy/dmcub/smu/panel` non-zero), `RBFBOtgLive0=70145`, `RBFBBlDeadReads=0`; check `00-dmesg.txt` for whether `retrieve_link_cap` drops from 2 failures (eDP + USB-C) to 1 failure (eDP only).
+
+**Live boot result (`20261217-170137-301`, plugin `0DD724F9`, framebuffer `BA865AE1`).**
+Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` OFF) reached the accelerated desktop cleanly (`RBFBOtgLive1=768`, `RBFBOtgLive3=768`, `RBFBBlDeadReads=0`, `RBFBVBLFires=9008`, `dpr_dead_n=0`, `dre_regs=0`, `vhs_canfix=0`, `csk_pu_done=5`, `csk_pu_ret=0`, `RBFBHpdSink=5`).
+- Guard + wall + AUX2 measurements (`S08`): `dpg_phy_pass=256` (`0x5fb6` allowed), `dpg_hits=10`, `dal_aux2_armed=1`, `dal_passed=212`, `dal_denied=686`, `dal_blk=460`, `dal_writes=2304`, `dal_wall_blk=1280` (`dal_wall_phy=15`, `dal_wall_dmcub=71`, `dal_wall_smu=3`, `dal_wall_panel=1191`, `dal_wall_first=0x3aeb`). Note `dal_aux2_w` stayed stale at `1` (`0x5452`) because `rb_daw_publish_due` only published on count `1` and `256` while total passed AUX2 writes were `212`.
+- Root cause of `retrieve_link_cap` failure: at `+19.6096s` DAL issued allowed AUX2 writes (`0x5448`, `0x5452`, `0x5d98`, `0x544a`, `0x544b`, plus `0x5449` `AUX_SW_GO`) and hit `get_channel_status:385 BREAK_TO_DEBUGGER` 6 times 19-35 us apart, then logged 1 `retrieve_link_cap: Read receiver caps dpcd data failed.` at `+19.7296s` (down from 2 in `163901-313`). Disassembly of `build/re/fb.dis` shows `-rbgpudalnowait` Site A (`0xc064d23` `generic_reg_wait`, `nwt_applied=239`) returned immediately at `0xc118e71` right after `AUX_SW_GO` cleared `AUX_SW_DONE`, so `dm_read_reg` (`0xc118e88`) read `AUX_SW_STATUS` (`0x544c`) ~5 us later with `DONE=0`. Meanwhile hardware completed the wire transaction afterward: `00-ioreg-RBAMDFramebuffer.txt` captured `RBFBAux2Ctl=0x1240101` / `RBFBAux2Stat=0x1000001`, and `01..07-ioreg-RBAMDFramebuffer.txt` measured `RBFBAux2Ctl=0x1240001` (`DP_AUX2_AUX_CONTROL`) / `RBFBAux2Stat=0x7000001` (`AUX_SW_DONE=1`, `REPLY_BYTE_COUNT=7`, error bits `[23:4]=0`).
+
+## 3nwt-b + 3daw-b (2026-12-17): selective generic_reg_wait routing for allowed writes and AUX2 RX telemetry
+
+**Disassembly (`build/re/AMDRadeonX6000Framebuffer`, `build/re/fb.dis`).**
+- `generic_reg_wait` (`0xc064d23`) has a 17-byte branch-free prologue (`55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 38`) taking `(ctx, reg, shift, mask, expected_val, delay_us, max_tries, func_name, line)`.
+- `submit_channel_request` (`0xc118940`) calls `generic_reg_wait` at `0xc118e71` (`0x544c`, `delay_us=10`, `max_tries=343`), then reads `0x544c` (`0xc118e88` `dm_read_reg`, `0xc118f4c` `0xc06495e`) and `0x544e` (`AUX_SW_DATA`, `0xc119022`/`0xc11907e`); `acquire_aux_engine` (`0xc11909e`) polls `0x5448` (`DP_AUX2_CONTROL`), also inside `rb_daw_is_aux2`. `0xc06495e` calls `0xc064735` (`dm_read_reg`), which dispatches through `readValidateReg32` (`hooked_dal_rvr`). Site B (`0xc066a3f`) polls `0x2a3` and stays `0xc3`-patched.
+
+**Changes.**
+- `src/common/rb_dalwrite.h`: extended `rb_daw_state_t` with `aux2_r`, `aux2_stat_last`, `wait_*`; added `rb_daw_need_wait_route()`, `rb_daw_should_wait()` (delegates to `rb_daw_decide()` so real waits run ONLY when writes to `reg` are `PASS` or `REDIRECT`, keeping walled/dropped/blocked/untranslatable waits short-circuited), `rb_daw_note_wait()`, `rb_daw_note_aux2_read()`.
+- `src/plugin/kern_start.cpp`: when `rb_daw_need_wait_route` holds, `rbgpu_nwt_one` routes Site A (`0xc064d23`) via `patcher.routeFunctionLong` -> `hooked_dal_regwait` (falling back to `0xc3` on route failure); added `rbgpu_daw_note_rvr()` in `hooked_dal_rvr` to trace up to 16 `0x544c` DONE / `0x544e` RX reads (`dal_aux2_tr`, `dal_aux2_r`, `dal_aux2_stat`); called `rbgpu_daw_publish_all()` on `powerUp`, `detectAllDisplays`, and `establishBootDisplay` so sub-256 counters publish accurately.
+- `tools/hosttest/dalwrite_test.c`: extended `case_state_and_publish()` and added `case_selective_wait()`.
+
+**Verified.**
+- `env -u DYLD_INSERT_LIBRARIES make hosttest` (`SAN_OK=1`, ASan+UBSan): `dalwrite: ok`, `hosttest: all passed`, `agdc_lookup_test`, `otg_kernel_test`, `fb_vbl_test` all passed.
+- Rule 48 break-it sweep on `src/common/rb_dalwrite.h` (`M1_need_wait_no_enc`, `M2_need_wait_not_armed`, `M3_should_wait_wall`, `M4_should_wait_block`, `M5_aux2_read_done_pub`, `M6_aux2_read_filter`): 6/6 failed `make hosttest`; clean tree re-tested and passed.
+- `env -u DYLD_INSERT_LIBRARIES make plugin`: UUID `5D030066-92DF-32BC-B434-9E008DC5BC76`; `kmutil libraries -p`: 0 from `SystemKernelExtensions.kc`; `Info.plist` `IOGraphicsFamily`: 0; `nm -u` own undefined symbols: 0. Not yet loaded on hardware.
+
+**Pre-boot predictions (next armed boot with same DAL + `-rbgpudalaux2` boot-args; `-rbgpudalpass` OFF).**
+`nwt_wait_armed=1`, `nwt_wait_routed=1`, `nwt_wait_pass > 0`, `nwt_wait_skip > 0`, `nwt_applied=238` (Site A routed instead of `0xc3`), `dal_aux2_w > 1` (final count matching `dal_passed`), `dal_aux2_stat` bit 0 set (`0x*000001`), non-empty `dal_aux2_tr`, `get_channel_status:385` errors on AUX2 cease, and check `00-dmesg.txt` / `ATY,Belknap@*` for USB-C Link 2 DPCD & EDID read progress.

@@ -9768,6 +9768,15 @@ static const char *rbgpu_daw_wall_name(uint32_t reason) {
     }
 }
 
+static char     g_dal_aux2_tr[224] = {};
+static uint32_t g_dal_aux2_tr_len  = 0;
+static uint32_t g_dal_aux2_tr_n    = 0;
+static uint32_t g_dal_aux2_tr_log  = 0;
+
+using t_rbDalRegWait = uint32_t (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t,
+                                    uint32_t, uint32_t, const char *, uint32_t);
+static t_rbDalRegWait orig_dal_regwait = nullptr;
+
 __attribute__((noinline))
 static void rbgpu_daw_seed(void) {
     const uint32_t aux2Armed = (g_dal_aux2 && g_dal_enc != 0) ? 1u : 0u;
@@ -9775,12 +9784,96 @@ static void rbgpu_daw_seed(void) {
     rbgpu_diag_set_num("dal_aux2_w",     0);
     rbgpu_diag_set_num("dal_aux2_first", 0);
     rbgpu_diag_set_num("dal_aux2_last",  0);
+    rbgpu_diag_set_num("dal_aux2_r",     0);
+    rbgpu_diag_set_num("dal_aux2_stat",  0);
+    rbgpu_diag_set_str("dal_aux2_tr",    "");
     rbgpu_diag_set_num("dal_wall_blk",   0);
     rbgpu_diag_set_num("dal_wall_first", 0);
     rbgpu_diag_set_num("dal_wall_phy",   0);
     rbgpu_diag_set_num("dal_wall_dmcub", 0);
     rbgpu_diag_set_num("dal_wall_smu",   0);
     rbgpu_diag_set_num("dal_wall_panel", 0);
+}
+
+__attribute__((noinline))
+static void rbgpu_daw_publish_waits(void) {
+    rbgpu_diag_set_num("nwt_wait_pass",  g_daw.wait_pass);
+    rbgpu_diag_set_num("nwt_wait_skip",  g_daw.wait_skip);
+    rbgpu_diag_set_num("nwt_wait_first", g_daw.wait_first);
+    rbgpu_diag_set_num("nwt_wait_last",  g_daw.wait_last);
+}
+
+__attribute__((noinline))
+static void rbgpu_daw_publish_all(void) {
+    rbgpu_diag_set_num("dal_aux2_w",     g_daw.aux2_w);
+    rbgpu_diag_set_num("dal_aux2_first", g_daw.aux2_first);
+    rbgpu_diag_set_num("dal_aux2_last",  g_daw.aux2_last);
+    rbgpu_diag_set_num("dal_aux2_r",     g_daw.aux2_r);
+    rbgpu_diag_set_num("dal_aux2_stat",  g_daw.aux2_stat_last);
+    rbgpu_diag_set_num("dal_wall_blk",   g_daw.wall_blk);
+    rbgpu_diag_set_num("dal_wall_first", g_daw.wall_first);
+    rbgpu_diag_set_num("dal_wall_phy",   g_daw.wall_phy);
+    rbgpu_diag_set_num("dal_wall_dmcub", g_daw.wall_dmcub);
+    rbgpu_diag_set_num("dal_wall_smu",   g_daw.wall_smu);
+    rbgpu_diag_set_num("dal_wall_panel", g_daw.wall_panel);
+    rbgpu_daw_publish_waits();
+}
+
+static void rbgpu_daw_note_rvr(uint32_t reg, uint32_t val) {
+    if (!g_dal_aux2 || g_dal_enc == 0)
+        return;
+    if (g_dal_enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0)
+        return;
+    const uint32_t dw = (g_dal_enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
+    if (!rb_daw_is_aux2(dw))
+        return;
+    const int pub = rb_daw_note_aux2_read(&g_daw, dw, val);
+    if ((dw == 0x544cu && (val & 1u) != 0) || dw == 0x544eu || dw == 0x544au) {
+        if (g_dal_aux2_tr_log < 16u && dw != 0x544au) {
+            g_dal_aux2_tr_log++;
+            rbgpu_log("3daw: AUX2 read reg %#x = %#x", dw, val);
+        }
+        if (dw != 0x544au && g_dal_aux2_tr_n < 16u &&
+            g_dal_aux2_tr_len + 20u < sizeof(g_dal_aux2_tr)) {
+            const char tag = (dw == 0x544cu) ? 'S' : 'D';
+            const int n = snprintf(g_dal_aux2_tr + g_dal_aux2_tr_len,
+                                   sizeof(g_dal_aux2_tr) - g_dal_aux2_tr_len,
+                                   "%c=%x ", tag, val);
+            if (n > 0) {
+                g_dal_aux2_tr_len += static_cast<uint32_t>(n);
+                g_dal_aux2_tr_n++;
+                rbgpu_diag_set_str("dal_aux2_tr", g_dal_aux2_tr);
+            }
+        }
+    }
+    if (pub) {
+        rbgpu_diag_set_num("dal_aux2_r",    g_daw.aux2_r);
+        rbgpu_diag_set_num("dal_aux2_stat", g_daw.aux2_stat_last);
+    }
+}
+
+static uint32_t hooked_dal_regwait(void *ctx, uint32_t reg, uint32_t shift,
+                                   uint32_t mask, uint32_t expected_val,
+                                   uint32_t delay_us, uint32_t max_tries,
+                                   const char *func_name, uint32_t line) {
+    uint32_t dw = 0;
+    const int allow = rb_daw_should_wait(reg, g_dal_enc,
+                                         g_dal_pass ? 1u : 0u,
+                                         g_dal_aux2 ? 1u : 0u,
+                                         g_dal_remap ? 1u : 0u, &dw);
+    const int pub = rb_daw_note_wait(&g_daw, dw, allow);
+    if (allow && g_daw.wait_pass <= 16u) {
+        rbgpu_log("3nwt-wait: ALLOW wait reg %#x (dw %#x, delay_us=%u, tries=%u)",
+                  reg, dw, delay_us, max_tries);
+    }
+    if (pub) {
+        rbgpu_daw_publish_waits();
+    }
+    if (allow && orig_dal_regwait) {
+        return orig_dal_regwait(ctx, reg, shift, mask, expected_val,
+                                delay_us, max_tries, func_name, line);
+    }
+    return 0u;
 }
 
 // Returns true if this write should reach the chip, and writes the offset to
@@ -10333,7 +10426,9 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
         return subst;
-    return orig_dal_rvr(self, rbgpu_dal_rd_off(reg));
+    const uint32_t v = orig_dal_rvr(self, rbgpu_dal_rd_off(reg));
+    rbgpu_daw_note_rvr(reg, v);
+    return v;
 }
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
@@ -11581,6 +11676,7 @@ static uint32_t hooked_csk_pu(void *self) {
     rbgpu_diag_set_num("dal_blk",     g_dal_blk);
     rbgpu_diag_set_num("dal_rdr",     g_dal_rdr);
     rbgpu_diag_set_num("csk_ppl_sup", g_csk_ppl_sup);
+    rbgpu_daw_publish_all();
     rbgpu_log("3ext-k: AmdRadeonController::powerUp #%u -> 0x%x "
               "(verdict=%u dal_writes=%llu dal_reads=%llu dal_r_hw=%llu)",
               g_csk_pu.puE, ret, rb_csk_stage_verdict(&g_csk_pu),
@@ -11636,13 +11732,17 @@ static uint32_t hooked_csk_dalpu(void *self) {
 }
 
 static uint32_t hooked_csk_det(void *self) {
-    return rbgpu_csk_run_stage(
+    const uint32_t ret = rbgpu_csk_run_stage(
         self, orig_csk_det, &g_csk_pu.detE, &g_csk_pu.detD, &g_csk_pu.detRet);
+    rbgpu_daw_publish_all();
+    return ret;
 }
 
 static uint32_t hooked_csk_boot(void *self) {
-    return rbgpu_csk_run_stage(
+    const uint32_t ret = rbgpu_csk_run_stage(
         self, orig_csk_boot, &g_csk_pu.bootE, &g_csk_pu.bootD, &g_csk_pu.bootRet);
+    rbgpu_daw_publish_all();
+    return ret;
 }
 
 static uint32_t hooked_csk_agdc(void *self) {
@@ -12041,9 +12141,11 @@ struct rbgpu_nwt_site_t {
 };
 
 __attribute__((noinline))
-static void rbgpu_nwt_one(mach_vm_address_t address, size_t size, uint32_t site,
-                          const uint8_t *pat, uint32_t armed,
-                          uint32_t osOk, uint32_t textOk, rbgpu_nwt_site_t *r) {
+static void rbgpu_nwt_one(KernelPatcher &patcher, mach_vm_address_t address,
+                          size_t size, uint32_t site, const uint8_t *pat,
+                          uint32_t armed, uint32_t waitRouteWant,
+                          uint32_t osOk, uint32_t textOk,
+                          rbgpu_nwt_site_t *r) {
     const rb_nwt_def_t d = rb_nwt_def(site);
     r->matches  = 0u;
     r->eligible = 0u;
@@ -12069,6 +12171,28 @@ static void rbgpu_nwt_one(mach_vm_address_t address, size_t size, uint32_t site,
 
     if (r->verdict == RB_NWT_V_READY) {
         r->eligible = 1u;
+        if (site == RB_NWT_SITE_A && waitRouteWant) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            const mach_vm_address_t wrapper = patcher.routeFunctionLong(
+                address + off,
+                reinterpret_cast<mach_vm_address_t>(hooked_dal_regwait),
+                true, true, true);
+#pragma clang diagnostic pop
+            if (wrapper != 0 && patcher.getError() == KernelPatcher::Error::NoError) {
+                orig_dal_regwait = reinterpret_cast<t_rbDalRegWait>(wrapper);
+                g_daw.wait_routed = 1u;
+                rbgpu_diag_set_num("nwt_wait_routed", 1);
+                rbgpu_log("3nwt: site 0 routed for selective wait at +0x%x (AUX2/pass-all)",
+                          (uint32_t)off);
+                return;
+            }
+            patcher.clearError();
+            orig_dal_regwait = nullptr;
+            g_daw.wait_routed = 0u;
+            rbgpu_log("3nwt: FAILED to route site 0 at +0x%x -> falling back to 0xc3 patch",
+                      (uint32_t)off);
+        }
         for (uint32_t j = 0u; j < d.plen; j++) { before[j] = live[d.poff + j]; }
         uint32_t lockOk = 0u;
         if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
@@ -12093,7 +12217,7 @@ static void rbgpu_nwt_one(mach_vm_address_t address, size_t size, uint32_t site,
 }
 
 __attribute__((noinline))
-static void rbgpu_nwt_apply(mach_vm_address_t address, size_t size) {
+static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, size_t size) {
     static const uint8_t kS1[RB_NWT_LEN_A] = { RB_NWT_S1_BYTES };
     static const uint8_t kS2[RB_NWT_LEN_B] = { RB_NWT_S2_BYTES };
     static const uint8_t kS3[RB_NWT_LEN_C] = { RB_NWT_S3_BYTES };
@@ -12104,25 +12228,36 @@ static void rbgpu_nwt_apply(mach_vm_address_t address, size_t size) {
     const uint8_t *const kPats[RB_NWT_PAT_COUNT] = { kS1, kS2, kS3, kS4, kS5, kS6, kS7 };
 
     const uint32_t armed = checkKernelArgument("-rbgpudalnowait") ? 1u : 0u;
+    const uint32_t waitRouteWant = static_cast<uint32_t>(rb_daw_need_wait_route(
+        armed, g_dal_pass ? 1u : 0u, g_dal_aux2 ? 1u : 0u, g_dal_enc));
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     const uint32_t textOk =
         (address && size >= RB_NWT_MAX_LEN &&
          rb_fbstubs_text_ok(address) &&
          rb_fbstubs_text_ok(address + size - 1u)) ? 1u : 0u;
 
+    g_daw.wait_armed  = waitRouteWant;
+    g_daw.wait_routed = 0u;
     /* Seeded before anything can refuse, so every key exists on every path. */
-    rbgpu_diag_set_num("nwt_armed",   armed);
-    rbgpu_diag_set_num("nwt_sites",   0);
-    rbgpu_diag_set_num("nwt_matches", 0);
-    rbgpu_diag_set_num("nwt_applied", 0);
-    rbgpu_diag_set_num("nwt_changed", 0);
-    rbgpu_diag_set_num("nwt_verdict", 0);   /* RB_SMF_V_UNSET in every byte */
+    rbgpu_diag_set_num("nwt_armed",       armed);
+    rbgpu_diag_set_num("nwt_sites",       0);
+    rbgpu_diag_set_num("nwt_matches",     0);
+    rbgpu_diag_set_num("nwt_applied",     0);
+    rbgpu_diag_set_num("nwt_changed",     0);
+    rbgpu_diag_set_num("nwt_verdict",     0);   /* RB_SMF_V_UNSET in every byte */
+    rbgpu_diag_set_num("nwt_wait_armed",  waitRouteWant);
+    rbgpu_diag_set_num("nwt_wait_routed", 0);
+    rbgpu_diag_set_num("nwt_wait_pass",   0);
+    rbgpu_diag_set_num("nwt_wait_skip",   0);
+    rbgpu_diag_set_num("nwt_wait_first",  0);
+    rbgpu_diag_set_num("nwt_wait_last",   0);
 
     uint64_t matches = 0u, verdicts = 0u;
     uint32_t sites = 0u, applied = 0u, changed = 0u;
     for (uint32_t s = 0u; s < RB_NWT_SITES; s++) {
         rbgpu_nwt_site_t r = {};
-        rbgpu_nwt_one(address, size, s, kPats[rb_nwt_pat(s)], armed, osOk, textOk, &r);
+        rbgpu_nwt_one(patcher, address, size, s, kPats[rb_nwt_pat(s)],
+                      armed, waitRouteWant, osOk, textOk, &r);
         matches  = rb_nwt_pack_count(matches, s, r.matches);
         verdicts = rb_nwt_pack_verdict(verdicts, s, r.verdict);
         sites   |= rb_nwt_bit(s) * r.eligible;
@@ -12234,9 +12369,9 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * the same as every other Framebuffer-side key on that boot. The scan and
      * the write both sit inside rbgpu_smf_apply. */
     rbgpu_smf_apply(address, size);
-    /* 3nwt: the two register waits, after the 3smf patch and under the same
+    /* 3nwt: the register waits, after the 3smf patch and under the same
      * -rbgpudal gate. Independent of -rbgpudalsmufast. */
-    rbgpu_nwt_apply(address, size);
+    rbgpu_nwt_apply(patcher, address, size);
 
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
