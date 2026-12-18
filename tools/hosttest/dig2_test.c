@@ -31,6 +31,7 @@ static void case_table(void) {
     static const uint32_t unsorted[4] = { 0x574bu, 0x574du, 0x574cu, 0x574eu };
     static const uint32_t dup[3]      = { 0x574bu, 0x574bu, 0x574cu };
     ck(RB_DIG2_ALLOW_COUNT == 130u, "allowlist count is 130 (DIG2 52 + DP2 78)");
+    ck(RB_DIG2_CAP >= 1024u, "3bnd-t: drop and pass capacity is at least 1024");
     ck(rb_dig2_allow_tbl[0] == RB_DIG2_ALLOW_LO, "LO is the first entry");
     ck(rb_dig2_allow_tbl[RB_DIG2_ALLOW_COUNT - 1u] == RB_DIG2_ALLOW_HI, "HI is the last entry");
     ck(rb_dig2_allow_sorted(rb_dig2_allow_tbl, RB_DIG2_ALLOW_COUNT) == 1,
@@ -226,20 +227,22 @@ static void case_record(void) {
        "publish cadence: 1, 256, 512 are due");
     ck(!rb_daw_publish_due(2) && !rb_daw_publish_due(255), "publish cadence: 2, 255 not due");
 
-    /* Pass log: 300 writes. 256 held, 44 past the cap, count is 300. */
-    for (i = 0u; i < 300u; i++)
+    /* Pass log: CAP + 44 writes. CAP held, 44 past the cap, count is CAP + 44.
+     * Publish cadence 1, 256, 512, ... up to CAP + 44: 1 + floor((CAP+44)/256). */
+    for (i = 0u; i < RB_DIG2_CAP + 44u; i++)
         pub += (uint32_t)rb_dig2_note_pass(&st, 0x574bu + (i & 7u), 0x100u + i, 0x200u + i);
-    ck(st.pass_n == 300u, "pass: count is 300");
-    ck(st.pass_rec == RB_DIG2_CAP, "pass: held records are capped at 256");
-    ck(pub == 2u, "pass: published at 1 and 256 (the cadence), nothing else under 300");
+    ck(st.pass_n == RB_DIG2_CAP + 44u, "pass: count is CAP + 44");
+    ck(st.pass_rec == RB_DIG2_CAP, "pass: held records are capped at RB_DIG2_CAP");
+    ck(pub == 1u + (RB_DIG2_CAP + 44u) / 256u,
+       "pass: published at 1 and every 256th, nothing else");
     rb_dig2_pack_pass(&st, w);
-    ck(w[0] == 300u && w[1] == 256u && w[2] == 44u, "pass blob header");
+    ck(w[0] == RB_DIG2_CAP + 44u && w[1] == RB_DIG2_CAP && w[2] == 44u, "pass blob header");
     ck(w[RB_DIG2_PASS_HDR + 0] == 0x574bu && w[RB_DIG2_PASS_HDR + 1] == 0x100u &&
        w[RB_DIG2_PASS_HDR + 2] == 0x200u, "pass blob record 0 (dest, value, arg)");
     ck(w[RB_DIG2_PASS_HDR + 3u * 255u + 2u] == 0x200u + 255u,
        "pass blob last held record");
 
-    /* Drop log: one address hit three times, then 256 distinct addresses and
+    /* Drop log: one address hit three times, then CAP distinct addresses and
      * one more, which must count as over. NODEST is not recorded at all. */
     memset(&st, 0, sizeof st);
     ck(rb_dig2_note_drop(&st, 0x6000u, 1u) == 1, "drop: a new address publishes");
@@ -251,11 +254,11 @@ static void case_record(void) {
        "drop: NODEST is never recorded");
     for (i = 1u; i < RB_DIG2_CAP; i++)
         (void)rb_dig2_note_drop(&st, 0x6000u + i, i);
-    ck(st.drop_distinct == RB_DIG2_CAP, "drop: 256 distinct recorded");
-    ck(st.drop_over == 0u, "drop: nothing over at exactly 256");
+    ck(st.drop_distinct == RB_DIG2_CAP, "drop: CAP distinct recorded");
+    ck(st.drop_over == 0u, "drop: nothing over at exactly CAP");
     (void)rb_dig2_note_drop(&st, 0x7000u, 7u);
     ck(st.drop_distinct == RB_DIG2_CAP && st.drop_over == 1u,
-       "drop: a 257th distinct address is counted over, not recorded");
+       "drop: a CAP+1th distinct address is counted over, not recorded");
     (void)rb_dig2_note_drop(&st, 0x6001u, 0x55u);
     ck(st.drop_hits[1] == 2u && st.drop_last[1] == 0x55u,
        "drop: an old address keeps counting past the cap");

@@ -75717,3 +75717,62 @@ The trap: 0x57a5 is ALSO the 3.1.2 address of an allowed register (FORCE_DIG_DIS
 ## 3bnd-s: boot 686, DIG2/DP2 writes pass, rest of the pipe dropped (2026-12-17)
 
 `-rbgpudaldig2` (plugin 5A29181B). Panel fine, monitor no picture, macOS lists only the panel. 1132 DIG2/DP2 writes passed (256 recorded): DP2 link training pattern select (values 0 and 3), MSA timing (PARAM4 0x02d00240 = 720x576), VID_STREAM_CNTL. 5376 writes dropped, 256 distinct recorded and 2176 past the cap: AUX1/3/4, HPD filters, DCN_VM_FB_LOCATION_* (value 0x5fccc321, must stay dropped), DCHUBBUB watermarks (shared with the panel), HUBP/HUBPREQ/DPP/MPCC/ODM/OTG1-3, DCCG_GATE_DISABLE, ABM. No pipe reaches DIG2, so no pixels. Full `-rbgpudalpass` would include the globals shared with the panel. Decode: `logs/dig.py`, `logs/dig.txt`. Sink status this boot not yet read (sudo needs a password).
+
+## 3bnd-t: -rbgpudalpipe (display pipes 1..3), DIG2 capacity 1024, AUX2 conversation recorder (2026-12-17)
+
+**Build.** Plugin UUID `32BB86EF-345F-3939-8AA1-F31AD9A3E5B6` (build/out, dev build: never hand out). `make hosttest`: all passed, no `error:`. `make plugin`: rc 0, 45 warnings (same count as 3bnd-r, none in the new line ranges). `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 0 from SystemKernelExtensions.kc, 371 from BootKernelExtensions.kc. Own undefined symbols: 0. IOGraphicsFamily in Info.plist: 0. Nothing loaded, nothing installed.
+
+**Task 1: `-rbgpudalpipe`.** Opt-in, needs `-rbgpudaldig2` (the pipe arm is the same route) and `rbgpudalenc=`. Refused otherwise, `dal_pipe_refused` = 1. Exact token match: `checkKernelArgument` is `PE_parse_boot_argn` (Lilu `kern_util.hpp`), no `-rbgpudal*` token is a prefix of another.
+- `tools/re/pipe_allow_gen.py` generates `src/common/rb_pipe_allow.h` from `third_party/linux-ref/dcn_3_1_2_offset.h`, same style as dig2_allow_gen.py (`--check`, `--report`). Selection is by NAME: family + instance digit 1..3 + `_`/end. Families: HUBP, HUBPREQ, HUBPRET, CNVC_CFG, CNVC_CUR, DPP_TOP, DSCL, CM, MPCC, MPCC_OGAM, MPC_OUT, OPP_PIPE, FMT, DPG, OPPBUF, ODM, OTG, VTG. Plus DOMAIN1..3 PG_CONFIG/STATUS, OTG1..3 PIXEL_RATE_CNTL and PHYPLL_PIXEL_RATE_CNTL, DP_DTO1..3 PHASE/MODULO, DPPCLK1..3_DTO_PARAM, SYMCLKC_CLOCK_ENABLE.
+- Result: 2104 entries selected, LO 0x0144, HI 0x95d4. Per family, before the wall exclusion (2110 in total): CM 750, MPCC_OGAM 264, HUBPREQ 243, OTG 324, DSCL 102, CNVC_CFG 93, MPC_OUT 51, HUBP 60, FMT 39, MPCC 42, HUBPRET 30, DPG 24, ODM 24, DPP_TOP 18, OPPBUF 12, CNVC_CUR 12, DCCG 10 (the explicit OTG1..3 pixel-rate, PHYPLL, DTO and SYMCLKC names), OPP_PIPE 3, VTG 3, DOMAIN 6.
+- **Numbering verified against the header, not assumed.** For 700 family suffixes present for instances 0..3, the four addresses sit on one uniform stride (`verify_numbering`). DOMAIN n = DOMAIN0 + 2n: DOMAIN0 0x3540, DOMAIN1 0x3542, DOMAIN3 0x3546.
+- **Instance 0 is refused twice:** by digit (`instance 0 ... refused by name`, independent of PIPES) and by `FORBIDDEN_PREFIX` (DCHUBBUB, DCN_VM, DCCG_, DIG, DP0/1, DMCUB, DOMAIN0_, DOMAIN16..18, ...). Break B19 (PIPES includes 0): refused.
+- **Excluded by prefix, never selected:** the generator's FORBIDDEN_PREFIX list (`tools/re/pipe_allow_gen.py` line 76): DCHUBBUB, DCN_VM, DCCG_ (DCCG globals), DIG, DP0, DP1, DP2_, DPCS, PHY, DMCUB, SMU, DTBCLK, DSCCLK, DPPCLK_, SYMCLK32, DOMAIN0_, DOMAIN16..18, MPC_RMU, MPC_DWB, ODM_MEM, and the rest of that list. Instance 0 is refused by digit and by name.
+- **Not in the list, left out, may be needed:** the per-pipe update locks (ADR_VUPDATE_LOCK_SET, CFG_VUPDATE_LOCK_SET, CUR_VUPDATE_LOCK_SET), DP_STREAM_ENC / DP_STREAM_MAPPER, DSCC/DSCRM/DSC_TOP, SURFACE_CHECK, APG. None is passed.
+- **Walls still win, and the wall excludes six entries.** The existing PANEL wall `0x5000..0x506f` covers OTG1_OTG_H_TOTAL, H_BLANK_START_END, H_SYNC_A, H_SYNC_A_CNTL, H_TIMING_CNTL and V_TOTAL (0x506a..0x506f). These six are excluded from the table and listed by `--report`. **So the pipe arm cannot program OTG1 horizontal and vertical totals.** The wall is not changed here; see the finding below.
+- **Power gates.** Only DOMAIN1..3 are in the table. DOMAIN0 is refused by the table, by the digit rule, and by a test (`DOMAIN0 is out`, and `DOMAIN0 is DROP, never PASS`). Caveat: which block each DOMAIN is, is **inferred** from the register count (the DOMAIN mapping note earlier in this journal), not read from a source. The pipe reading is the one that fits.
+- **Deny overlap (the 0x57a5 trap, again).** 42 denied Navi21 dwords coincide with pipe registers: 0x39ee..0x39f0 (VTG1 in 3.1.2) and 0x95ae..0x95d4 (MPC_OUT). With the remap on: 27 REDIRECT to the 3.1.2 home the remap gives, 15 DROP, **0 PASS**. Without the remap: all DROP (the non-remap path checks the denylist first). Test `deny overlap` pins both modes and a positive control.
+- **Decision code.** `rb_daw_decide_ext`, `rb_daw_dig2_route_ext`, `rb_daw_should_wait_ext`, and `rb_pipe_arm_ok` (the pipe is armed only with the DIG2 route open and the units declared). Every old entry point (`rb_daw_decide_full`, `rb_daw_should_wait_full`, `rb_daw_dig2_route`, ...) is a wrapper with the pipe arm off. Wait path uses the same decision.
+
+**Task 2: DIG2 capacity.** `RB_DIG2_CAP` 256 -> 1024, for both the pass log and the drop table. A distinct drop past 1024 is still counted in `drop_over`. Blobs: `RBDIG2Pass` 3075 dwords, `RBDIG2Drop` 3075 dwords. `dig2_test.c` now uses the constant (CAP + 44 passes; cadence 1 + floor((CAP+44)/256)).
+
+**Task 3: AUX2 conversation recorder.** `src/common/rb_aux2rec.h`. Every AUX2 register access offered with the DAL path armed (`g_dal_on` and units known): writes from `rbgpu_dal_allow_enc` (the DAL write gate), reads from `hooked_dal_rvr`, `hooked_dal_hwr_2pj`, `hooked_dal_atomr_2pj`. Value and dword as the DAL named them; nothing read back into a decision.
+- A RUN is a maximal sequence of identical consecutive accesses (op, dword, value), stored once with a repeat count. Status polls collapse.
+- `first`: the first 1024 runs in order, then counted in `first_over`. `last`: a ring of the most recent 4096 runs, `last_head`, `last_held`.
+- Blobs `RBAux2First` (4100 dwords) and `RBAux2Last` (16388 dwords). Published on the first access and every 128th (`RB_AUX2_PUB_EVERY`). **The last blob can lag by up to 127 accesses.** Diag `aux2rec_events` is monotonic; compare it with the blob header word 0 to judge staleness.
+- `tools/re/aux_decode.py`: ioreg text in, transactions out (DPCD READ/WRITE, I2C READ/WRITE and MOT, address, length, payload, reply ACK/NACK/DEFER, polls). `--raw` prints every run. A GAP line marks runs that neither log holds (checked: 51000 created, 4096 ring, 1024 first, GAP 45880 exact).
+- **Layout source, and its limit.** The field positions come from `src/common/rb_dpcd.h` (a transcription of dce_aux.c). `dcn_3_1_2_sh_mask.h` is not vendored, so they are **not checked against a DAL AUX2 recording**. `--self-test` proves agreement with the encoding in rb_dpcd.h only. A C driver (`dump_aux2.c`, 3000 synthetic reads) wrote the blobs in ioreg form and the decoder read them back: transactions and the gap agree.
+- Recording is read-only on the DAL path. Each publish copies 81 KB (two blobs) inside the hook, as the DIG2 publish already does.
+
+**Break-it (rule 48), one per guard, on scratch copies** (`pipe_test.c`, `aux2rec_test.c`, `dig2_test.c`); B12 and B13 were run under ASan:
+- B1 pipe lookup answers 1 for everything: FIRES (22).
+- B2 route ignores the pipe arm: FIRES (4).
+- B3 `rb_pipe_arm_ok` ignores the DIG2 route: FIRES (1, `refused without the DIG2 route`).
+- B3b decide-level `pipe = pass_dig2 && pass_pipe` removed: **silent**. Expected: the route is only reached when `pass_dig2` is set, so this gate is redundant; the real gate is B3.
+- B3c `rb_pipe_arm_ok` ignores the units: FIRES (1).
+- B4 verdict final-destination wall removed: FIRES (2).
+- B5 source wall ahead of the route removed: FIRES (5; OTG0_OTG_CONTROL no longer WALL).
+- B6 remap BLOCK does not stop the route: FIRES (1; a denied overlap dword passes).
+- B7 non-remap denylist check removed: FIRES (43).
+- B8 DOMAIN0 answered as allowed: FIRES (4).
+- B9 wait ext drops the pipe arm: FIRES (2).
+- B10 DIG2 cap back at 256: FIRES (1).
+- B11 collapse removed: FIRES (10).
+- B12 ring head not wrapped: ASan global-buffer-overflow.
+- B13 first log not capped: ASan, and 8 FAIL.
+- B14 ring start always slot 0: FIRES (3).
+- B15 publish on every access: FIRES (2).
+- B16 repeat counter wraps: FIRES (2).
+- B17 walled OTG1 H_TOTAL kept in the table (exclusion removed): FIRES (9; count and walled checks).
+- B18 table entry tampered, `--check`: rc 1.
+- B19 generator with PIPES including 0: rc 1, refused by name.
+
+**Tests.** `make hosttest`: `pipe: ok (0 failures)`, `aux2rec: ok (0 failures)`, `dig2: ok (0 failures)`. `tools/re/aux_decode.py --self-test`: ok.
+
+**Findings, not fixed (the user decides).**
+1. **The PANEL wall is misaligned for OTG.** `src/common/rb_dalwrite.h` walls `0x5000..0x506f` as "OTG0". From the header, OTG0's BASE_IDX-2 registers run from `0x4fea` (OTG0_OTG_H_TOTAL) to `0x5062` (OTG0_OTG_SPARE_REGISTER), and OTG1 starts at `0x506a` (stride 0x80). The wall therefore (a) covers OTG1's first six timing registers (0x506a..0x506f), which blocks them (see 2 below), and (b) **does not wall the 22 OTG0 registers at 0x4fea..0x4fff** (H_TOTAL, H_BLANK, H_SYNC, V_TOTAL, V_SYNC, ... of the panel). With `-rbgpudalpass` (off) a DAL write to 0x4fea passes the wall; the pipe arm cannot reach it (not in the table). The fix is a wall range change (`0x4fea..0x5062` would be the OTG0 block and would free OTG1's six), which changes behaviour for every arm, so it waits for a decision. Hosttest does not pin the gap.
+2. **OTG1 timing is needed for any external raster**, and the wall excludes it. Until the wall changes, the pipe arm can clock OTG1 (pixel rate) but not set its H/V totals.
+3. Deny-overlap as above: the remap is the only safe path for those 42 addresses.
+4. The pipe update locks (VUPDATE_LOCK_SET) are not in the list. Likely needed before the pipe is programmed; a follow-up generator family, the user's decision.
+
+**Next (user).** An armed boot is the external-display set from CLAUDE.md with `-rbgpudalpipe`, cable at boot, `-rbgpudalpass` still off. Read `pipe_armed`, `pipe_pass`, `dal_pipe_refused`, `aux2rec_events`, `RBDIG2Drop`, and `tools/re/aux_decode.py` on the ioreg dump. No sentinel hold is added (same decision as 3bnd-r); the pipe arm writes only pipes 1..3 and DOMAIN1..3, so the panel is not in the write path. Decide the wall (finding 1) before expecting an OTG1 raster.
