@@ -9887,6 +9887,10 @@ static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
 // 3bnd-ac: PHY snapshots (read-only) around the DMCUB phyid-2 transmitter commands.
 // Armed by -rbgpudaldig2 and not -rbgpunophysnap. Walks need -rbgpudmubwin.
 static bool     g_physnap_on = false;
+// 3bnd-ad: -rbgpuphyregs adds the RDPCSTX2 extra list (rb_physnap.h). Opt-in, and only
+// with -rbgpudaldig2 and the snapshots on. The DAL's guard is unchanged.
+static bool     g_physnap_extra_on = false;
+static uint32_t g_physnap_xn = 0u;     // extra reads completed (diag physnap_xn)
 static rb_physnap_t g_physnap = {};
 static uint32_t g_physnap_blob[RB_PHYSNAP_DW];
 // 3bnd-t: the AUX2 conversation, first and last runs (recording only).
@@ -10947,6 +10951,7 @@ static void rbgpu_physnap_diag(void) {
     rbgpu_diag_set_num("physnap_orphan_b", g_physnap.orphan_b);
     rbgpu_diag_set_num("physnap_dup",      g_physnap.dup);
     rbgpu_diag_set_num("physnap_pending",  g_physnap.pending);
+    rbgpu_diag_set_num("physnap_extra",    g_physnap_extra_on ? 1u : 0u);
 }
 
 static void rbgpu_physnap_publish(void) {
@@ -10965,12 +10970,23 @@ static uint32_t rbgpu_physnap_snap(uint32_t *vals) {
         vals[i] = RB_PHYSNAP_UNREAD;
     if (g_dal_enc == RB_DCN_ENC_NONE || orig_dal_hwr_2pj == nullptr || !rbgpu_dmub_self_live())
         return 0u;
+    const uint32_t extra = g_physnap_extra_on ? 1u : 0u;
     for (i = 0u; i < RB_PHYSNAP_N; i++) {
         const uint32_t dw  = rb_physnap_dw(i);
         const uint32_t arg = rb_dmub_arg(dw, g_dal_enc);
-        if (!rb_physnap_allowed(dw) || arg == RB_DMUB_ARG_BAD)
+        if (!rb_physnap_read_ok(i, extra) || arg == RB_DMUB_ARG_BAD)
             continue;
+        if (rb_physnap_tbl[i].ext != 0u) {
+            // 3bnd-ad breadcrumb: the address about to be read, before the read. The
+            // diag set schedules its NVRAM refresh on its own thread (2en), so a freeze
+            // names the address. Not under the MM lock (both callers release it first).
+            rbgpu_diag_set_num("physnap_xread", dw);
+        }
         vals[i] = orig_dal_hwr_2pj(g_dmub_self, arg);      /* read only, original path */
+        if (rb_physnap_tbl[i].ext != 0u) {
+            g_physnap_xn++;
+            rbgpu_diag_set_num("physnap_xn", g_physnap_xn);
+        }
         mask |= (1u << i);
     }
     return mask;
@@ -15124,10 +15140,14 @@ void RGPU::init() {
     rbgpu_log("3bnd-aa: TPS4 hidden from the DAL on DP_MAX_DOWNSPREAD (0x003, 0x2203) %s "
               "(-rbgpudaltps3; needs -rbgpudaldig2 and rbgpudalenc=)", g_tps3_on ? "ARMED" : "off");
     g_physnap_on = (g_dal_dig2 && g_dal_enc != 0 && !checkKernelArgument("-rbgpunophysnap")) ? true : false;  /* 3bnd-ac */
+    g_physnap_extra_on = (g_physnap_on && checkKernelArgument("-rbgpuphyregs")) ? true : false;  /* 3bnd-ad */
     rbgpu_physnap_diag();
     rbgpu_log("3bnd-ac: PHY snapshots at phyid-2 transmitter walks %s (read-only, %u registers; "
               "walks need -rbgpudmubwin; -rbgpunophysnap disarms)", g_physnap_on ? "ARMED" : "off",
               (unsigned)RB_PHYSNAP_N);
+    rbgpu_log("3bnd-ad: RDPCSTX2 in-band extra list %s (%u registers, -rbgpuphyregs; accepted "
+              "freeze risk; NVRAM breadcrumb physnap_xread)", g_physnap_extra_on ? "ARMED" : "off",
+              (unsigned)RB_PHYSNAP_X_N);
     g_dal_pipe = rb_pipe_arm_ok(g_dal_dig2 ? 1u : 0u, pipeWanted ? 1u : 0u, g_dal_enc) != 0u;  /* 3bnd-t */
     if (pipeWanted && !g_dal_pipe) {
         rbgpu_log("3bnd-t: -rbgpudalpipe REFUSED - it needs -rbgpudaldig2 armed and "
