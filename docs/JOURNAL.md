@@ -76109,3 +76109,8 @@ Plugin 42197533. logs/boot-fw4a-peer.txt: psp_np_fw_load_ret 2, psp_hw_sub_ret 2
 - **Diag capacity.** Last capture diag_used 1345 of 1536; 7 keys added, worst case 1352.
 - **Checks.** `make hosttest` passed (`dmubopt: ok`, tools/hosttest/dmubopt_test.c; regDMCUB_SCRATCH14 checked against the upstream header). Break-it: arm guard removed, 6 FAIL lines. `make plugin` rc 0, 45 warnings (same count, none in the new code). `kmutil libraries -p` rc 0, no unresolved lines. Plugin UUID 980073C7-9EE4-3CFD-A1C7-66B380E31C09 (build/out, dev build: never hand out). Not loaded.
 - **Next.** Arm `-rbgpudmubwin -rbgpudmubopt` on a boot; read `dmub_opt_subbed`, `dmub_live_scratch14` and the lane 1 status (0x202) against 3bnd-as.
+
+## 3bnd-bc: SCRATCH14 0x480 - both lanes train on macOS (2026-12-18, one boot, n=1)
+Plugin 980073C7, -rbgpudmubopt, logs/boot-s14-peer.txt. dmub_live_scratch14 0x480. LINK_BW 0x0a, LANE_COUNT 0x82; 0x202 = 77, 0x204 = 01 (CR, EQ, symbol lock, interlane align) at t=24.9 s, first attempt. Earlier boots (boot-digfe): 0x202 = 01 00, lane 1 never CR, 20 retries. Before, the DAL sent 0 to SCRATCH14 (boot-digfe and boot-fw4a logs, no substitution then). Linux sets 0x480 (bit 10 = PHY C/D mux, 3ext-m).
+Instrument flaw: the hooks nest, so dmub_opt_req_last/req_or see the already ORed value; do not read them as the DAL's request.
+No picture yet: DAL powers the sink down at t=27.9 s and 45.7 s. Apple fb1 (ATY,Belknap@1) has an AppleDisplay with the MSI EDID; system_profiler lists only the internal panel. Sink status 0x205 = 00.
