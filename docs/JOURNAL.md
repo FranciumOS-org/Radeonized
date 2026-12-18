@@ -76098,7 +76098,3 @@ logs/linux/dp_trace_normal_20261218-224314: interrupt 22:46:20 during the save, 
 
 ## 3bnd-ay: full Linux replug capture compared: one difference left is the DMCUB firmware version (2026-12-18)
 logs/linux/dp_trace_normal_20261218-225300 (complete, 825591 lines). Monitor ENABLE/VSEMPH commands for PHY2 match ours (lanes 2, symclk, mode 0; Linux does one HBR2 pass first). DP2 encoder writes around training match; none of our dropped writes is DIG2/DP2/PHY. Linux also sends QUERY_DP_ALT (read only). Firmware: Linux 0x0400004A, ours 0x04000045 (tools/fetch_dmcub.sh, tag 20250917). Untested whether that matters. Next: load 0x0400004A.
-
-## 3bnd-az: DMCUB pin moved to linux-firmware 20260910 (0x0400004a), the version Linux loads (2026-12-18)
-Image 235536 bytes, inst_const 0x39710 (was 0x39410), payload sha256 cdb74d85...; fetch pin, rb_fwhdr.h and fwhdr_test.c updated; make hosttest passed, make plugin rc 0 (45 warnings), kmutil libraries rc 0, new image found byte-exact in the plugin.
-Plugin UUID 42197533-2FEB-3B73-978C-9E09D2281E61 (build/out, dev build: never hand out). Not loaded; old image kept as firmware/linux/yellow_carp_dmcub.bin.45 (gitignored).
