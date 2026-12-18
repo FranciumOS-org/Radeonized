@@ -419,6 +419,71 @@ static void case_dmub_counters(void) {
        "NULL state publishes nothing");
 }
 
+/* 3bnd-d: the wait route and the wait decision under the DMCUB arm. An
+ * allowed DMCUB_* wait must run for real; everything else is unchanged. */
+static void case_dmub_wait(void) {
+    uint32_t dw = 0;
+    const uint32_t D = RB_DCN_ENC_DWORD;
+
+    ck(rb_daw_need_wait_route_dmub(0u, 0u, 0u, 1u, D) == 1,
+       "DMCUB arm alone wants the wait route");
+    ck(rb_daw_need_wait_route_dmub(0u, 0u, 0u, 0u, D) == 0,
+       "no arm: no wait route");
+    ck(rb_daw_need_wait_route_dmub(1u, 0u, 0u, 0u, D) == 0,
+       "nowait alone: route unchanged (no pass arm)");
+    ck(rb_daw_need_wait_route_dmub(1u, 1u, 0u, 0u, D) == 1,
+       "pass_all + nowait: route unchanged");
+    ck(rb_daw_need_wait_route_dmub(1u, 0u, 0u, 1u, RB_DCN_ENC_NONE) == 0,
+       "enc NONE: no route even with DMCUB arm");
+
+    ck(rb_daw_should_wait_dmub(0x36b6u, D, 0u, 0u, 1u, 0u, &dw) == 1 && dw == 0x36b6u,
+       "DMCUB arm alone: DMCUB_CNTL wait runs for real");
+    ck(rb_daw_should_wait_dmub(0x36c0u, D, 0u, 0u, 1u, 1u, &dw) == 1,
+       "DMCUB arm + remap: DMCUB_CNTL2 wait runs");
+    ck(rb_daw_should_wait_dmub(0x3696u, D, 1u, 0u, 1u, 0u, &dw) == 1,
+       "DMCUB arm + pass_all: INBOX1_WPTR wait runs");
+    ck(rb_daw_should_wait_dmub(((0x36b6u) << 2), RB_DCN_ENC_BYTE, 0u, 0u, 1u, 0u, &dw) == 1
+       && dw == 0x36b6u, "byte-encoded DMCUB wait translates and runs");
+    ck(rb_daw_should_wait_dmub(((0x36b6u) << 2) | 1u, RB_DCN_ENC_BYTE, 0u, 0u, 1u, 0u, &dw) == 0,
+       "misaligned byte DMCUB wait refused");
+
+    ck(rb_daw_should_wait_dmub(0x36d4u, D, 0u, 0u, 1u, 0u, &dw) == 0,
+       "DP_DPHY in window: wait stays short-circuited");
+    ck(rb_daw_should_wait_dmub(0x36fcu, D, 0u, 0u, 1u, 0u, &dw) == 0,
+       "MPCC offset in window: wait stays short-circuited");
+    ck(rb_daw_should_wait_dmub(0x5410u, D, 0u, 0u, 1u, 0u, &dw) == 0,
+       "panel wait: stays short-circuited under DMCUB arm");
+    ck(rb_daw_should_wait_dmub(0x36b6u, D, 1u, 0u, 0u, 0u, &dw) == 0,
+       "DMCUB arm off: walled wait unchanged");
+    ck(rb_daw_should_wait(0x36b6u, D, 1u, 0u, 1u, &dw) == 0,
+       "old wrapper: DMCUB wait still short-circuited");
+}
+
+/* Sweep: with the DMCUB arm OFF the new decision is the old one for every
+ * offset, and with it ON the only change is the 110 allowed DMCUB_* dwords. */
+static void case_dmub_wait_invariance(void) {
+    uint32_t combo;
+    for (combo = 0u; combo < 8u; combo++) {
+        const uint32_t pa = combo & 1u, ax = (combo >> 1) & 1u, rm = (combo >> 2) & 1u;
+        uint32_t changed = 0u;
+        uint32_t dw;
+        for (dw = 0u; dw <= 0x40000u; dw++) {
+            uint32_t d1 = 0xffffu, d2 = 0xffffu, d3 = 0xffffu;
+            const int oldv = rb_daw_should_wait(dw, RB_DCN_ENC_DWORD, pa, ax, rm, &d1);
+            const int off0 = rb_daw_should_wait_dmub(dw, RB_DCN_ENC_DWORD, pa, ax, 0u, rm, &d2);
+            const int on1  = rb_daw_should_wait_dmub(dw, RB_DCN_ENC_DWORD, pa, ax, 1u, rm, &d3);
+            ck(oldv == off0 && d1 == d2, "DMCUB arm off: wait decision identical to old");
+            if (on1 != oldv) {
+                changed++;
+                ck(on1 == 1 && rb_daw_dmub_allowed(dw),
+                   "DMCUB arm on: only allowed DMCUB_* waits change");
+            }
+            ck(!(oldv == 1 && on1 == 0), "DMCUB arm on: never removes a wait that ran");
+        }
+        ck(changed == 110u, "DMCUB arm on: exactly 110 waits change in every combo");
+    }
+}
+
 int dalwrite_tests(void) {
     fails = 0;
     case_wall_boundaries();
@@ -430,6 +495,8 @@ int dalwrite_tests(void) {
     case_dmub_decide();
     case_dmub_release();
     case_dmub_counters();
+    case_dmub_wait();
+    case_dmub_wait_invariance();
     if (fails == 0)
         printf("dalwrite: ok\n");
     return fails;

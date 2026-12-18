@@ -74913,3 +74913,17 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 - `rb_daw_should_wait` is unchanged: a `DMCUB_*` wait under `-rbgpudalnowait` still short-circuits. Under the arm, DAL's DMCUB waits may return early.
 - `writeRegList` stays unrouted (3dr known gap), so DMCUB writes through it are not seen by any of this.
 - Every `DMCUB_*` write is allowed, including `DMCUB_GPINT_DATAIN1` (`STOP_FW`, the first thing 3bnd-c saw Apple send).
+
+### 3bnd-d addendum: DMCUB waits run for real (2026-12-17, not loaded)
+
+**Why.** DAL restarts the DMCUB right after its stop poll. Under `-rbgpudalnowait`, site A (`generic_reg_wait`, `0xc064d23`, entry `0x55 -> 0xc3`) short-circuited every wait, so a DMCUB wait returned before the stop. Fix: with `-rbgpudaldmub`, the site-A route exists whether or not nowait is armed. An ALLOWED DMCUB_* wait goes to the original with its own `delay_us` and `max_tries` (bounded, stock). Every other wait keeps its decision: under nowait the old short-circuit, with nowait off a pass-through.
+
+**Code.** `rb_daw_need_wait_route_dmub`, `rb_daw_should_wait_dmub` (`src/common/rb_dalwrite.h`). The old `rb_daw_should_wait` and `rb_daw_need_wait_route` are unchanged wrappers. In `kern_start.cpp`: `g_nwt_on`; the hook allows the decision when nowait is on, everything otherwise; `rbgpu_nwt_one` gets `nwtOn` and never falls back to the `0xc3` patch when nowait is off.
+
+**Poll question.** Which other nowait sites poll a DMCUB/GPINT register: **not established.** Site B (`0xc066a3f`, pure poll, entry `0xc3`), the count clamps C (`0xc103edb` -> `0xc02b717`), D1/D2 (`0xbfdcc44` -> `0xbfdcea8` / `0xc02b6be`) and the three leaves (`0xc02b717`, `0xc02b6be`, `0xbfdcea8`) are generic poll bodies. Neither this journal nor `rb_nowait.h` records which register each reads, and the leaves have an indirect caller (`0xc02b8ad` via `0xc10459b`). So any of them could sit under a DMCUB poll.
+
+**Decision.** Under `-rbgpudaldmub`, sites B, C, D1, D2, L717, L6BE and LDCEA are **not applied** (`siteArmed` 0). Consequence: `-rbgpudalnowait` no longer clamps those polls when the DMCUB arm is also on. That is a behaviour change, stated here, not a silent one.
+
+**Verification.** `make hosttest`: all passed, `dalwrite: ok`, 0 FAIL, 0 `error:`. New cases: `case_dmub_wait` (route decision, allowed waits run, others unchanged, byte translation, misaligned refusal) and `case_dmub_wait_invariance` (8 arm combinations x 0x40001 offsets: DMCUB arm off gives the old decision everywhere; DMCUB arm on changes exactly the 110 allowed dwords and never removes a wait that ran). Break-it: `pass_dmub` removed from the wait decision: 12 FAILs, 0 errors (the first try used an unused parameter and failed the build, so it proved nothing; the kept-in-use form fired). `make plugin`: ok, 45 warnings (no new). `kmutil`: 0 from `SystemKernelExtensions.kc`. `IOGraphicsFamily`: 0. Own undefined symbols: 0. **UUID 2C58D400-C09D-3DA3-B91D-73930820EADC** (was 4C2F43C9).
+
+**Unverified.** Nothing on hardware. Whether a DMCUB wait returns before the stop, and whether a bounded real wait is long enough, is for a boot. The `nwt_wait_routed` diag must read 1 under `-rbgpudaldmub` alone before any claim.
