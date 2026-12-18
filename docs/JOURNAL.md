@@ -76048,3 +76048,9 @@ Tests. make hosttest rc 0 ("dlpref: all guards pass"). Break-it on scratch copie
 Build. make plugin rc 0, 45 warnings (unchanged). UUID CB5AE2B4-8801-3407-861E-EF27D7F93D5D (was CAD27F93-BD16-3F06-A1EF-956DBF8605B0). kmutil libraries -p rc 0; no IOGraphicsFamily. Not loaded.
 
 Boot evidence needed: -rbgpudal -rbgpudallinkpref (with -rbgpudallinkset to get the index). Expect dlp_get_routed 1, dlp_get_fn_ok 1, dlp_get_n > 0, and dlp_get_out_l 2 / dlp_get_out_r 0xa with dlp_get_src 0 or 1. Then the DP training log (RBTrainFirst) should show 2 lanes at HBR. Open: whether the sink trains at x2 (untested); whether SET is reached at boot (dlp_set_n); whether a reader bypasses GET (a training read of link+0x9c/+0xa0 directly); whether the boot {1,6} source is one of W3-W5 or another writer.
+
+## 3bnd-ao: boot with -rbgpudallinkpref: x2 HBR reaches the sink; lane 1 gets no CR (2026-12-18)
+Plugin CB5AE2B4, logs/boot-linkpref-peer.txt. `dlp_set_n` 63, setter rewrote 1/6 to 2/0x0a on link 2; getter saw 2/0x0a. Sink written 0x101=82, 0x100=0a (Linux's values).
+- All attempts stay in TPS1 (0x102=21). 0x202 = 01 00: lane 0 CR done, lane 1 never. Sink raises lane 1's swing to 3; no change.
+- Previous boot (x1 RBR): lane 0 CR done, went to TPS3, EQ never passed.
+- No monitor picture. Not known: whether lane 1's transmitter is enabled (read the DMCUB transmitter command's lane count), lane mapping.
