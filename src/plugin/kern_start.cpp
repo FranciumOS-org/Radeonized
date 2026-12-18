@@ -42,6 +42,7 @@
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
+#include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
@@ -9883,6 +9884,11 @@ static rb_digen_t g_digen     = {};
 static bool     g_tps3_on    = false;
 static rb_tps3_t g_tps3      = {};
 static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
+// 3bnd-ac: PHY snapshots (read-only) around the DMCUB phyid-2 transmitter commands.
+// Armed by -rbgpudaldig2 and not -rbgpunophysnap. Walks need -rbgpudmubwin.
+static bool     g_physnap_on = false;
+static rb_physnap_t g_physnap = {};
+static uint32_t g_physnap_blob[RB_PHYSNAP_DW];
 // 3bnd-t: the AUX2 conversation, first and last runs (recording only).
 static rb_aux2_t g_aux2rec    = {};
 // 3bnd-w: the training log, fed only from the raw accessors (rb_trainlog.h).
@@ -10932,6 +10938,60 @@ static void rbgpu_dmub_win_publish(uint32_t live) {
  * only a substitution, so an unsubstituted write costs no extra read. */
 /* Returns the WPTR value to put on the wire. Without the lock the walk cannot
  * run safely, so the pointer is held where the firmware already is. */
+// 3bnd-ac: diag counters for the PHY snapshots. No blob (safe at arm time).
+static void rbgpu_physnap_diag(void) {
+    rbgpu_diag_set_num("physnap_armed",    g_physnap_on ? 1u : 0u);
+    rbgpu_diag_set_num("physnap_walks",    g_physnap.walks);
+    rbgpu_diag_set_num("physnap_snaps_a",  g_physnap.snaps_a);
+    rbgpu_diag_set_num("physnap_snaps_b",  g_physnap.snaps_b);
+    rbgpu_diag_set_num("physnap_orphan_b", g_physnap.orphan_b);
+    rbgpu_diag_set_num("physnap_dup",      g_physnap.dup);
+    rbgpu_diag_set_num("physnap_pending",  g_physnap.pending);
+}
+
+static void rbgpu_physnap_publish(void) {
+    rb_physnap_pack(&g_physnap, g_physnap_blob);
+    rbgpu_publish_blob("RBPhySnap", g_physnap_blob, (uint32_t)sizeof(g_physnap_blob));
+    rbgpu_physnap_diag();
+}
+
+// 3bnd-ac: read the nine registers with the DAL's original accessor. Read only.
+// A register that is not allowed, or an enc with no units, is not read (its mask bit
+// stays clear). Returns the mask of registers read.
+static uint32_t rbgpu_physnap_snap(uint32_t *vals) {
+    uint32_t mask = 0u;
+    uint32_t i;
+    for (i = 0u; i < RB_PHYSNAP_N; i++)
+        vals[i] = RB_PHYSNAP_UNREAD;
+    if (g_dal_enc == RB_DCN_ENC_NONE || orig_dal_hwr_2pj == nullptr || !rbgpu_dmub_self_live())
+        return 0u;
+    for (i = 0u; i < RB_PHYSNAP_N; i++) {
+        const uint32_t dw  = rb_physnap_dw(i);
+        const uint32_t arg = rb_dmub_arg(dw, g_dal_enc);
+        if (!rb_physnap_allowed(dw) || arg == RB_DMUB_ARG_BAD)
+            continue;
+        vals[i] = orig_dal_hwr_2pj(g_dmub_self, arg);      /* read only, original path */
+        mask |= (1u << i);
+    }
+    return mask;
+}
+
+// 3bnd-ac: A, before the DAL's WPTR write reaches the hardware (after the walk).
+static void rbgpu_physnap_take_a(uint32_t passed) {
+    uint32_t vals[RB_PHYSNAP_N];
+    const uint32_t mask = rbgpu_physnap_snap(vals);
+    rb_physnap_note_a(&g_physnap, passed, rbgpu_uptime_ms32(), vals, mask);
+    rbgpu_physnap_publish();
+}
+
+// 3bnd-ac: B, at the next AUX2 DPCD 0x202 read that completes.
+static void rbgpu_physnap_take_b(void) {
+    uint32_t vals[RB_PHYSNAP_N];
+    const uint32_t mask = rbgpu_physnap_snap(vals);
+    rb_physnap_note_b(&g_physnap, rbgpu_uptime_ms32(), vals, mask);
+    rbgpu_physnap_publish();
+}
+
 static uint32_t rbgpu_dmubf_wptr(uint32_t val) {
     rb_dmubf_io_t io;
     uint32_t out = val, live = 0u, src = 0u, code;
@@ -10953,13 +11013,17 @@ static uint32_t rbgpu_dmubf_wptr(uint32_t val) {
         else
             live = 0u;
     }
+    const uint32_t xp0 = g_dmubf.passed[RB_DMUBF_C_XMIT];         /* 3bnd-ac */
     IOSimpleLockLock(g_mmidx_lock);
     rb_dmubf_set_base(&g_dmubf, live, src);
     rb_dmubf_set_now(&g_dmubf, rbgpu_uptime_ms32());          /* 3bnd-w */
     code = rb_dmubf_walk(&g_dmubf, &io, val, &out);
+    const uint32_t xpass = g_dmubf.passed[RB_DMUBF_C_XMIT] - xp0;   /* 3bnd-ac */
     IOSimpleLockUnlock(g_mmidx_lock);
     g_dmubf_code = code;
     rbgpu_diag_set_num("dmubf_code", code);
+    if (g_physnap_on && xpass != 0u)                          /* 3bnd-ac: A, before the write */
+        rbgpu_physnap_take_a(xpass);
     return out;
 }
 
@@ -11491,8 +11555,14 @@ static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t v
         g_train_self = self;
     g_train_io.ctx = nullptr;
     g_train_io.snap = rbgpu_train_snap;
+    const uint32_t totBefore = g_train.total;                  /* 3bnd-ac */
     if (rb_train_offer(&g_train, &g_train_io, op, dw, val, rbgpu_uptime_ms32()))
         rbgpu_train_publish();
+    if (g_physnap_on && g_train.total != totBefore && rb_physnap_wants_b(&g_physnap)) {
+        const rb_train_ent_t *e = &g_train.last[g_train.done_slot];   /* 3bnd-ac: B */
+        if (e->rw == RB_AUX2_OP_READ && e->addr == 0x202u)
+            rbgpu_physnap_take_b();
+    }
 }
 
 static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
@@ -15053,6 +15123,11 @@ void RGPU::init() {
     rbgpu_tps3_publish();
     rbgpu_log("3bnd-aa: TPS4 hidden from the DAL on DP_MAX_DOWNSPREAD (0x003, 0x2203) %s "
               "(-rbgpudaltps3; needs -rbgpudaldig2 and rbgpudalenc=)", g_tps3_on ? "ARMED" : "off");
+    g_physnap_on = (g_dal_dig2 && g_dal_enc != 0 && !checkKernelArgument("-rbgpunophysnap")) ? true : false;  /* 3bnd-ac */
+    rbgpu_physnap_diag();
+    rbgpu_log("3bnd-ac: PHY snapshots at phyid-2 transmitter walks %s (read-only, %u registers; "
+              "walks need -rbgpudmubwin; -rbgpunophysnap disarms)", g_physnap_on ? "ARMED" : "off",
+              (unsigned)RB_PHYSNAP_N);
     g_dal_pipe = rb_pipe_arm_ok(g_dal_dig2 ? 1u : 0u, pipeWanted ? 1u : 0u, g_dal_enc) != 0u;  /* 3bnd-t */
     if (pipeWanted && !g_dal_pipe) {
         rbgpu_log("3bnd-t: -rbgpudalpipe REFUSED - it needs -rbgpudaldig2 armed and "
