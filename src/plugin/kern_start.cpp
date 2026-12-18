@@ -9738,6 +9738,15 @@ static uint64_t g_dal_passed  = 0;
 static uint64_t g_dal_denied  = 0;
 static rb_daw_state_t g_daw   = {};
 
+/* 3bnd-e: the peer asks whether the DMCUB pass-through is live for THIS boot,
+ * so it can hold the sentinel before anything can write DMCUB. g_dal_dmub is
+ * set in RGPU::init() at kext load, which runs before the peer's start(). A
+ * latched or stock boot is excluded here by the same rbgpu_stock() gate the
+ * DAL controller uses, so a stock boot never holds the latch. */
+bool rbgpu_dmub_hold_wanted(void) {
+    return g_dal_dmub && g_dal_enc != 0 && !rbgpu_stock();
+}
+
 // 3dcn-c: REDIRECTING INSTEAD OF DROPPING, which is what addresses 2po.
 //
 // 2pm could only choose between letting a moved write through and dropping it,

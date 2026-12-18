@@ -74929,3 +74929,17 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 **Unverified.** Nothing on hardware. Whether a DMCUB wait returns before the stop, and whether a bounded real wait is long enough, is for a boot. The `nwt_wait_routed` diag must read 1 under `-rbgpudaldmub` alone before any claim.
 
 **nwt_applied against last boot, from the code.** With `-rbgpudaldmub` off: `siteArmed` is `armed` for B to LDCEA (as before), `siteArmed` for A is `armed`, `waitRouteWant` is `rb_daw_need_wait_route` (the dmub term is 0), `g_nwt_on` is `armed`, the hook decision is `rb_daw_should_wait_dmub` with the dmub term 0 (identical to the old one, invariance-tested), and the new `nwtOn` guard is reachable only when `dmubArmed` (site A is DISARMED when `armed` is 0). So `nwt_applied` is the same as last boot's configuration. With `-rbgpudaldmub` on, B to LDCEA are identical; site A is a route when `waitRouteWant` holds. A routed site returns before `applied` is set, so bit 0 stays 0. Under nowait-on with no pass or aux2 arm, last boot applied site A (0xc3, bit 0 = 1) and this build routes it (bit 0 = 0, `nwt_wait_routed` = 1). That configuration differs and is the one to read first.
+
+## 3bnd-e (2026-12-17): -rbgpudaldmub holds the sentinel (built, not loaded)
+
+**Why.** `-rbgpudaldmub` can stop and restart the running display firmware, so a black-screen boot can stay alive past the 60 s sentinel deadline. Without a hold the latch clears and the next boot comes up armed.
+
+**Change.** `RembrandtGPUPeer::start()` calls `rbgpu_sentinel_hold("the DMCUB write pass-through (-rbgpudaldmub)")` immediately after `rbgpu_sentinel_begin()`, and before `LoadDisplayController` is published. `rbgpu_dmub_hold_wanted()` (kern_start.cpp, next to the DAL arm globals) returns `g_dal_dmub && g_dal_enc != 0 && !rbgpu_stock()`.
+
+**Ordering, from the code.** `begin()` runs first. On a latched boot it writes `0` and sets `g_rbStock`, so the hold is skipped there. On a normal boot it writes `1` and arms the 60 s timer, and the hold then sets `g_rbSentinelHold`. `rbgpu_sentinel_clear_now()` checks the hold before clearing. The hold re-writes `rbgpu-safe=1` and forces the NVRAM sync, then publishes `sentinel_hold` (1 confirmed, 2 written but unconfirmed). The `LoadDisplayController` publish is not gated by the hold, so the DAL controller still comes up on a held boot.
+
+**Next stock boot.** `rbgpu_stock()` is true, so `RGPU::init`'s DAL path disarms `g_dal_dmub` at the `dal_stock` block and the hold is not taken. `rbgpu_nwt_apply`'s wait route is gated on the same `g_nwt_on`/armed state. No DMCUB write is possible on a stock boot.
+
+**Caveat.** Under `-rbgpunosentinel`, `begin()` returns before any latch or timer exists. The hold still writes `rbgpu-safe=1`, but the next boot's `begin()` also returns early and never reads it. The latch then persists in NVRAM without making the next boot stock. Do not combine the two.
+
+**Unverified.** Nothing on hardware. Build and checks in the commit message.

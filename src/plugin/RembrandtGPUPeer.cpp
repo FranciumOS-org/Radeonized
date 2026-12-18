@@ -723,6 +723,17 @@ bool RembrandtGPUPeer::start(IOService *provider) {
 
     rbgpu_sentinel_begin();
 
+    // 3bnd-e: -rbgpudaldmub can stop and restart the display firmware, and a
+    // black screen that stays alive past 60 s would otherwise leave the latch
+    // clear, so the next boot would be armed again. Hold it NOW, after
+    // begin() (which sets the latch and its clear timer) and before anything
+    // is published that lets Apple's DAL run. The hold blocks every clear
+    // this boot; the next boot comes up stock. Release after a good boot with
+    // `sudo nvram rbgpu-safe=0`. Not held on a stock boot (rbgpu_stock()).
+    if (rbgpu_dmub_hold_wanted()) {
+        rbgpu_sentinel_hold("the DMCUB write pass-through (-rbgpudaldmub)");
+    }
+
     // 2xw: publish the verdict for the OTHER kext to read.
     //
     // `RBAMDFramebuffer` has to answer the same question at probe time - is

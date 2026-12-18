@@ -56,6 +56,9 @@ int rbgpu_safe_latch_seen(void);
 // boot that fails by CRAWLING outlives either deadline. Released by hand from
 // a working desktop with `sudo nvram rbgpu-safe=0`.
 void rbgpu_sentinel_hold(const char *why);
+// 3bnd-e: true when -rbgpudaldmub is live for this boot (armed, encoding set,
+// not stock). Defined in kern_start.cpp next to the DAL arm globals.
+bool rbgpu_dmub_hold_wanted(void);
 
 bool rbgpu_nvram_consume_oneshot(const char *var, uint32_t *why);
 // 2ey: an independent 250 ms NVRAM heartbeat (`nvram rbgpu-beat`), so the
