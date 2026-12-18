@@ -50,7 +50,9 @@ static void printState(io_service_t peer)
                        @"dls_cs", @"dls_dc_ok", @"dls_count", @"dls_op",
                        @"dls_idx", @"dls_lanes", @"dls_rate", @"dls_calls",
                        @"dls_verdict", @"dls_rc", @"dls_svc", @"dls_rej_n", @"dls_rej_src",
-                       @"dls_raw_ptr", @"pend_drop_own", @"num_drop" ];
+                       @"dls_raw_ptr", @"dls_ctrl", @"dls_vt1", @"dls_f1", @"dls_x",
+                       @"dls_vt2", @"dls_f2", @"dls_srv", @"dls_svt", @"dls_slot", @"dls_dc",
+                       @"pend_drop_own", @"num_drop" ];
     for (NSString *k in head) { printKey(dg, k); }
     /* 3bnd-aj: name the chain stage reached, so the readout says where it stopped. */
     static const char *stageNames[] = { "ok (chain good)", "ctrl vtable outside kext band",
@@ -64,7 +66,7 @@ static void printState(io_service_t peer)
         printf("  chain stage:     ABSENT or unknown\n");
     }
     for (unsigned i = 0; i < 8; i++) {
-        NSArray *per = @[ @"ptr", @"sig", @"type", @"lanes", @"rate", @"plane", @"prate" ];
+        NSArray *per = @[ @"raw", @"ptr", @"sig", @"type", @"lanes", @"rate", @"plane", @"prate" ];
         for (NSString *s in per) {
             printKey(dg, [NSString stringWithFormat:@"dls_l%u_%@", i, s]);
         }

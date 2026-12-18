@@ -198,13 +198,15 @@ static inline uint32_t rb_dls_rate_ok(uint32_t r) {                  /* P13 */
     return (r == 0x06u || r == 0x0au || r == 0x14u) ? 1u : 0u;
 }
 
-/* K1: a kalloc object pointer. Nonzero, aligned, in the heap band.
- * 3bnd-ak: the upper bound was 0xffffffc000000000, below live objects on this OS
- * (journal 3ext-f: a createBiosParser result of 0xffffffc8089f1000). Whether that
- * bound refused the controller is not shown; the refused pointer is now published
- * (dls_raw_ptr). The new bound 0xfffffff000000000 is an assumption. */
+/* K1: a kernel object pointer: at or above the heap floor, below the top page,
+ * 8-aligned. 3bnd-al: the bound is XNU's VM_MAX_KERNEL_ADDRESS (0xffffffffffffefff).
+ * Lower bounds refused live objects: the 0x8998-byte controller is a large
+ * allocation, seen at 0xfffffffffa5b0000; zone objects were seen at
+ * 0xffffffdc990c1000. Kext text and vtables were seen at 0xffffff7f9a...., inside
+ * the band the two tests below use. */
+#define RB_DLS_PTR_END 0xfffffffffffff000ULL
 static inline uint32_t rb_dls_ptr_ok(uint64_t p) {
-    return (p >= RB_FBSTUBS_HEAP_FLOOR && p < 0xfffffff000000000ULL &&
+    return (p >= RB_FBSTUBS_HEAP_FLOOR && p < RB_DLS_PTR_END &&
             (p & 7u) == 0u) ? 1u : 0u;
 }
 

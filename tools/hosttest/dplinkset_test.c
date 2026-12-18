@@ -170,8 +170,14 @@ static void case_ptr(void) {
     ck(rb_dls_ptr_ok(0) == 0u, "K1 null refuses");
     ck(rb_dls_ptr_ok(0xffffff8000001004ULL) == 0u, "K1 unaligned refuses");
     ck(rb_dls_ptr_ok(0xffffff7f80001000ULL) == 0u, "K1 kext text band refuses");
-    ck(rb_dls_ptr_ok(0xffffffc8089f1000ULL) == 1u, "K1 a high heap object passes (journal 3ext-f)");
-    ck(rb_dls_ptr_ok(0xfffffff000000000ULL) == 0u, "K1 past the heap band refuses");
+    /* Addresses read off a live 25G342 boot (journal 3bnd-al). */
+    ck(rb_dls_ptr_ok(0xfffffffffa5b0000ULL) == 1u, "K1 the live controller (large allocation) passes");
+    ck(rb_dls_ptr_ok(0xffffffdc990c1000ULL) == 1u, "K1 a live zone object passes");
+    ck(rb_dls_ptr_ok(0xffffff8b6a77a400ULL) == 1u, "K1 a live low heap object passes");
+    ck(rb_dls_vt_ok(0xffffff7f9aadf7f0ULL) == 1u, "K1 a live vtable passes");
+    ck(rb_dls_text_ok(0xffffff7f9a88fd84ULL) == 1u, "K1 a live vtable slot passes");
+    ck(rb_dls_ptr_ok(0xfffffffffffff000ULL) == 0u, "K1 the top page refuses");
+    ck(rb_dls_ptr_ok(0xfffffffffffffff8ULL) == 0u, "K1 -8 refuses");
     ck(rb_dls_ptr_ok(0x1000ULL) == 0u, "K1 low user address refuses");
     ck(rb_dls_vt_ok(0xffffff7fb9594810ULL) == 1u, "K1 a kext vtable passes the vtable band");
     ck(rb_dls_vt_ok(0xffffff8000001000ULL) == 0u, "K1 a heap pointer is not a vtable");
