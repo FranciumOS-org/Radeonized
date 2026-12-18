@@ -76095,3 +76095,6 @@ logs/linux/dp_trace_normal_20261218-220804 (kernel 7.0.0-31, DMUB 0x0400004A). d
 
 ## 3bnd-ax: third Linux capture cut by Ctrl-C while saving (2026-12-18)
 logs/linux/dp_trace_normal_20261218-224314: interrupt 22:46:20 during the save, so trace.txt ends at 198.95 (dmesg: monitor HBR2x2 pass at 220.1, HBRx2 at 220.39). The 67e124c message blaming the trace read is wrong; streaming stays (smaller, quicker save). Earlier runs' empty trace.txt was the current_tracer reset (a120afc).
+
+## 3bnd-ay: full Linux replug capture compared: one difference left is the DMCUB firmware version (2026-12-18)
+logs/linux/dp_trace_normal_20261218-225300 (complete, 825591 lines). Monitor ENABLE/VSEMPH commands for PHY2 match ours (lanes 2, symclk, mode 0; Linux does one HBR2 pass first). DP2 encoder writes around training match; none of our dropped writes is DIG2/DP2/PHY. Linux also sends QUERY_DP_ALT (read only). Firmware: Linux 0x0400004A, ours 0x04000045 (tools/fetch_dmcub.sh, tag 20250917). Untested whether that matters. Next: load 0x0400004A.
