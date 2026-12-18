@@ -76058,3 +76058,8 @@ Plugin CB5AE2B4, logs/boot-linkpref-peer.txt. `dlp_set_n` 63, setter rewrote 1/6
 ## 3bnd-ap: lane 1 is asked for: the DMCUB transmitter commands say 2 lanes (2026-12-18, live, 3bnd-ao boot)
 `RBDMUBFLast`, newest 256 of 319 commands. PHY2 commands, all passed by the filter (verdict 1): ENABLE (action 1) lanenum 2, symclk 27000, mode 0 (DP), digfe_sel 0, connobj 0; SETUP_VSEMPH (11) lanenum 2, levels 0..3; DISABLE (0). Nulled ones (verdict 4) name phyid 0.
 So the request is right. Whether the PHY powers lane 1 is not readable (3bnd-ag: the RDPCSTX2 lane bits are not evidence on B0). Open: lane mapping/XBAR, and whether digfe_sel 0 matches what Linux sends (not checked).
+
+## 3bnd-aq: our x2 attempt compared with the Linux capture (2026-12-18, static, 3bnd-ao boot)
+Same: DPCD 0x101=82, 0x100=0a, 0x107=10, 0x108=01, repeater mode 0x55 (transparent); UNIPHYC XBAR 03020100; every RDPCSTX2 CNTL/PHY_CNTL0..14 value and PIPE PHY_CNTL6 in the snapshot (lane bits not evidence on B0, 3bnd-ag); DMCUB lanenum 2. FUSE values differ only with drive level.
+Different: SYMCLKC_CLOCK_ENABLE 0x200 (Linux 0x221: FE clock on, source DIG2); DIG2_BE_CNTL FE source empty during training (Linux 0x20000400 = DIG2). Caveat: the Linux values are the running end state, not mid-training, so this does not show they are needed for training. digfe_sel 0 on enable matches Linux (dcn10_link_encoder.c:840).
+Next candidate experiment: set those two before macOS trains. Needs a reboot.
