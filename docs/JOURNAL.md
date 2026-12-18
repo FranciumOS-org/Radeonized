@@ -75873,3 +75873,9 @@ Reads 3bnd-x (boot 688, `logs/boot-train-peer.txt`): decoded with `tools/re/trai
 - **Not checked:** the plugin's arm and hook wiring have no host test (they are in kern_start.cpp); they are checked by reading and by the plugin build only.
 - **Build.** `make plugin` rc 0, 45 warnings (no new ones in the new ranges). The DAL pointer and its typedef were moved above the new code (declaration only). `kmutil libraries -p` rc 0; no own undefined symbols. Plugin UUID `62607DE6-2027-3AA5-BB5D-C5B80FD44465` (build/out, dev build: never hand out). Not loaded.
 - **Open.** Whether bit 0 sets on the wire, and whether DMCUB then moves the EQ, is the next armed boot. Read `digen_*` beside `RBTrainLast` slot 10 (DIG2 BE_EN) and the 0x202 status after the 0x102 write. Caveat: the DAL write that sets bit 0 is ours, not the firmware's, so a result that changes the link is evidence about the experiment, not about the driver.
+
+## 3bnd-z: boot 689: DIG2 enable works, CR still ok, EQ still fails
+Plugin 62607DE6. No monitor reaction. `digen_sets`=20 `set_fail`=0 `cleared_again`=19; DIG2 BE_EN reads 0x101 in 375/390 snapshots, DIG2_DIG_FIFO_STATUS goes 0 -> 0x220a8c00 while enabled.
+20 attempts, all RBR (0x100=06), 1 lane (0x101=81). Lane0 status 0x01 every read (CR yes, EQ no, symbol lock no); adjust request climbs pre-emphasis 0->3 and stays. Same as before the enable, so DIG_ENABLE was not what failed EQ.
+`RBDIG2Drop` (decode `logs/drops.py`, not in git): 4864 drops, 350 addresses; none is DIG2_/DP2_ or RDPCS. Unnamed: 0x0e11/12, 0x1120..0x118f, 0x3561..0x3572, not yet identified.
+DMCUB ring still shows ENABLE + SETUP_VSEMPH passed. Whether DMCUB acts on them (drive levels really change in the PHY) is not measured.
