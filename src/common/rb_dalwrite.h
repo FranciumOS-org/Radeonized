@@ -274,13 +274,32 @@ static inline int rb_daw_need_wait_route(uint32_t nowait_armed,
     return (pass_all != 0u || pass_aux2 != 0u) ? 1 : 0;
 }
 
+/* 3bnd-d: the wait route is also wanted by the DMCUB arm ALONE, because an
+ * allowed DMCUB_* wait must run for real (DAL restarts the DMCUB right after
+ * its stop poll, so a short-circuited wait lets it restart before stopping).
+ * With the DMCUB arm and no nowait arm the route passes every other wait
+ * straight through to the original, which is stock behaviour. */
+static inline int rb_daw_need_wait_route_dmub(uint32_t nowait_armed,
+                                              uint32_t pass_all,
+                                              uint32_t pass_aux2,
+                                              uint32_t pass_dmub,
+                                              uint32_t enc)
+{
+    if (enc == RB_DCN_ENC_NONE)
+        return 0;
+    if (pass_dmub != 0u)
+        return 1;
+    return rb_daw_need_wait_route(nowait_armed, pass_all, pass_aux2, enc);
+}
+
 /* Decide whether generic_reg_wait(arg) should run for real instead of
  * returning early under -rbgpudalnowait. Returns 1 ONLY when a write to `arg`
  * is allowed to reach hardware under the current policy (PASS or REDIRECT);
  * walled, dropped, blocked and untranslatable registers stay short-circuited. */
-static inline int rb_daw_should_wait(uint32_t arg, uint32_t enc,
-                                     uint32_t pass_all, uint32_t pass_aux2,
-                                     uint32_t remap, uint32_t *dw_out)
+static inline int rb_daw_should_wait_dmub(uint32_t arg, uint32_t enc,
+                                          uint32_t pass_all, uint32_t pass_aux2,
+                                          uint32_t pass_dmub, uint32_t remap,
+                                          uint32_t *dw_out)
 {
     uint32_t out = 0u, wr = RB_DAW_WALL_NONE;
     uint32_t dec;
@@ -294,8 +313,18 @@ static inline int rb_daw_should_wait(uint32_t arg, uint32_t enc,
     } else {
         return 0;
     }
-    dec = rb_daw_decide(arg, enc, pass_all, pass_aux2, remap, &out, &wr);
+    dec = rb_daw_decide_dmub(arg, enc, pass_all, pass_aux2, pass_dmub, remap,
+                             &out, &wr);
     return (dec == RB_DAW_DEC_PASS || dec == RB_DAW_DEC_REDIRECT) ? 1 : 0;
+}
+
+/* Unchanged for every existing caller: the DMCUB arm is off. */
+static inline int rb_daw_should_wait(uint32_t arg, uint32_t enc,
+                                     uint32_t pass_all, uint32_t pass_aux2,
+                                     uint32_t remap, uint32_t *dw_out)
+{
+    return rb_daw_should_wait_dmub(arg, enc, pass_all, pass_aux2, 0u, remap,
+                                   dw_out);
 }
 
 static inline int rb_daw_note_wait(rb_daw_state_t *st, uint32_t abs_dw, int passed)

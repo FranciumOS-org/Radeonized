@@ -9785,6 +9785,9 @@ static uint32_t g_dal_aux2_tr_log  = 0;
 using t_rbDalRegWait = uint32_t (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t,
                                     uint32_t, uint32_t, const char *, uint32_t);
 static t_rbDalRegWait orig_dal_regwait = nullptr;
+// 3bnd-d: 1 when -rbgpudalnowait is armed. With it off, the wait route can
+// exist only for the DMCUB arm, and then every wait passes to the original.
+static uint32_t g_nwt_on = 0u;
 
 __attribute__((noinline))
 static void rbgpu_daw_seed(void) {
@@ -9880,10 +9883,15 @@ static uint32_t hooked_dal_regwait(void *ctx, uint32_t reg, uint32_t shift,
                                    uint32_t delay_us, uint32_t max_tries,
                                    const char *func_name, uint32_t line) {
     uint32_t dw = 0;
-    const int allow = rb_daw_should_wait(reg, g_dal_enc,
+    // 3bnd-d: an allowed DMCUB_* wait runs for real under the DMCUB arm. With
+    // -rbgpudalnowait off, the route only exists for that arm, so every other
+    // wait passes too (stock). With it on, every other wait keeps its decision.
+    const int allowDecision = rb_daw_should_wait_dmub(reg, g_dal_enc,
                                          g_dal_pass ? 1u : 0u,
                                          g_dal_aux2 ? 1u : 0u,
+                                         g_dal_dmub ? 1u : 0u,
                                          g_dal_remap ? 1u : 0u, &dw);
+    const int allow = g_nwt_on ? allowDecision : 1;
     const int pub = rb_daw_note_wait(&g_daw, dw, allow);
     if (allow && g_daw.wait_pass <= 16u) {
         rbgpu_log("3nwt-wait: ALLOW wait reg %#x (dw %#x, delay_us=%u, tries=%u)",
@@ -12535,7 +12543,7 @@ __attribute__((noinline))
 static void rbgpu_nwt_one(KernelPatcher &patcher, mach_vm_address_t address,
                           size_t size, uint32_t site, const uint8_t *pat,
                           uint32_t armed, uint32_t waitRouteWant,
-                          uint32_t osOk, uint32_t textOk,
+                          uint32_t osOk, uint32_t textOk, uint32_t nwtOn,
                           rbgpu_nwt_site_t *r) {
     const rb_nwt_def_t d = rb_nwt_def(site);
     r->matches  = 0u;
@@ -12581,8 +12589,15 @@ static void rbgpu_nwt_one(KernelPatcher &patcher, mach_vm_address_t address,
             patcher.clearError();
             orig_dal_regwait = nullptr;
             g_daw.wait_routed = 0u;
-            rbgpu_log("3nwt: FAILED to route site 0 at +0x%x -> falling back to 0xc3 patch",
-                      (uint32_t)off);
+            rbgpu_log("3nwt: FAILED to route site 0 at +0x%x -> %s",
+                      (uint32_t)off,
+                      nwtOn ? "falling back to 0xc3 patch"
+                            : "left stock (dmub-only: no wait is blocked)");
+            if (!nwtOn) {
+                /* 3bnd-d: the 0xc3 fallback blocks EVERY wait. It only exists
+                 * for -rbgpudalnowait; under the DMCUB arm alone it must not. */
+                return;
+            }
         }
         for (uint32_t j = 0u; j < d.plen; j++) { before[j] = live[d.poff + j]; }
         uint32_t lockOk = 0u;
@@ -12619,8 +12634,14 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
     const uint8_t *const kPats[RB_NWT_PAT_COUNT] = { kS1, kS2, kS3, kS4, kS5, kS6, kS7 };
 
     const uint32_t armed = checkKernelArgument("-rbgpudalnowait") ? 1u : 0u;
-    const uint32_t waitRouteWant = static_cast<uint32_t>(rb_daw_need_wait_route(
-        armed, g_dal_pass ? 1u : 0u, g_dal_aux2 ? 1u : 0u, g_dal_enc));
+    // 3bnd-d: the DMCUB arm needs the route on site A, and its other sites
+    // (B, C, D1, D2 and the three leaves) are not applied under it: nothing
+    // here shows which of them poll a DMCUB register, so each one that could
+    // short-circuit a DMCUB poll is left stock rather than guessed at.
+    const uint32_t dmubArmed = (g_dal_dmub && g_dal_enc != 0) ? 1u : 0u;
+    const uint32_t waitRouteWant = static_cast<uint32_t>(rb_daw_need_wait_route_dmub(
+        armed, g_dal_pass ? 1u : 0u, g_dal_aux2 ? 1u : 0u, dmubArmed, g_dal_enc));
+    g_nwt_on = armed;
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     const uint32_t textOk =
         (address && size >= RB_NWT_MAX_LEN &&
@@ -12647,8 +12668,11 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
     uint32_t sites = 0u, applied = 0u, changed = 0u;
     for (uint32_t s = 0u; s < RB_NWT_SITES; s++) {
         rbgpu_nwt_site_t r = {};
+        const uint32_t siteArmed = (s == RB_NWT_SITE_A)
+                                       ? ((armed || dmubArmed) ? 1u : 0u)
+                                       : ((armed && !dmubArmed) ? 1u : 0u);
         rbgpu_nwt_one(patcher, address, size, s, kPats[rb_nwt_pat(s)],
-                      armed, waitRouteWant, osOk, textOk, &r);
+                      siteArmed, waitRouteWant, osOk, textOk, armed, &r);
         matches  = rb_nwt_pack_count(matches, s, r.matches);
         verdicts = rb_nwt_pack_verdict(verdicts, s, r.verdict);
         sites   |= rb_nwt_bit(s) * r.eligible;
