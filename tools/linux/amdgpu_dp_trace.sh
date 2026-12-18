@@ -331,6 +331,16 @@ step_drm() {
   fi
 }
 
+# Stream events out while recording: reading "trace" afterwards returned only
+# the first 464346 of 3319813 entries.
+STREAM_PID=""
+STREAM_FILE=/tmp/rbg_trace_stream.$$
+start_stream() {
+  [ "$TRACE_OK" = 1 ] || return 0
+  cat "$TR/trace_pipe" > "$STREAM_FILE" 2>/dev/null &
+  STREAM_PID=$!
+}
+
 start_trace() {
   if [ "$TRACE_OK" != 1 ]; then record FAILED "trace on" "no tracefs"; return; fi
   if wr "$TR/tracing_on" 1 && [ "$(rd "$TR/tracing_on")" = 1 ]; then
@@ -486,7 +496,14 @@ stop_capture() {
     fi
     # Save first: changing current_tracer below empties the ring buffer.
     if [ -n "$OUT" ]; then
-      cat "$TR/trace" > "$OUT/trace.txt" 2>/dev/null
+      if [ -n "$STREAM_PID" ]; then
+        sleep 3
+        kill "$STREAM_PID" 2>/dev/null
+        wait "$STREAM_PID" 2>/dev/null
+        cp "$STREAM_FILE" "$OUT/trace.txt" 2>/dev/null && rm -f "$STREAM_FILE"
+      else
+        cat "$TR/trace" > "$OUT/trace.txt" 2>/dev/null
+      fi
       cat "$TR"/per_cpu/cpu*/stats > "$OUT/trace_stats.txt" 2>/dev/null
     fi
     for ev in amdgpu_dc_wreg amdgpu_dc_rreg; do
@@ -656,6 +673,7 @@ main() {
   step_drm
   start_trace
   step_control
+  start_stream
   step_operator
   finish
 
