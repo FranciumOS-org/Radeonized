@@ -75654,3 +75654,13 @@ Framebuffer UUID unchanged (not rebuilt). Plugin UUID **3A8B6FA2-065C-3705-AE45-
 - Pixel clock `pll_id` is not checked. A PCLK on CRTC 1..3 that uses the panel's PLL is not refused.
 - The record cap break is undefined behaviour, so its FAIL is not a clean detection.
 - Whether the 17 unread commands contain the panel's killer. The filter's record (`RBDMUBFCmds`) is what will show them.
+
+## 3bnd-q: boot 683 - filter works, panel killer found (2026-12-17)
+
+`-rbgpudmubwin` with the 3bnd-p filter (plugin D524A072). Desktop good, panel stayed lit. Capture `logs/boot683/` (peer.txt, dec.py; not in git).
+
+**Filter (RBDMUBFCls).** 279 walks, stuck 0, live INBOX1 rptr == wptr 1408. 353 slots, 256 recorded, 97 dropped. xmit 180 seen / 20 nulled, pclk 60/60 nulled, other 37/37 nulled, enc 0, aux 0, noop 75 (the zero ring from the baseline 0xd40 to the wrap).
+
+**Panel killer.** In each repeating cycle the DAL sends, against the internal panel: DIG1_TRANSMITTER_CONTROL phyid 0, connobj eDP (0x14), action DISABLE (0) and POWER_OFF (0x0d), and VBIOS sub 15 (LVTMA_CONTROL) with action byte 0x0d. All nulled. Boot 682 ran the ring unfiltered and the panel went fully dark. That these did it is inference (the 682 ring slots past the first were not recorded), but a strong one. The cycle also nulls pixel clock 0 on pll_id 0x14..0x19 and pipe power gating.
+
+**External port.** Passed: phyid 2 ENABLE, then SETUP_VSEMPH at RBR (symclk 16200) with lane set 0x00, 0x08, 0x10, 0x18, staying at 0x18. No encoder command and no non-zero pixel clock in the recorded slots: the DAL did not get past link training. Sink lane status (DPCD 0x202..0x207) not captured; that is the next thing to read. Dropped slots unread.
