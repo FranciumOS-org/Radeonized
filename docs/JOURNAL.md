@@ -75154,3 +75154,95 @@ pre-OS image surviving it. The trace cannot separate them.
   with it, but no boot has logged a DMUB failure from the km path.
 - The `dm_dmub_hw_init` branch and the `atidmcub_0.dat` contents inside
   Apple's kext, which were not read.
+
+## 3bnd-h (2026-12-17): -rbgpudmubfw built (not loaded)
+
+No load, no install, no boot. Built and checked here; the first boot is the
+user's to run.
+
+**What it does.** `-rbgpudmubfw` is opt-in. In `_IpiSetFwEntry`, PSP id 35
+(Apple's DMUB image, PSP type 51; 3bnd-g (b)) is offered the yellow_carp DMCUB
+image instead of being skipped. Ids 31-34 are skipped unconditionally, as since
+2al. Every outcome other than a clean slice skips id 35 exactly as 2al did, so
+Apple's own id-35 image never reaches the original. Armed and not stock, the
+peer's `start()` holds the sentinel (`rbgpu_sentinel_hold`), the same as
+`-rbgpudaldmub`, whether or not the swap then succeeds.
+
+**Prefix check (rule 30).** No token in the tree starts with `-rbgpudmubfw`,
+and `-rbgpudmubfw` prefixes none. The only `-rbgpudmub*` token in the repo is
+`-rbgpudmubpsp`, which lives on the `usb-c-hdmi-gpu-driver-df80b9` worktree
+branch and differs at the seventh character.
+
+**The header, read from the file (not from memory).**
+`firmware/linux/yellow_carp_dmcub.bin` (234 768 B, sha256 `e758…be3f`, the
+20250917 pin): common header `size 0x39510`, `header_size 0x28`, header
+**v1.0**, **ip 3.1**, `ucode_version 0x04000045`, `ucode_size 0x39410`,
+`ucode_array_offset 0x100`, **`inst_const_bytes` at 0x20 = 0x39410**, bss at
+0x24 = 0. Linux's PSP path takes `inst_const_bytes` at `data + array_offset`
+(3bnd-g (a)), which is what `rb_fwhdr_dmcub()` slices. The shipped file has
+`ucode_size == inst_const`, so only a synthetic container tells the two fields
+apart, and the hosttest has one.
+The payload (offset 0x100, 0x39410 bytes) pins to sha256 `d9b455a3…aac`.
+
+**The DMUB version word.** `DMCUB_SCRATCH7` is `0x01ea` on segment 2
+(`0x34c0`), absolute `0x36aa`, added as `RB_DMUB_SCRATCH7_ABS`. It is read
+read-only in `rbgpu_dmub_publish_sample()` under `-rbgpudaldmub`, as
+`dmub_scratch7`. The hosttest pins it to SCRATCH0 + 7.
+
+**Build.** `firmware/linux/` is not `third_party/amd-fw/`, and
+`tools/fetch_amd_fw.sh` does not fetch the DMCUB image, so the Makefile treats
+it as optional: `wildcard` finds it, `RB_FW_DMCUB=1`, `fw_blobs.S` embeds it
+under `RB_FW_YC` and `-Ifirmware/linux`. Absent, or `NOFW=1`, it is
+`RB_FW_DMCUB=0` and the swap is refused by name (reason 2). I did not touch
+`tools/fetch_dmcub.sh`. The file is already present and matches its pin, so
+nothing was downloaded.
+
+**Telemetry.** `dmubfw_armed` (published at the resolve, so an absent token
+reads 0), `dmubfw_seen` (count, id 35 reached the hook), `dmubfw_swapped`
+(count), `dmubfw_refusal` (0 = swapped, 1 = not armed, 2 = no image, 3 = not
+id 35, 16 + `rb_fwhdr` code = slice refused, `0xffffffff` = never reached),
+`dmubfw_size` (`0xffffffff` until a swap), `dmubfw_set_ret` (the hook's return
+for id 35), and the existing `psp_np_fw_load_ret`.
+
+**Verification.**
+- `make hosttest`: `all passed`, 0 FAIL lines. The real-file pins ran (no NOTE),
+  ASan+UBSan on.
+- Break-it, one per guard, in scratch copies of `fwhdr_test.c` with the mutated
+  header (`bi/breakit.py`, scratchpad). `rb_fwhdr_dmcub`: NULL, NO_OUT, SHORT,
+  major and minor version, ip major and minor, header-size bound, the
+  inst_const field, offset hard-coded, range check, outputs written before the
+  checks. All fired (NULL and NO_OUT by crash, the rest by FAIL lines).
+  `rb_dmubfw_decide`: id, armed, image, slice, the 16 + code carry, NOT_ARMED
+  outranking a slice refusal, NULL why. All fired.
+  **Rule 48 results:** the inst_const-vs-ucode_size break fired **zero**
+  real-file FAILs (inert on the shipped file, caught by the synthetic case). The
+  `id`, `armed` and `have_image` breaks each tripped `-Werror,-Wunused-parameter`
+  first, the -Werror trap again, and fired only once it was suppressed in the
+  scratch build. The SCRATCH7 ABS off-by-one fired.
+- `make plugin`: exit 0, **UUID 99DA6915-DF08-339C-95C6-27B2C60351D7**.
+  `nm -u` shows no `yc_|rbgpu|_rb_|Rembrandt|RBAMD|RBGPU` undefined.
+  `kmutil libraries -p` resolves with **0** from `SystemKernelExtensions.kc`.
+  `IOGraphicsFamily` in `Info.plist`: 0. `yc_dmcub_file` is in the binary,
+  2 126 000 B.
+- `make plugin` with `DMCUB_FW_BIN` pointed at a missing file, and with
+  `NOFW=1`: both build and link clean.
+
+**Not verified.**
+- Nothing is loaded. Whether the PSP accepts the 20250917 image on this part,
+  and what it does to the running DMCUB, are open. So is the 3dmc-b question
+  of whether a DMCUB reset drops the panel's OTG0, which decides whether the
+  sentinel hold is a sufficient rescue.
+- The kext-side hook guards (the armed gate, the skip on refusal, the hold) have
+  no harness and are verified by reading and by `make plugin` only.
+- The image in the binary is linux-firmware's `0x04000045`. The board's own
+  DMCUB reads `0x04001547` (SCRATCH7 in boots 276, 433). This build will not
+  look like the running firmware, and it should not.
+
+**Finding (build system).** `make plugin` does not rebuild `build/plugin/*.o`
+when a `-D` flag in `PLUGIN_FW_DEFS` changes, because the object rule does not
+depend on the defs. A `DMCUB_FW_BIN=` or `NOFW=` switch between builds needs
+`rm -rf build/plugin` first. The final build here was clean.
+
+**The DMCUB image is AMD microcode under LICENSE.amdgpu.** A plugin built
+with the file present carries it, as a release build already carries the yc
+images. Do not hand out a build that has it, and do not commit the file.

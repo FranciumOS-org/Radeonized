@@ -22,6 +22,7 @@
 #include "rb_dcn_deny.h"
 #include "rb_dcn_addr.h"
 #include "rb_fwhdr.h"   /* 3fxe: slice the embedded AMD firmware containers */
+#include "rb_dmubfw.h"  /* 3bnd-h: -rbgpudmubfw, the id-35 DMCUB swap decision */
 #include "rb_atombios.h" /* 3vb-c: is this buffer an ATOM VBIOS?            */
 #include "rb_vfct.h"     /* 3vb-c: find our image inside the ACPI VFCT     */
 #include "rb_osver.h"    /* 3vb-e: RB_OSD_KEXTOFF gates the 0x150 offset   */
@@ -285,6 +286,79 @@ __attribute__((unused)) static bool rbgpu_2jp_enabled(void) {
     }
     return g_rb_2jp_on == 1;
 }
+// 3bnd-h: -rbgpudmubfw. Opt-in, and the only thing that lets PSP id 35 (Apple's
+// DMUB image) be replaced. Resolved once, lazily, like 2jp, but it PUBLISHES its
+// state at the resolve so the arm reads from the diag table whether or not the
+// hook ever sees id 35 (rule 14). A stock boot (-rbgpustock) is never armed.
+// The peer's start() asks rbgpu_dmubfw_hold_wanted() and holds the sentinel for
+// the boot, the same as -rbgpudaldmub, because the PSP may reject the image.
+static int g_dmubfw_on = -1;
+static bool rbgpu_dmubfw_armed(void) {
+    if (g_dmubfw_on < 0) {
+        g_dmubfw_on = (checkKernelArgument("-rbgpudmubfw") && !rbgpu_stock()) ? 1 : 0;
+        rbgpu_diag_set_num("dmubfw_armed",   static_cast<uint64_t>(g_dmubfw_on));
+        rbgpu_diag_set_num("dmubfw_refusal", RB_DMUBFW_R_NONE);
+        rbgpu_diag_set_num("dmubfw_size",    0xffffffffu);
+        rbgpu_diag_set_num("dmubfw_swapped", 0);
+        rbgpu_log("3bnd-h: -rbgpudmubfw %s - PSP id 35 %s",
+                  g_dmubfw_on ? "ARMED" : "off",
+                  g_dmubfw_on ? "is replaced by the yellow_carp DMCUB image, or skipped"
+                              : "is skipped as before (2al)");
+    }
+    return g_dmubfw_on == 1;
+}
+
+bool rbgpu_dmubfw_hold_wanted(void) {
+    return rbgpu_dmubfw_armed();
+}
+
+#if RB_FW_YC && RB_FW_DMCUB
+extern const uint8_t  yc_dmcub_file[];
+extern const uint32_t yc_dmcub_file_len;
+#endif
+
+// Returns true when d[] was rewritten to the DMCUB image and the original must
+// be called with it. Every other outcome returns false and the caller skips id
+// 35 exactly as 2al does. Apple's own id-35 image never reaches the original.
+static bool rbgpu_dmubfw_try_swap(uint32_t *d) {
+    rbgpu_diag_inc("dmubfw_seen");
+    const bool armed = rbgpu_dmubfw_armed();
+    int have = 0;
+    int rc   = RB_FWHDR_OK;          /* consulted only when armed and have */
+#if RB_FW_YC && RB_FW_DMCUB
+    uint32_t off = 0, size = 0;
+    have = 1;
+    if (armed) {
+        rc = rb_fwhdr_dmcub(yc_dmcub_file, yc_dmcub_file_len, &off, &size);
+    }
+#endif
+    uint32_t why = RB_DMUBFW_R_NONE;
+    const int act = rb_dmubfw_decide(d[0], armed ? 1 : 0, have, rc, &why);
+    rbgpu_diag_set_num("dmubfw_refusal", why);
+    if (act != RB_DMUBFW_SWAP) {
+        if (armed) {
+            rbgpu_log("3bnd-h: id 35 NOT swapped - reason %u (%s); Apple's image is skipped",
+                      why,
+                      why == RB_DMUBFW_R_NO_IMAGE ? "no DMCUB image embedded"
+                                                  : "container refused the slice");
+        }
+        return false;
+    }
+#if RB_FW_YC && RB_FW_DMCUB
+    const uint8_t *img = yc_dmcub_file + off;
+    d[2] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(img));
+    d[3] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(img) >> 32);
+    d[4] = size;
+    rbgpu_diag_set_num("dmubfw_size", size);
+    rbgpu_diag_inc("dmubfw_swapped");
+    rbgpu_log("3bnd-h: id 35 SWAPPED -> DMCUB img=%p size=0x%x (inst_const, sliced at 0x%x of 0x%x)",
+              img, size, off, yc_dmcub_file_len);
+    return true;
+#else
+    return false;
+#endif
+}
+
 static gc_init_fcn_ptr_list_fn_t        orig_gc_init_fcn_ptr_list           = nullptr;
 static gc_get_doorbell_requirements_fn_t orig_gc_get_doorbell_requirements  = nullptr;
 static ttl_dev_get_doorbell_range_fn_t  orig_ttl_dev_get_doorbell_range     = nullptr;
@@ -2975,7 +3049,15 @@ static uint8_t hooked_IpiSetFwEntry(void *instance, void *fw_entry) {
         // register them: report success without calling the original, so the
         // PSP never attempts the load and np_fw_load can proceed to the next
         // firmware.
-        if (d[0] >= 31 && d[0] <= 35) {
+        // 3bnd-h: id 35 (DMUB) is the one id in this range that -rbgpudmubfw
+        // may replace; ids 31-34 are skipped unconditionally, as before. A
+        // swap leaves skip_orig clear so the original is called with the
+        // DMCUB image in d[]; anything else falls through to the skip.
+        bool dmubfw_swapped_now = false;
+        if (d[0] == RB_DMUBFW_ID) {
+            dmubfw_swapped_now = rbgpu_dmubfw_try_swap(d);
+        }
+        if (d[0] >= 31 && d[0] <= 35 && !dmubfw_swapped_now) {
             rbgpu_log("_IpiSetFwEntry TAP-SKIP id=%u (not registered)", d[0]);
             rbgpu_diag_inc("tap_skipped");
             skip_orig = true;
@@ -2995,6 +3077,11 @@ static uint8_t hooked_IpiSetFwEntry(void *instance, void *fw_entry) {
         rbgpu_log("_IpiSetFwEntry post: ret=%u", ret);
     }
     rbgpu_diag_set_num("gc_set_fw_ret", ret);
+    // 3bnd-h: the return this hook gives Apple's caller for id 35, whether the
+    // original ran (swapped) or was skipped. Published only when id 35 is seen.
+    if (fw_entry && reinterpret_cast<uint32_t *>(fw_entry)[0] == RB_DMUBFW_ID) {
+        rbgpu_diag_set_num("dmubfw_set_ret", ret);
+    }
     return ret;
 }
 
@@ -9833,6 +9920,7 @@ static void rbgpu_daw_seed(void) {
     rbgpu_diag_set_num("dmub_self_why",        RB_DMUB_SELF_NONE);
     rbgpu_diag_set_num("dmub_samples",         0);
     rbgpu_diag_set_num("dmub_scratch0",        RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_scratch7",        RB_DMUB_UNREAD);   /* 3bnd-h */
     rbgpu_diag_set_num("dmub_inbox1_rptr",     RB_DMUB_UNREAD);
     rbgpu_diag_set_num("dmub_inbox1_wptr",     RB_DMUB_UNREAD);
     rbgpu_diag_set_num("dmub_cntl_now",        RB_DMUB_UNREAD);
@@ -10382,7 +10470,11 @@ static void rbgpu_dmub_publish_sample(void) {
     const uint32_t rp  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_INBOX1_RPTR_ABS, g_dal_enc));
     const uint32_t cn  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL_ABS, g_dal_enc));
     const uint32_t c2  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL2_ABS, g_dal_enc));
+    // 3bnd-h: SCRATCH7 is the DMCUB version word (0x04001547 on this board, rb_dmub.h).
+    // A read of the same window as SCRATCH0; read-only.
+    const uint32_t s7  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_SCRATCH7_ABS, g_dal_enc));
     g_dmub_samples++;
+    rbgpu_diag_set_num("dmub_scratch7",    s7);
     rbgpu_diag_set_num("dmub_scratch0",    sc);
     rbgpu_diag_set_num("dmub_inbox1_wptr", wp);
     rbgpu_diag_set_num("dmub_inbox1_rptr", rp);

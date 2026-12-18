@@ -59,6 +59,7 @@ void rbgpu_sentinel_hold(const char *why);
 // 3bnd-e: true when -rbgpudaldmub is live for this boot (armed, encoding set,
 // not stock). Defined in kern_start.cpp next to the DAL arm globals.
 bool rbgpu_dmub_hold_wanted(void);
+bool rbgpu_dmubfw_hold_wanted(void);   /* 3bnd-h: -rbgpudmubfw armed and not stock */
 
 bool rbgpu_nvram_consume_oneshot(const char *var, uint32_t *why);
 // 2ey: an independent 250 ms NVRAM heartbeat (`nvram rbgpu-beat`), so the

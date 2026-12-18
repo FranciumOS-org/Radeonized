@@ -42,4 +42,12 @@ RB_BLOB(yc_rlc,  "yellow_carp_rlc.bin")
 RB_BLOB(yc_sdma, "yellow_carp_sdma.bin")
 RB_BLOB(yc_toc,  "yellow_carp_toc.bin")
 
+/* 3bnd-h: the DMCUB image, for -rbgpudmubfw only. It is not from the same
+ * fetch as the seven above - tools/fetch_dmcub.sh, into firmware/linux/ -
+ * and it is embedded only when the Makefile found it (RB_FW_DMCUB=1). A build
+ * without it carries no DMCUB symbol at all, and the kext refuses the swap. */
+#if RB_FW_DMCUB
+RB_BLOB(yc_dmcub, "yellow_carp_dmcub.bin")
+#endif /* RB_FW_DMCUB */
+
 #endif /* RB_FW_YC */

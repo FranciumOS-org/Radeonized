@@ -77,6 +77,7 @@ static inline int rb_daw_is_aux2(uint32_t abs_dw)
 #define RB_DMUB_CNTL_ABS         0x36b6u  /* DMCUB_CNTL    0x1f6 */
 #define RB_DMUB_CNTL2_ABS        0x36c0u  /* DMCUB_CNTL2   0x200 */
 #define RB_DMUB_SCRATCH0_ABS     0x36a3u  /* DMCUB_SCRATCH0 0x1e3 */
+#define RB_DMUB_SCRATCH7_ABS     0x36aau  /* DMCUB_SCRATCH7 0x1ea - the version word (3bnd-h, read only) */
 #define RB_DMUB_INBOX1_WPTR_ABS  0x3696u  /* DMCUB_INBOX1_WPTR 0x1d6 */
 #define RB_DMUB_INBOX1_RPTR_ABS  0x3697u  /* DMCUB_INBOX1_RPTR 0x1d7 */
 #define RB_DMUB_CNTL_ENABLE      0x00010000u /* DMCUB_CNTL bit 16 DMCUB_ENABLE */
