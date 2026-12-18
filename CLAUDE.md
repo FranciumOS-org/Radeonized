@@ -1012,7 +1012,7 @@ boot stock to be a rescue (rule 21).
   makes the next one stock.
 
 **Opt-in, each for a named reason** (details in the journal under the tag):
-`-rbgpudaldmub` (3bnd-d, **not yet loaded**; needs `rbgpudalenc=`): lets Apple's DAL write the named `DMCUB_*` registers and releases `DMCUB_CNTL2` bit 0 after an enable write. Risk - this stops and restarts the running display firmware, the built-in screen may go black until reboot.
+`-rbgpudaldmub` (3bnd-d, **not yet loaded**; needs `rbgpudalenc=`): lets Apple's DAL write the named `DMCUB_*` registers and releases `DMCUB_CNTL2` bit 0 after an enable write. Risk - this stops and restarts the running display firmware, the built-in screen may go black until reboot. The boot holds the sentinel (3bnd-e), so a boot that stays alive past 60 s still leaves the NEXT boot stock: after a good boot run `sudo nvram rbgpu-safe=0` or that next boot is stock.
 `-rbgpudalbind` (3bnd, **loaded once: external monitor attaches to Apple fb1; no picture, writes still dropped**): binds Apple's framebuffer 1 to the USB-C
 link (DAL link 2) after the original, once per call, and only when every guard in
 `src/common/rb_dalbind.h` holds, including the function bytes hashing to the 25G342 value. Read
