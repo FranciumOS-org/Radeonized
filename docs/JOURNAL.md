@@ -76011,3 +76011,13 @@ Boot of c6cfce0: verdict 4, `dls_svc` 1, `dls_rej_n` 8, `dls_raw_ptr` 0xffffffff
 Rest of the chain against this boot: vtables and text at 0xffffff7f9a.... (`csg_vt`, `csg_f118`), inside `[0xffffff7f80000000, 0xffffff8000000000)`; heap seen at 0xffffff8b.., 0xffffffdc.., 0xfffffffffa... (all pass now). X, srv, dc and the links were never read live. Static: getDal() is +0x7938, DalHelper::getDal() is +0x48, and the stripped vtable at 0xc1f7fb0 holds 0xbfbbfea at +0xb8. Each read is published: `dls_ctrl/vt1/f1/x/vt2/f2/srv/svt/slot/dc`, `dls_l<n>_raw` (0 = not reached).
 `pend_drop_own` 61481: it did not move in 45 s, so a burst. Likely the DAL ring, which queues 9 strings every 256th op (`dal_ring_n` 1368064); inferred, not counted by producer. A string already queued under the same key is now overwritten in place. `pend_drop` still rises (captured AMD lines).
 Tests: `make hosttest` 0, `make plugin` 0, `kmutil libraries -p` 0, `make linkset` 0. Plugin UUID `CAD27F93-BD16-3F06-A1EF-956DBF8605B0`. The coalescing loop itself has no hosttest (only `rb_pend_at`). Not loaded.
+
+## 3bnd-am: open bug, user-filed as one: blur drawing, Steam not drawing, OpenGL (2026-12-18, not investigated)
+
+The user asked for these to be kept as one bug. No common cause is shown.
+
+- **Blur/translucency breaks.** Dock icons get thin black vertical lines and the area around them goes wrong while the pointer moves over the Dock; also behind a translucent app's opening animation (ChatGPT). Still with Dock magnification off. Wallpaper and widgets fine. Idle Dock mostly fine (seen months ago too, Apple TV / Maps icons).
+- On screen and in a phone video, **not in `screencapture` shots** taken during it.
+- **Reduce transparency on: gone** (user's eyes, one try, n=1; repeat before building on it).
+- Not ruled out: GPU blur pass, partial redraw, scanout. The software cursor (`kIOHardwareCursorAttribute` returns 0 in `RBAMDFramebuffer.cpp`) is what moves things, not shown to be a cause.
+- **Steam/OpenGL** (3bnd-u): GFX hang in `AMDRadeonX6000GLDriver gldClearFramebufferData`; with `-cef-disable-gpu` no window; `-cef-disable-gpu-compositing` smooth.
