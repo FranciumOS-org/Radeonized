@@ -300,10 +300,12 @@ static bool rbgpu_dmubfw_armed(void) {
         rbgpu_diag_set_num("dmubfw_refusal", RB_DMUBFW_R_NONE);
         rbgpu_diag_set_num("dmubfw_size",    0xffffffffu);
         rbgpu_diag_set_num("dmubfw_swapped", 0);
-        rbgpu_log("3bnd-h: -rbgpudmubfw %s - PSP id 35 %s",
-                  g_dmubfw_on ? "ARMED" : "off",
-                  g_dmubfw_on ? "is replaced by the yellow_carp DMCUB image, or skipped"
-                              : "is skipped as before (2al)");
+        rbgpu_diag_set_num("dmubfw_added",   0);
+        rbgpu_diag_set_num("dmubfw_add_ret", 0xffffffffu);
+        rbgpu_diag_set_num("dmubfw_count",   0xffffffffu);
+        rbgpu_diag_set_num("dmubfw_apple37", 0);
+        rbgpu_log("3bnd-j: -rbgpudmubfw %s - set-entry 35 stays skipped; the DMCUB image is added as set-entry 37 (PSP 35, DMUB)",
+                  g_dmubfw_on ? "ARMED" : "off");
     }
     return g_dmubfw_on == 1;
 }
@@ -317,10 +319,19 @@ extern const uint8_t  yc_dmcub_file[];
 extern const uint32_t yc_dmcub_file_len;
 #endif
 
-// Returns true when d[] was rewritten to the DMCUB image and the original must
-// be called with it. Every other outcome returns false and the caller skips id
-// 35 exactly as 2al does. Apple's own id-35 image never reaches the original.
-static bool rbgpu_dmubfw_try_swap(uint32_t *d) {
+// 3bnd-j: the DMCUB image goes in under set-entry 37, not 35. Set-entry 35 is
+// TAP-SKIPPED unconditionally (it maps to PSP 34, SE3 Tap, which is what boot 678
+// sent); set-entry 37 maps to PSP 35 (DMUB). When Apple's id-35 entry arrives and
+// every guard in rb_dmubfw_decide() passes, the original is called ONCE more with
+// a LOCAL COPY of that entry rewritten to id 37 (rb_dmubfw_build_record). Apple's
+// entry is never written, and Apple's caller still gets the id-35 skip return.
+// g_dmubfw_added_for is the instance that already has our record; g_dmubfw_apple37
+// is set if Apple passes set-entry 37 itself, in which case we never add one.
+static void *g_dmubfw_added_for = nullptr;
+static bool  g_dmubfw_apple37   = false;
+static ipi_set_fw_entry_fn_t orig_ipi_set_fw_entry = nullptr;   /* set in the hook install, below */
+
+static void rbgpu_dmubfw_try_add(void *instance, const uint32_t *in) {
     rbgpu_diag_inc("dmubfw_seen");
     const bool armed = rbgpu_dmubfw_armed();
     int have = 0;
@@ -332,37 +343,52 @@ static bool rbgpu_dmubfw_try_swap(uint32_t *d) {
         rc = rb_fwhdr_dmcub(yc_dmcub_file, yc_dmcub_file_len, &off, &size);
     }
 #endif
+    uint32_t count = 0;
+    if (instance) {
+        count = *reinterpret_cast<const uint32_t *>(
+                    reinterpret_cast<const uint8_t *>(instance) + RB_DMUBFW_IPI_COUNT_OFF);
+    }
+    rbgpu_diag_set_num("dmubfw_count", count);
+    struct rb_dmubfw_in di = {};
+    di.id          = in[0];
+    di.armed       = armed ? 1 : 0;
+    di.have_image  = have;
+    di.slice_rc    = rc;
+    di.have_instance = instance != nullptr;
+    di.count       = count;
+    di.apple37_seen = g_dmubfw_apple37 ? 1 : 0;
+    di.added_here  = (g_dmubfw_added_for == instance) ? 1 : 0;
     uint32_t why = RB_DMUBFW_R_NONE;
-    const int act = rb_dmubfw_decide(d[0], armed ? 1 : 0, have, rc, &why);
+    const int act = rb_dmubfw_decide(&di, &why);
     rbgpu_diag_set_num("dmubfw_refusal", why);
-    if (act != RB_DMUBFW_SWAP) {
+    if (act != RB_DMUBFW_ADD) {
         if (armed) {
-            rbgpu_log("3bnd-h: id 35 NOT swapped - reason %u (%s); Apple's image is skipped",
-                      why,
-                      why == RB_DMUBFW_R_NO_IMAGE ? "no DMCUB image embedded"
-                                                  : "container refused the slice");
+            rbgpu_log("3bnd-j: id 35 NOT re-added as 37 - reason %u (count %u); PSP 35 gets nothing from us",
+                      why, count);
         }
-        return false;
+        return;
     }
 #if RB_FW_YC && RB_FW_DMCUB
     const uint8_t *img = yc_dmcub_file + off;
-    d[2] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(img));
-    d[3] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(img) >> 32);
-    d[4] = size;
+    uint32_t rec[RB_DMUBFW_REC_DWORDS];
+    rb_dmubfw_build_record(in, rec, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(img)), size);
     rbgpu_diag_set_num("dmubfw_size", size);
+    rbgpu_log("3bnd-j: id 35 -> ADD id 37 (PSP 35 DMUB): img=%p size=0x%x (inst_const at 0x%x of 0x%x), count %u",
+              img, size, off, yc_dmcub_file_len, count);
+    // rec is a stack copy: _IpiSetFwEntry reads its 0x28 bytes by value into the
+    // instance's array (5 qword loads, 0x12591bc3), so it does not keep the pointer.
+    const uint8_t ret = orig_ipi_set_fw_entry(instance, rec);
+    g_dmubfw_added_for = instance;
+    rbgpu_diag_inc("dmubfw_added");
     rbgpu_diag_inc("dmubfw_swapped");
-    rbgpu_log("3bnd-h: id 35 SWAPPED -> DMCUB img=%p size=0x%x (inst_const, sliced at 0x%x of 0x%x)",
-              img, size, off, yc_dmcub_file_len);
-    return true;
-#else
-    return false;
+    rbgpu_diag_set_num("dmubfw_add_ret", ret);
+    rbgpu_log("3bnd-j: id 37 added, _IpiSetFwEntry returned %u", ret);
 #endif
 }
 
 static gc_init_fcn_ptr_list_fn_t        orig_gc_init_fcn_ptr_list           = nullptr;
 static gc_get_doorbell_requirements_fn_t orig_gc_get_doorbell_requirements  = nullptr;
 static ttl_dev_get_doorbell_range_fn_t  orig_ttl_dev_get_doorbell_range     = nullptr;
-static ipi_set_fw_entry_fn_t            orig_ipi_set_fw_entry               = nullptr;
 
 static psp_sw_init_fn_t                 orig_psp_sw_init                    = nullptr;
 static psp_hw_init_fn_t                 orig_psp_hw_init                    = nullptr;
@@ -2907,6 +2933,7 @@ static uint8_t hooked_IpiSetFwEntry(void *instance, void *fw_entry) {
     rbgpu_diag_inc("gc_set_fw_calls");
     uint8_t ret = 0;
     bool skip_orig = false; // 2al: set for entries we deliberately do not register
+    bool dmubfw_pending_add = false; // 3bnd-j: Apple's id 35 arrived; try the id-37 add after the skip
     // 2af: read-only dump of the firmware entry descriptor (first 8 dwords),
     // before and after the original call, to learn its layout for the
     // yellow_carp firmware-replacement step. Nothing here is modified.
@@ -3049,25 +3076,35 @@ static uint8_t hooked_IpiSetFwEntry(void *instance, void *fw_entry) {
         // register them: report success without calling the original, so the
         // PSP never attempts the load and np_fw_load can proceed to the next
         // firmware.
-        // 3bnd-h: id 35 (DMUB) is the one id in this range that -rbgpudmubfw
-        // may replace; ids 31-34 are skipped unconditionally, as before. A
-        // swap leaves skip_orig clear so the original is called with the
-        // DMCUB image in d[]; anything else falls through to the skip.
-        bool dmubfw_swapped_now = false;
-        if (d[0] == RB_DMUBFW_ID) {
-            dmubfw_swapped_now = rbgpu_dmubfw_try_swap(d);
+        // 3bnd-j: ids 31-35 are ALL skipped, as in 2al. Id 35 is the DMUB entry
+        // and it maps to PSP 34 (SE3 Tap), so it is never sent as itself. The
+        // DMCUB image goes in under id 37 (PSP 35) via rbgpu_dmubfw_try_add,
+        // called after this block with Apple's entry, which is left untouched.
+        if (d[0] == RB_DMUBFW_ADD_ID) {
+            if (!g_dmubfw_apple37) {
+                rbgpu_log("3bnd-j: Apple passed set-entry 37 itself - no id-37 record will be added");
+            }
+            g_dmubfw_apple37 = true;
+            rbgpu_diag_set_num("dmubfw_apple37", 1);
         }
-        if (d[0] >= 31 && d[0] <= 35 && !dmubfw_swapped_now) {
+        if (d[0] >= 31 && d[0] <= RB_DMUBFW_ID) {
             rbgpu_log("_IpiSetFwEntry TAP-SKIP id=%u (not registered)", d[0]);
             rbgpu_diag_inc("tap_skipped");
             skip_orig = true;
             ret = 1;
         }
+        dmubfw_pending_add = (d[0] == RB_DMUBFW_ID);
     } else {
         rbgpu_log("_IpiSetFwEntry pre : instance=%p entry=NULL", instance);
     }
     if (orig_ipi_set_fw_entry && !skip_orig) {
         ret = orig_ipi_set_fw_entry(instance, fw_entry);
+    }
+    // 3bnd-j: the id-37 record for the DMCUB image. It is a second call to the
+    // original with a copy; `ret` above is still the id-35 skip's return, which
+    // is the only thing Apple's caller sees.
+    if (dmubfw_pending_add && fw_entry && orig_ipi_set_fw_entry) {
+        rbgpu_dmubfw_try_add(instance, reinterpret_cast<const uint32_t *>(fw_entry));
     }
     if (fw_entry) {
         uint32_t *d = reinterpret_cast<uint32_t *>(fw_entry);

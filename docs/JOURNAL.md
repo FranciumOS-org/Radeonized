@@ -75361,3 +75361,43 @@ sent.
 
 `-rbgpudmubfw` is marked BROKEN in CLAUDE.md (3bnd-i). Do not arm it until the
 id-34 record is explained. No boot was run and none was needed for this entry.
+
+## 3bnd-j (2026-12-17): the DMCUB image goes in as set-entry 37 (PSP 35), not 35 (PSP 34, SE3 Tap); boot 678's failure is exact
+
+No boot, load or install. Built and checked. Not loaded. Commit and push only.
+
+### Verified statically (AMDRadeonX6800HWLibs, build/re, nm-located, not from the 3bnd-i addresses)
+
+- `_ipiPspCgsFwToPspFw` (0x1259a8b1): `if (id <= 0x2c) return table[id]; else return 0x37`. The table is the 45 dwords at **0x12765bec** (file offset 0x377bec, __TEXT vmaddr 0x123ee000). Read from the file: idx 31..37 -> 30, 31, 32, 33, 34, 55, 35. Id 36 -> 55 and every other 0x37 entry is "not loadable".
+- **Its caller is the PSP-array builder, the loop at 0x1259a594 in `_ipi_psp_hw_init`**, not the loader. It reads each set-entry record's id, translates it, and **drops** the record when the result is 0x37. Otherwise it stores the TRANSLATED id in its local array, and the loader submits that id. Set-entry 35 therefore reaches the loader as **PSP 34**.
+- `_psp_cmd_km_fw_id_map` (0x125a5750, table 0x12772354, id-1 indexed) then gives the command type: PSP 34 -> 66 (SE3 Tap), **PSP 35 -> 51 (DMUB)**, PSP 37 -> 53 (SDMA3). Verified by reading the table.
+- **Boot 678, exact:** we put the DMCUB slice at set-entry 35, the builder sent PSP 34 (type 66), and the printer says "SE3 Tap Delays failed to load". This resolves 3bnd-i's open contradiction: "the hook does not call the original for id 34" was true, and PSP 34 is set-entry 35's translation, not set-entry 34's.
+- **Record array:** `_IpiSetFwEntry` (0x12591bc3) accepts id <= 44, copies the 0x28-byte entry BY VALUE (five qword loads from the entry, 0x12591bec..0x12591c0b), and stores at obj+0xa8 + count*0x28. Count is the dword at **obj+0x7b0**. The setter has **no** capacity check. The builder refuses count > 45 (`cmpl $0x2d`), and 45 slots fill 0xa8..0x7b0 exactly, so **count 45 would overwrite the count field**. The guard lives in the kext (`rb_dmubfw_decide`, `R_CAPACITY`).
+- So a stack copy is safe, and the hook must not mutate Apple's entry (it no longer does).
+
+### Change
+
+- `src/common/rb_dmubfw.h`: `RB_DMUBFW_ID` 35 (always TAP-SKIPPED), `RB_DMUBFW_ADD_ID` 37, `RB_DMUBFW_IPI_CAPACITY` 45, `RB_DMUBFW_IPI_COUNT_OFF` 0x7b0. `rb_dmubfw_decide(&struct rb_dmubfw_in, &why)` returns ADD or SKIP with codes: 0 ADDED, 1 NOT_ARMED, 2 NO_IMAGE, 3 NOT_ID, 4 APPLE_37, 5 CAPACITY, 6 DUPLICATE, 7 NO_INSTANCE, 16+rc slice. `rb_dmubfw_build_record()` copies all 10 dwords, then sets d[0]=37, d[2..3] the pointer, d[4] the size.
+- `src/plugin/kern_start.cpp`: id 31..35 are ALL TAP-SKIPPED. For id 35 the hook calls `rbgpu_dmubfw_try_add` AFTER the skip block, which calls the original ONCE with the local id-37 copy. The return Apple's caller gets is still the skip's `1`. Apple's own id 37 sets `g_dmubfw_apple37` and blocks our add. Once per instance (`g_dmubfw_added_for`).
+- Telemetry, new: `dmubfw_added`, `dmubfw_add_ret`, `dmubfw_count`, `dmubfw_apple37`. Kept: `dmubfw_seen`, `dmubfw_armed`, `dmubfw_refusal`, `dmubfw_size`, `dmubfw_swapped` (now also incremented on add), `dmubfw_set_ret`.
+- `tools/hosttest/fwhdr_test.c`: 3bnd-h's positional cases replaced with one-field-per-case tests for each guard, the 44/45 capacity boundary, the garbage count, and the record copy (Apple's entry untouched, every other dword kept).
+- CLAUDE.md: the `-rbgpudmubfw` line now says fixed to id 37, not loaded yet.
+
+### Gates
+
+- `make hosttest`: exit 0, no FAIL, no `error:`.
+- **Break-it:** `if (0 && in->count >= CAPACITY)` gave exactly 2 FAILs ("count 45 not refused", "garbage count not CAPACITY"). Restored; the file is byte-identical to the good copy.
+- `rm -rf build/plugin && make plugin`: exit 0. UUID **E7109C83-E198-3AC1-80BE-D6CFCDF3169B**. No new warnings in the edited hook lines (the 45 existing warnings are older code).
+- `kmutil libraries -p`: 0 from `SystemKernelExtensions.kc`. `nm -u`: 0 own symbols. `IOGraphicsFamily` in Info.plist: 0.
+
+### Not verified
+
+- **Whether PSP accepts the DMCUB slice as type 35.** That is the boot. This entry says the record is sent, not that it loads.
+- **The PSP load result for the id-37 record.** Not published: nothing hooks `_psp_np_fw_load`'s result for that record, and it is not a small change. `dmubfw_add_ret` is the ret of the original's ADD only. Read `psp_np_fw_load_ret` as before.
+- **Apple's id 37 arriving AFTER our add** is logged, not prevented. The guard covers only "Apple passed 37 first". This chip has never passed 37 on its own (seen ids 0,1,2,3,6,9,10,11,14,25-36).
+- The loader's capability check on PSP 35 (3bnd-i: "passes whenever the others pass") was not re-read this time.
+- The table was read from the binary, not from the 3bnd-i disassembly. Its addresses there (0x125a...) match this binary's `nm` output, and the 0x12765bec table matches the card's claim.
+
+### Boot to do (user)
+
+Not run. Arm `-rbgpudmubfw` through `tools/efi.sh bootarg add`, read `armed` / `arm_why` first (rule 8), then `dmubfw_added`, `dmubfw_add_ret`, `dmubfw_count` (the count before the add), and `dmesg` for the PSP 35 submit. The token holds the sentinel, so the next boot after it is stock.
