@@ -76086,3 +76086,6 @@ logs/boot-digfe-flip-peer.txt. x2 HBR written as before; 0x202 = 00 00 on all at
 ## 3bnd-au: Linux sends transmitter INIT for every port; PHY2 never gets one from macOS (2026-12-18, static + live)
 Linux `dcn10_link_encoder_hw_init` (dcn10_link_encoder.c:832): TRANSMITTER_CONTROL_INIT (action 7), lanes FOUR, connector_obj_id, hpd_sel, per link encoder at driver start. `RBDMUBFCmds` + `RBDMUBFLast` (3bnd-at boot): PHY2 sees only actions 0, 1, 11, all lanenum 0 or 2. No INIT for any phy. Our filter would also refuse action 7 (`rb_dmubfilter.h`, listed as panel-specific, not true of INIT for PHY2).
 Untested idea: without INIT the firmware never sets PHY2 up for this connector, so only one pair transmits. Next: send INIT for phyid 2 (lanenum 4, the connobj our ENABLE_OUTPUT uses) before training.
+
+## 3bnd-av: 3bnd-au is WRONG for this chip: DCN 3.1 sends no transmitter INIT (2026-12-18)
+`dcn31_dio_link_encoder.c:347` sets `.hw_init = enc31_hw_init` (line 219): TMDS_CTL0 and AUX init only. `dcn10_link_encoder_hw_init` is not what 3.1.2 runs (rule 46). The missing INIT is normal; do not act on 3bnd-au. The DMCUB command set for DP enable then matches what 3.1's path sends (ENABLE, SETUP_VSEMPH, DISABLE).
