@@ -74875,3 +74875,15 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 - WindowServer log: "GPU: FB: 6 of 6 opened"; created display 0x1a502bf8 "MSI MP2412C"; at 19:12:13 set mode 0x80001001 = 720x576 on fbRegID 0x1000005e5 (framebuffer 1); "woke on GPU: AMD" at 19:12:15; further sets fail "Failed to obtain mode info from IOFBGetDisplayModeInformation()"; at 19:12:16 "Display id 0x1a502bf8 -> 0x003f0040"; CGGetOnlineDisplayList later returns only the panel. Also "Unable to find display pipe for IOFB service" for every Apple framebuffer's regID.
 - Inferred, not measured: only a low mode (720x576) is offered because link verification cannot train with writes blocked; why the display was dropped is not established; whether the missing display pipe matters is not established.
 - Not established: a picture. Writes are dropped, so none was expected.
+
+## 3bnd-c (2026-12-17): what Apple's DAL tries to do to DMCUB, and what the link enable probably needs (static, no boot)
+
+**Measured (boot 191150 DAL write trace, all of these DROPPED by the 3daw wall).** Named against `dcn_3_1_2_offset.h`: `DMCUB_GPINT_DATAIN1` = `0x10020000` (status bit set, command 2 = `DMUB_GPINT__STOP_FW`), then `DMCUB_CNTL` `0x1b00c6` then `0x1800c6` (the second clears `DMCUB_ENABLE`, bit 16), then REGION3 CW2/CW3/CW5, REGION5, INBOX1_SIZE, OUTBOX1 are reprogrammed, `SCRATCH14` `0x480` (bit 10 = PHY C/D to F/G mux), and `INBOX1_WPTR` `0xc0`, `0x100`, `0x140` (commands queued). No CW0/CW1 write seen in the trace. So Apple's DAL performs a full DMCUB stop and restart and then talks to it; with the wall up its commands go to a ring the running firmware never reads.
+
+**From the sibling read (build/re/3ext-l-660m-metal-read.md, their claims).** 660m-Metal stops the pre-OS image, loads linux-firmware `yellow_carp` DMCUB through the PSP, releases `DMCUB_CNTL2.SOFT_RESET` (they say Apple's DCN 3.0 reset code clears the wrong bit on 3.1), and sets `SCRATCH14` bits 10 and 6.
+
+**Measured from our logs.** `_IpiSetFwEntry` has only ever registered ids 0,1,2,3,6,9,10,11,14,25-36: no DMCUB image is handed to the PSP on this machine.
+
+**Inferred, not measured.** Getting a picture needs (1) a DMCUB image the PSP loads (or proof the running pre-OS image survives Apple's restart, since CW0/CW1 are left pointing at it), (2) the CNTL2 release, (3) DMCUB and PHY writes passed. This replaces the card's "do not start the image replacement" premise, which assumed Apple's sequence alone would be enough. Failure mode: the built-in screen can go black until reboot; volatile, the sentinel brings the next boot up stock.
+
+**Cheapest first experiment (not built).** Opt-in: pass Apple's DMCUB writes with no new image, add the CNTL2 release, keep PHY/panel walls; read whether DMCUB comes back (SCRATCH0, INBOX1_RPTR) and whether the panel survives.
