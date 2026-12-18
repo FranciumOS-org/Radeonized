@@ -102,6 +102,42 @@
 #define RB_DLS_V_CALLED        16u
 #define RB_DLS_V_CLEARED       17u
 #define RB_DLS_V_PACKED_BAD    18u     /* U1: packed argument has bits above 23 */
+/* 3bnd-aj: the chain split, so one `list` names the stage that stopped. */
+#define RB_DLS_V_CTRL_VT       19u     /* ctrl's vtable is outside the kext band      */
+#define RB_DLS_V_CTRL_SLOT     20u     /* ctrl->vt[0x950] is not kext text (getDal)   */
+#define RB_DLS_V_X_PTR         21u     /* X = ctrl->getDal() is not a sane pointer   */
+#define RB_DLS_V_X_VT          22u     /* X's vtable is outside the kext band         */
+#define RB_DLS_V_X_SLOT        23u     /* X->vt[0x120] is not kext text (getDal)      */
+#define RB_DLS_V_SRV_PTR       24u     /* srv = X->getDal() is not a sane pointer     */
+
+/* 3bnd-aj: the chain stage, reported by the reader. 0 means the chain is good. */
+#define RB_DLS_CS_OK           0u
+#define RB_DLS_CS_CTRL_VT      1u
+#define RB_DLS_CS_CTRL_SLOT    2u
+#define RB_DLS_CS_X_PTR        3u
+#define RB_DLS_CS_X_VT         4u
+#define RB_DLS_CS_X_SLOT       5u
+#define RB_DLS_CS_SRV_PTR      6u
+#define RB_DLS_CS_NONE         7u      /* seed: the chain was never read this boot   */
+
+/* 3bnd-aj: where the controller pointer came from. 0 means nothing captured.
+ * Every source is a named function whose FIRST argument is the
+ * IAmdRadeonController* that initWithController also receives (rdi). Those are
+ * the existing csv routes (no second RouteRequest, rule 3) and initWithController
+ * itself. The journal (3ext-f, boots 583 and later) shows these creators run at
+ * startup. createControllerServices is NOT a source: its `this` is the Navi21
+ * object, not the interface pointer the parser stores, so it stays reserved and
+ * unoffered. */
+#define RB_DLS_SRC_NONE        0u
+#define RB_DLS_SRC_INITWITH    1u      /* AmdDpTestCommandParser::initWithController  */
+#define RB_DLS_SRC_CS          2u      /* reserved: Navi21 this, never offered        */
+#define RB_DLS_SRC_BMP         3u      /* AmdBootModeParser::createBootModeParser     */
+#define RB_DLS_SRC_PPL         4u      /* AmdPowerPlayHelper::createPowerPlayHelper   */
+#define RB_DLS_SRC_FM          5u      /* AmdProjectFeatures::createFeatureManager    */
+#define RB_DLS_SRC_MCIL        6u      /* AmdMCILHelper::createMCILHelper             */
+#define RB_DLS_SRC_GSM         7u      /* AmdGpuStatusMonitor::createGpuStatusMonitor */
+#define RB_DLS_SRC_DAL         8u      /* AmdDalHelper::createDalHelper               */
+#define RB_DLS_SRC_N           9u
 
 /* The 24 bytes at setPreferredDpLinkSettings in 25G342:
  *   push rbp; mov rsp,rbp; push r15; push r14; push r12; push rbx;
@@ -118,6 +154,7 @@ struct rb_dls_in {
     uint32_t osOk;
     uint32_t ctrlOk;       /* controller captured and pointer-sane          */
     uint32_t chainOk;      /* X and srv resolved, pointer-sane              */
+    uint32_t chainStage;   /* RB_DLS_CS_*: the first failing stage, 0 if ok */
     uint32_t fnTextOk;     /* computed function inside kext text           */
     uint32_t prologueOk;   /* bytes at the function match the table        */
     uint32_t vtableOk;     /* srv->vt[0xb8] == the computed function       */
@@ -152,6 +189,41 @@ static inline uint32_t rb_dls_vt_ok(uint64_t vt) {
 /* A kext text pointer, for the function and for vtable slots. */
 static inline uint32_t rb_dls_text_ok(uint64_t p) {
     return rb_fbstubs_text_ok(p) ? 1u : 0u;
+}
+
+/* 3bnd-aj: the capture. Pure: the kext stores the first sane controller pointer
+ * and says which source gave it. Later sane pointers only set `conflict` when they
+ * differ. Every source is a named function, so a source that never runs stays 0
+ * in `mask` and the reader can see which path was reached. */
+struct rb_dls_cap {
+    uint64_t ctrl;        /* first sane controller pointer, 0 if none        */
+    uint32_t src;         /* RB_DLS_SRC_* that gave ctrl                      */
+    uint32_t mask;        /* bit s set when source s offered a sane pointer  */
+    uint32_t offers;      /* sane offers from all sources                     */
+    uint32_t conflict;    /* a sane offer differed from ctrl                  */
+};
+
+static inline uint32_t rb_dls_offer(struct rb_dls_cap *c, uint32_t src, uint64_t p) {
+    if (src == RB_DLS_SRC_NONE || src >= RB_DLS_SRC_N) { return 0u; }
+    if (!rb_dls_ptr_ok(p)) { return 0u; }
+    c->mask |= 1u << src;
+    c->offers++;
+    if (c->ctrl == 0u) { c->ctrl = p; c->src = src; }
+    else if (c->ctrl != p) { c->conflict = 1u; }
+    return 1u;
+}
+
+/* The verdict for a chain that stopped at `stage` (chainOk was 0). */
+static inline uint32_t rb_dls_chain_verdict(uint32_t stage) {
+    switch (stage) {
+    case RB_DLS_CS_CTRL_VT:   return RB_DLS_V_CTRL_VT;
+    case RB_DLS_CS_CTRL_SLOT: return RB_DLS_V_CTRL_SLOT;
+    case RB_DLS_CS_X_PTR:     return RB_DLS_V_X_PTR;
+    case RB_DLS_CS_X_VT:      return RB_DLS_V_X_VT;
+    case RB_DLS_CS_X_SLOT:    return RB_DLS_V_X_SLOT;
+    case RB_DLS_CS_SRV_PTR:   return RB_DLS_V_SRV_PTR;
+    default:                  return RB_DLS_V_CHAIN_REFUSED;
+    }
 }
 
 /* A1: the anchor-relative address. The anchor is the runtime address of the
@@ -203,7 +275,7 @@ static inline uint32_t rb_dls_plan(const struct rb_dls_in *in) {
     if (in->op != RB_DLS_OP_LIST && in->op != RB_DLS_OP_SET &&
         in->op != RB_DLS_OP_CLEAR)                      { return RB_DLS_V_OP_BAD; }      /* P3 */
     if (!in->ctrlOk)                                    { return RB_DLS_V_NO_CONTROLLER; } /* P4 */
-    if (!in->chainOk)                                   { return RB_DLS_V_CHAIN_REFUSED; } /* P5 */
+    if (!in->chainOk)                                   { return rb_dls_chain_verdict(in->chainStage); } /* P5 */
     if (!in->dcOk)                                      { return RB_DLS_V_DC_REFUSED; }    /* P9 */
     if (in->op == RB_DLS_OP_LIST)                       { return RB_DLS_V_LISTED; }      /* P14 */
     if (!in->fnTextOk)                                  { return RB_DLS_V_FN_TEXT; }     /* P6 */

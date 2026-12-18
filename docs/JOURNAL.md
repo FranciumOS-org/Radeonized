@@ -75979,3 +75979,19 @@ Build. `make plugin` rc 0. UUID `85ECA60D-44AE-323D-9243-32077DB1EA0C` (was `0E7
 Not done. (1) The eDP refusal. The dc_link connector signal offset is not verified, so the plugin cannot identify the internal panel. The guard is the `list` output: set an index only after `list` names the external port. Do not run `set` on the internal panel's index. (2) The link+0x34 gate (see above) is not published yet. (3) The call runs Apple's DC code from our thread, which is not Apple's own call path. The DAL may race it. The risk is recorded here, not tested.
 
 Open. Boot evidence needed: arm with `-rbgpudal -rbgpudallinkset`, then `sudo build/out/linkset list` must show `dls_fn_ok 1`, `dls_routed 1`, `dls_ctrl_n` >= 1, and one link ptr per `dls_count`. Then `set <external link> 2 0xa`: `dls_verdict` 16 (CALLED), `dls_rc` 0, `dls_l<n>_plane` 2 and `dls_l<n>_prate` 0xa, and the DPCD 0x101 / training log (`RBTrainFirst`) shows HBR x2. Whether the sink trains at x2 is untested. Its effect on the internal panel is untested as well.
+
+## 3bnd-aj: the link dial takes its controller from the creators that run at startup (armed, not booted)
+
+Finding. The 3bnd-ai route, `initWithController`, does not run at startup, so `dls_ctrl_n` stays 0 and the dial never gets a controller (user report; not re-measured here). Startup does run the csv creators. The 3ext-f boot table near line 74332 shows `csv_mcil 1`, `csv_gsm 1`, `csv_bmp 1`, `csv_ppl 1`, `csv_dal 1`, `csv_cur 6`, and `csv_fm 1` appears in the earlier table. Every one of them takes the `IAmdRadeonController*` as its first argument, the same type `initWithController` receives. `createControllerServices` is not used: its `this` is the Navi21 object, not the interface pointer the parser stores.
+
+Change.
+- Sources: the six creator hooks (FM, MCIL, GSM, BMP, PPL, DAL) offer their first argument. They are existing RouteRequests, so no new route (rule 3). `initWithController` stays routed as one more source. The offers are gated on `-rbgpudallinkset` and only stage diag (hook-safe, 3bnd-af).
+- Dropped from the partial work: the `createInterruptManager` route. Its first-argument claim was never checked against the binary, and it would add a route with no boot evidence.
+- Stage: the chain now reports where it stopped. `dls_cs` 0 is good, 1 ctrl vtable, 2 ctrl slot, 3 X pointer, 4 X vtable, 5 X slot, 6 srv pointer, 7 not reached this boot (seeded). The plan verdicts 19..24 carry the same stage. `linkset state` prints the stage name.
+- Capture diag: `dls_src` (the source that won, RB_DLS_SRC_*), `dls_src_mask` (which sources offered a sane pointer), `dls_src_conflict` (a sane offer differed).
+
+Tests. `make hosttest` rc 0, "dplinkset: all guards pass" with R1/R2 run. New cases CAP (first offer wins, equal offers count, differing offer sets conflict, refusals change nothing) and CS (each stage maps; the plan names it). Break-it on scratch copies: `else if (c->ctrl != p)` disabled gives 1 FAIL line; the X-slot stage mapped to the X-vtable verdict gives 2 FAIL lines. Both control runs passed.
+
+Build. `make plugin` rc 0. UUID `7BCE9938-5A76-3831-B792-D339E7DF13C6` (was `85ECA60D-44AE-323D-9243-32077DB1EA0C`). `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0. No IOGraphicsFamily in Info.plist. No own undefined symbol. `make linkset` rc 0, UUID `9A8254B5-50F3-3CFE-9A47-29F609518A01`. Not loaded.
+
+Open. Boot evidence needed: arm with `-rbgpudal -rbgpudallinkset`, then `sudo build/out/linkset state` must show `dls_src` 3, 4, 5, 6, 7 or 8 (not 0), `dls_ctrl_n` >= 1, `dls_src_conflict` 0, and `chain stage: ok`. If `dls_src_conflict` is 1, the sources disagree on the pointer: stop, do not run `set`. If `chain stage` names a stage, that stage is the next thing to read. The 3bnd-ai open items stand: the eDP refusal, the link+0x34 gate, and the call from our thread outside Apple's own path.

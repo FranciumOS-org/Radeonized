@@ -11,6 +11,9 @@
  *            build/re/AMDRadeonX6000Framebuffer is absent)
  *   R2       the 3dlc sites store the lane qword at +0x70, so rate is +0x74
  *            (journal 3bnd-ai corrects the 3dlc note that said +0x78)
+ *   CAP      the controller capture: first sane offer wins, equal offers
+ *            count, a differing one sets conflict, refused offers change nothing
+ *   CS       each chain stage maps to its verdict; the plan reports the stage
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -175,6 +178,49 @@ static void case_prologue(void) {
     }
 }
 
+/* 3bnd-aj: the capture. First sane offer wins, later equal offers only count,
+ * a differing sane offer sets conflict, a refused offer changes nothing. */
+static void case_capture(void) {
+    struct rb_dls_cap c;
+    const uint64_t A = 0xffffff8000001000ULL, B = 0xffffff8000002000ULL;
+    memset(&c, 0, sizeof(c));
+    ck(rb_dls_offer(&c, RB_DLS_SRC_NONE, A) == 0u && c.offers == 0u, "CAP src 0 refuses");
+    ck(rb_dls_offer(&c, RB_DLS_SRC_N, A) == 0u && c.offers == 0u, "CAP src past the table refuses");
+    ck(rb_dls_offer(&c, RB_DLS_SRC_FM, 0) == 0u && c.ctrl == 0u, "CAP null pointer refuses");
+    ck(rb_dls_offer(&c, RB_DLS_SRC_FM, 0xffffff7f80001000ULL) == 0u && c.mask == 0u,
+       "CAP kext-band pointer refuses (not an object)");
+    ck(rb_dls_offer(&c, RB_DLS_SRC_FM, A + 4) == 0u && c.offers == 0u, "CAP unaligned pointer refuses");
+    ck(rb_dls_offer(&c, RB_DLS_SRC_FM, A) == 1u, "CAP first sane offer is taken");
+    ck(c.ctrl == A && c.src == RB_DLS_SRC_FM && c.offers == 1u, "CAP ctrl and src from the first offer");
+    ck(rb_dls_offer(&c, RB_DLS_SRC_INITWITH, A) == 1u && c.src == RB_DLS_SRC_FM,
+       "CAP an equal later offer keeps the first source");
+    ck(c.mask == ((1u << RB_DLS_SRC_FM) | (1u << RB_DLS_SRC_INITWITH)) && c.offers == 2u && c.conflict == 0u,
+       "CAP equal offers set the mask and count, no conflict");
+    ck(rb_dls_offer(&c, RB_DLS_SRC_DAL, B) == 1u && c.ctrl == A && c.conflict == 1u,
+       "CAP a differing sane offer sets conflict and keeps ctrl");
+}
+
+/* 3bnd-aj: each chain stage maps to its own verdict, and the plan reports it. */
+static void case_chain(void) {
+    struct rb_dls_in in;
+    ck(rb_dls_chain_verdict(RB_DLS_CS_CTRL_VT) == RB_DLS_V_CTRL_VT, "CS ctrl vtable stage maps to its verdict");
+    ck(rb_dls_chain_verdict(RB_DLS_CS_CTRL_SLOT) == RB_DLS_V_CTRL_SLOT, "CS ctrl slot stage maps");
+    ck(rb_dls_chain_verdict(RB_DLS_CS_X_PTR) == RB_DLS_V_X_PTR, "CS X pointer stage maps");
+    ck(rb_dls_chain_verdict(RB_DLS_CS_X_VT) == RB_DLS_V_X_VT, "CS X vtable stage maps");
+    ck(rb_dls_chain_verdict(RB_DLS_CS_X_SLOT) == RB_DLS_V_X_SLOT, "CS X slot stage maps");
+    ck(rb_dls_chain_verdict(RB_DLS_CS_SRV_PTR) == RB_DLS_V_SRV_PTR, "CS srv pointer stage maps");
+    ck(rb_dls_chain_verdict(RB_DLS_CS_OK) == RB_DLS_V_CHAIN_REFUSED, "CS a good stage is not a chain verdict");
+
+    in = base_in(); in.chainOk = 0; in.chainStage = RB_DLS_CS_X_SLOT;
+    ck(rb_dls_plan(&in) == RB_DLS_V_X_SLOT, "CS plan reports the stage that stopped");
+    in = base_in(); in.chainOk = 0; in.chainStage = RB_DLS_CS_SRV_PTR; in.op = RB_DLS_OP_LIST;
+    ck(rb_dls_plan(&in) == RB_DLS_V_SRV_PTR, "CS LIST reports the stage too");
+    in = base_in(); in.chainOk = 0; in.chainStage = 0;
+    ck(rb_dls_plan(&in) == RB_DLS_V_CHAIN_REFUSED, "CS an unset stage falls back to chain refused");
+    in = base_in(); in.ctrlOk = 0; in.chainOk = 0; in.chainStage = RB_DLS_CS_X_VT;
+    ck(rb_dls_plan(&in) == RB_DLS_V_NO_CONTROLLER, "CS no controller still wins over a stage");
+}
+
 static void case_build_re(void) {
     const char *path = "build/re/AMDRadeonX6000Framebuffer";
     FILE *f = fopen(path, "rb");
@@ -209,6 +255,8 @@ int dplinkset_tests(void) {
     case_anchor();
     case_ptr();
     case_prologue();
+    case_capture();
+    case_chain();
     case_build_re();
     if (fails == 0) { printf("dplinkset: all guards pass\n"); }
     return fails;

@@ -12428,6 +12428,9 @@ using t_rbCsvCS  = uint32_t (*)(void *);
 using t_rbCsvObj = void *(*)(void *);
 using t_rbCsvCur = void *(*)(uint8_t, void *);
 
+/* 3bnd-aj: the controller capture, defined with the dial below. Pointer store only. */
+static void rbgpu_dls_offer(uint32_t src, void *ctrl);
+
 static t_rbCsvCS  orig_csv_cs   = nullptr;
 static t_rbCsvObj orig_csv_log  = nullptr;
 static t_rbCsvObj orig_csv_fm   = nullptr;
@@ -12484,6 +12487,7 @@ static void *hooked_csv_log(void *pci) {
 }
 
 static void *hooked_csv_fm(void *ctrl) {
+    rbgpu_dls_offer(RB_DLS_SRC_FM, ctrl);
     rbgpu_diag_set_num("csv_fm", ++g_csv.fmE);
     void *ret = orig_csv_fm(ctrl);
     rbgpu_csv_null(ret, &g_csv.fmN, "csv_fmnull");
@@ -12492,6 +12496,7 @@ static void *hooked_csv_fm(void *ctrl) {
 }
 
 static void *hooked_csv_mcil(void *ctrl) {
+    rbgpu_dls_offer(RB_DLS_SRC_MCIL, ctrl);   /* 3bnd-aj */
     rbgpu_diag_set_num("csv_mcil", ++g_csv.mcilE);
     void *ret = orig_csv_mcil(ctrl);
     rbgpu_csv_null(ret, &g_csv.mcilN, "csv_mcilnull");
@@ -12500,6 +12505,7 @@ static void *hooked_csv_mcil(void *ctrl) {
 }
 
 static void *hooked_csv_gsm(void *ctrl) {
+    rbgpu_dls_offer(RB_DLS_SRC_GSM, ctrl);   /* 3bnd-aj */
     rbgpu_diag_set_num("csv_gsm", ++g_csv.gsmE);
     void *ret = orig_csv_gsm(ctrl);
     rbgpu_csv_null(ret, &g_csv.gsmN, "csv_gsmnull");
@@ -12508,6 +12514,7 @@ static void *hooked_csv_gsm(void *ctrl) {
 }
 
 static void *hooked_csv_bmp(void *ctrl) {
+    rbgpu_dls_offer(RB_DLS_SRC_BMP, ctrl);
     rbgpu_diag_set_num("csv_bmp", ++g_csv.bmpE);
     void *ret = orig_csv_bmp(ctrl);
     rbgpu_csv_null(ret, &g_csv.bmpN, "csv_bmpnull");
@@ -12516,6 +12523,7 @@ static void *hooked_csv_bmp(void *ctrl) {
 }
 
 static void *hooked_csv_ppl(void *ctrl) {
+    rbgpu_dls_offer(RB_DLS_SRC_PPL, ctrl);
     rbgpu_diag_set_num("csv_ppl", ++g_csv.pplE);
     void *ret = orig_csv_ppl(ctrl);
     rbgpu_csv_null(ret, &g_csv.pplN, "csv_pplnull");
@@ -12524,6 +12532,7 @@ static void *hooked_csv_ppl(void *ctrl) {
 }
 
 static void *hooked_csv_dal(void *ctrl) {
+    rbgpu_dls_offer(RB_DLS_SRC_DAL, ctrl);   /* 3bnd-aj */
     rbgpu_diag_set_num("csv_dal", ++g_csv.dalE);
     void *ret = orig_csv_dal(ctrl);
     rbgpu_csv_null(ret, &g_csv.dalN, "csv_dalnull");
@@ -13849,17 +13858,31 @@ static t_dls_init_fn orig_dls_init = nullptr;
 
 static bool     g_dls_armed  = false;
 static uint32_t g_dls_osok   = 0u;
-static void    *g_dls_ctrl   = nullptr;   /* the controller initWithController got */
-static uint32_t g_dls_ctrl_n = 0u;
 static uint64_t g_dls_fn     = 0u;        /* computed setPreferredDpLinkSettings  */
 static uint32_t g_dls_calls  = 0u;
 
+/* 3bnd-aj: the controller capture. Every source is a named function whose first
+ * argument is the IAmdRadeonController* (see rb_dplinkset.h). The first sane
+ * pointer wins and g_dls_cap.src says which source gave it (dls_src). Offers only
+ * store and stage diag, so they are hook-safe (3bnd-af). Offers are ignored when
+ * the dial is disarmed, so a disarmed boot publishes no dls_src keys. */
+static struct rb_dls_cap g_dls_cap;
+
+static void rbgpu_dls_offer(uint32_t src, void *ctrl) {
+    if (!g_dls_armed) { return; }
+    if (!rb_dls_offer(&g_dls_cap, src, reinterpret_cast<uint64_t>(ctrl))) { return; }
+    rbgpu_diag_set_num("dls_src",          g_dls_cap.src);
+    rbgpu_diag_set_num("dls_src_mask",     g_dls_cap.mask);
+    rbgpu_diag_set_num("dls_src_conflict", g_dls_cap.conflict);
+    rbgpu_diag_set_num("dls_ctrl_n",       g_dls_cap.offers);
+}
+
+/* The original route, kept: initWithController, offered only when it returned true.
+ * The journal (3bnd-ai) expected it at init; the boot evidence says it does not
+ * run at startup, so the csv creators above are the working sources. */
 static bool hooked_dls_init(void *parser, void *ctrl) {
     const bool ok = orig_dls_init(parser, ctrl);
-    if (ok && rb_dls_ptr_ok(reinterpret_cast<uint64_t>(ctrl))) {
-        g_dls_ctrl = ctrl;
-        g_dls_ctrl_n++;
-    }
+    if (ok) { rbgpu_dls_offer(RB_DLS_SRC_INITWITH, ctrl); }
     return ok;
 }
 
@@ -13873,21 +13896,24 @@ static uint32_t rbgpu_dls_prologue_at(uint64_t fn) {
 /* ctrl -> X = ctrl->vt[0x950]() -> srv = X->vt[0x120](). Each vtable must sit in
  * the kext band and each slot in kext text. Apple's setTrainingParameters makes
  * exactly this chain (journal 3bnd-ai). */
-static uint32_t rbgpu_dls_chain(void *ctrl, void **outSrv) {
+/* *stage gets the first failing RB_DLS_CS_* (or RB_DLS_CS_OK). The stage says how
+ * far the chain got, so the readout names the stage reached (rule 14). */
+static uint32_t rbgpu_dls_chain(void *ctrl, void **outSrv, uint32_t *stage) {
     *outSrv = nullptr;
-    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(ctrl))) { return 0u; }
+    *stage  = RB_DLS_CS_OK;
+    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(ctrl))) { *stage = RB_DLS_CS_CTRL_VT; return 0u; }
     const uint64_t vt1 = *reinterpret_cast<const uint64_t *>(ctrl);
-    if (!rb_dls_vt_ok(vt1)) { return 0u; }
+    if (!rb_dls_vt_ok(vt1)) { *stage = RB_DLS_CS_CTRL_VT; return 0u; }
     const uint64_t f1 = *reinterpret_cast<const uint64_t *>(vt1 + RB_DLS_VT_CTRL);
-    if (!rb_dls_text_ok(f1)) { return 0u; }
+    if (!rb_dls_text_ok(f1)) { *stage = RB_DLS_CS_CTRL_SLOT; return 0u; }
     void *x = reinterpret_cast<void *(*)(void *)>(f1)(ctrl);
-    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(x))) { return 0u; }
+    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(x))) { *stage = RB_DLS_CS_X_PTR; return 0u; }
     const uint64_t vt2 = *reinterpret_cast<const uint64_t *>(x);
-    if (!rb_dls_vt_ok(vt2)) { return 0u; }
+    if (!rb_dls_vt_ok(vt2)) { *stage = RB_DLS_CS_X_VT; return 0u; }
     const uint64_t f2 = *reinterpret_cast<const uint64_t *>(vt2 + RB_DLS_VT_DALSRV);
-    if (!rb_dls_text_ok(f2)) { return 0u; }
+    if (!rb_dls_text_ok(f2)) { *stage = RB_DLS_CS_X_SLOT; return 0u; }
     void *srv = reinterpret_cast<void *(*)(void *)>(f2)(x);
-    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(srv))) { return 0u; }
+    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(srv))) { *stage = RB_DLS_CS_SRV_PTR; return 0u; }
     *outSrv = srv;
     return 1u;
 }
@@ -13941,6 +13967,10 @@ static void rbgpu_dls_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("dls_routed",  0);
     rbgpu_diag_set_num("dls_fn_ok",   0);
     rbgpu_diag_set_num("dls_ctrl_n",  0);
+    rbgpu_diag_set_num("dls_src",     RB_DLS_SRC_NONE);
+    rbgpu_diag_set_num("dls_src_mask", 0);
+    rbgpu_diag_set_num("dls_src_conflict", 0);
+    rbgpu_diag_set_num("dls_cs",      RB_DLS_CS_NONE); /* chain stage reached; 0 = chain good */
     rbgpu_diag_set_num("dls_calls",   0);
     rbgpu_diag_set_num("dls_verdict", RB_DLS_V_UNSET);
     rbgpu_diag_set_num("dls_rc",      0);
@@ -13992,16 +14022,22 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
     rbgpu_diag_set_num("dls_idx",   link);
     rbgpu_diag_set_num("dls_lanes", lanes);
     rbgpu_diag_set_num("dls_rate",  rate);
-    rbgpu_diag_set_num("dls_ctrl_n", g_dls_ctrl_n);
+    rbgpu_diag_set_num("dls_ctrl_n", g_dls_cap.offers);
+    rbgpu_diag_set_num("dls_src",    g_dls_cap.src);
+    rbgpu_diag_set_num("dls_src_mask", g_dls_cap.mask);
+    rbgpu_diag_set_num("dls_src_conflict", g_dls_cap.conflict);
 
     struct rb_dls_in in;
     memset(&in, 0, sizeof(in));
     in.op = op; in.armed = g_dls_armed ? 1u : 0u; in.osOk = g_dls_osok;
     in.idx = link; in.lanes = lanes; in.rate = rate;
-    in.ctrlOk = rb_dls_ptr_ok(reinterpret_cast<uint64_t>(g_dls_ctrl)) ? 1u : 0u;
+    in.ctrlOk = rb_dls_ptr_ok(g_dls_cap.ctrl) ? 1u : 0u;
 
     void *srv = nullptr;
-    in.chainOk = in.ctrlOk ? rbgpu_dls_chain(g_dls_ctrl, &srv) : 0u;
+    uint32_t stage = RB_DLS_CS_OK;
+    in.chainOk = in.ctrlOk ? rbgpu_dls_chain(reinterpret_cast<void *>(g_dls_cap.ctrl), &srv, &stage) : 0u;
+    in.chainStage = in.chainOk ? RB_DLS_CS_OK : stage;
+    rbgpu_diag_set_num("dls_cs", in.chainStage);
     uint64_t dc = 0u;
     uint32_t count = 0u;
     if (in.chainOk) {

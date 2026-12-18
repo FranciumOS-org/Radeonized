@@ -46,10 +46,22 @@ static void printState(io_service_t peer)
     NSDictionary *dg = diagDict(peer);
     if (!dg) { printf("RBGPUDiag unreadable\n"); return; }
     NSArray *head = @[ @"dls_armed", @"dls_os_ok", @"dls_routed", @"dls_fn_ok",
-                       @"dls_ctrl_n", @"dls_dc_ok", @"dls_count", @"dls_op",
+                       @"dls_src", @"dls_src_mask", @"dls_src_conflict", @"dls_ctrl_n",
+                       @"dls_cs", @"dls_dc_ok", @"dls_count", @"dls_op",
                        @"dls_idx", @"dls_lanes", @"dls_rate", @"dls_calls",
                        @"dls_verdict", @"dls_rc" ];
     for (NSString *k in head) { printKey(dg, k); }
+    /* 3bnd-aj: name the chain stage reached, so the readout says where it stopped. */
+    static const char *stageNames[] = { "ok (chain good)", "ctrl vtable outside kext band",
+        "ctrl->vt[0x950] not kext text", "X = ctrl->getDal() not a pointer",
+        "X vtable outside kext band", "X->vt[0x120] not kext text",
+        "srv = X->getDal() not a pointer", "not reached this boot" };
+    NSNumber *cs = dg[@"dls_cs"];
+    if (cs && [cs unsignedLongValue] < sizeof(stageNames) / sizeof(stageNames[0])) {
+        printf("  chain stage:     %s\n", stageNames[[cs unsignedLongValue]]);
+    } else {
+        printf("  chain stage:     ABSENT or unknown\n");
+    }
     for (unsigned i = 0; i < 8; i++) {
         NSArray *per = @[ @"ptr", @"lanes", @"rate", @"plane", @"prate" ];
         for (NSString *s in per) {
