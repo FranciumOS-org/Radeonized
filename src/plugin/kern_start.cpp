@@ -32,6 +32,7 @@
 #include "rb_smufast.h"    /* 3smf: -rbgpudalsmufast, the SMU poll count in the framebuffer */
 #include "rb_nowait.h"     /* 3nwt: -rbgpudalnowait, two register waits made to return */
 #include "rb_dallink.h"    /* 3dlc: -rbgpudallinkcap, fail-safe link cap 1x6 -> 2x0a */
+#include "rb_dplinkset.h"  /* 3dls: -rbgpudallinkset, runtime DP link preference dial */
 #include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
@@ -13831,6 +13832,217 @@ static void rbgpu_dlc_apply(mach_vm_address_t address, size_t size) {
     }
 }
 
+/* 3dls: -rbgpudallinkset, the runtime link dial. Every pure decision and every
+ * refusal code is in src/common/rb_dplinkset.h. This part reads memory and makes
+ * the one call, Apple's own AmdDalServices::setPreferredDpLinkSettings.
+ *
+ * The route is on AmdDpTestCommandParser::initWithController, a named symbol that
+ * Apple calls once per controller at init. Its hook only stores the controller
+ * pointer (hooks never block, 3bnd-af). The chain and the call run from
+ * setProperties on the caller's thread, never under a hook lock. Every pointer
+ * is checked before it is read (rule 19), the function is found from the anchor
+ * and its prologue is checked (rule 41), and srv->vt[0xb8] must be that function
+ * before the call. */
+typedef int32_t (*t_dls_set_fn)(void *self, uint32_t idx, const void *cfg, uint32_t retrain);
+typedef bool    (*t_dls_init_fn)(void *parser, void *ctrl);
+static t_dls_init_fn orig_dls_init = nullptr;
+
+static bool     g_dls_armed  = false;
+static uint32_t g_dls_osok   = 0u;
+static void    *g_dls_ctrl   = nullptr;   /* the controller initWithController got */
+static uint32_t g_dls_ctrl_n = 0u;
+static uint64_t g_dls_fn     = 0u;        /* computed setPreferredDpLinkSettings  */
+static uint32_t g_dls_calls  = 0u;
+
+static bool hooked_dls_init(void *parser, void *ctrl) {
+    const bool ok = orig_dls_init(parser, ctrl);
+    if (ok && rb_dls_ptr_ok(reinterpret_cast<uint64_t>(ctrl))) {
+        g_dls_ctrl = ctrl;
+        g_dls_ctrl_n++;
+    }
+    return ok;
+}
+
+/* The prologue at the computed address, after both ends are in kext text. */
+static uint32_t rbgpu_dls_prologue_at(uint64_t fn) {
+    if (!rb_dls_text_ok(fn) || !rb_dls_text_ok(fn + RB_DLS_PROLOGUE_N - 1u))
+        return 0u;
+    return rb_dls_prologue_eq(reinterpret_cast<const uint8_t *>(fn));
+}
+
+/* ctrl -> X = ctrl->vt[0x950]() -> srv = X->vt[0x120](). Each vtable must sit in
+ * the kext band and each slot in kext text. Apple's setTrainingParameters makes
+ * exactly this chain (journal 3bnd-ai). */
+static uint32_t rbgpu_dls_chain(void *ctrl, void **outSrv) {
+    *outSrv = nullptr;
+    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(ctrl))) { return 0u; }
+    const uint64_t vt1 = *reinterpret_cast<const uint64_t *>(ctrl);
+    if (!rb_dls_vt_ok(vt1)) { return 0u; }
+    const uint64_t f1 = *reinterpret_cast<const uint64_t *>(vt1 + RB_DLS_VT_CTRL);
+    if (!rb_dls_text_ok(f1)) { return 0u; }
+    void *x = reinterpret_cast<void *(*)(void *)>(f1)(ctrl);
+    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(x))) { return 0u; }
+    const uint64_t vt2 = *reinterpret_cast<const uint64_t *>(x);
+    if (!rb_dls_vt_ok(vt2)) { return 0u; }
+    const uint64_t f2 = *reinterpret_cast<const uint64_t *>(vt2 + RB_DLS_VT_DALSRV);
+    if (!rb_dls_text_ok(f2)) { return 0u; }
+    void *srv = reinterpret_cast<void *(*)(void *)>(f2)(x);
+    if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(srv))) { return 0u; }
+    *outSrv = srv;
+    return 1u;
+}
+
+/* The slot that srv's vtable holds at 0xb8 must be the computed function. */
+static uint32_t rbgpu_dls_slot_is_fn(void *srv) {
+    const uint64_t vt = *reinterpret_cast<const uint64_t *>(srv);
+    if (!rb_dls_vt_ok(vt)) { return 0u; }
+    const uint64_t slot = *reinterpret_cast<const uint64_t *>(vt + RB_DLS_VT_SETPREF);
+    return (g_dls_fn != 0u && slot == g_dls_fn) ? 1u : 0u;
+}
+
+/* Per-link readouts. Keys are seeded for every slot up to the cap, so an absent
+ * link reads as ptr 0 and not as a stale value (rule 14). */
+static void rbgpu_dls_publish_links(uint64_t dc, uint32_t dcOk, uint32_t count) {
+    char k[40];
+    for (uint32_t i = 0u; i < RB_DLS_MAX_LINKS_PUB; i++) {
+        uint32_t ok = 0u, lanes = 0u, rate = 0u, plane = 0u, prate = 0u;
+        if (dcOk && i < count) {
+            const uint64_t lp = *reinterpret_cast<const uint64_t *>(dc + RB_DLS_DC_LINKS_OFF + 8u * i);
+            if (rb_dls_ptr_ok(lp)) {
+                ok = 1u;
+                lanes = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_CAP_LANES);
+                rate  = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_CAP_RATE);
+                plane = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_PREF_LANES);
+                prate = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_PREF_RATE);
+            }
+        }
+        snprintf(k, sizeof(k), "dls_l%u_ptr", i);   rbgpu_diag_set_num(k, ok);
+        snprintf(k, sizeof(k), "dls_l%u_lanes", i); rbgpu_diag_set_num(k, lanes);
+        snprintf(k, sizeof(k), "dls_l%u_rate", i);  rbgpu_diag_set_num(k, rate);
+        snprintf(k, sizeof(k), "dls_l%u_plane", i); rbgpu_diag_set_num(k, plane);
+        snprintf(k, sizeof(k), "dls_l%u_prate", i); rbgpu_diag_set_num(k, prate);
+    }
+    rbgpu_diag_set_num("dls_dc_ok", dcOk);
+    rbgpu_diag_set_num("dls_count", (dcOk && count < 255u) ? count : 0u);
+}
+
+__attribute__((noinline))
+static void rbgpu_dls_apply(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size) {
+    static const char kInit[] =
+        "__ZN37AMDRadeonX6000_AmdDpTestCommandParser18initWithControllerEP35AMDRadeonX6000_IAmdRadeonController";
+    const uint32_t armed = (checkKernelArgument("-rbgpudallinkset") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t osOk  = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+    g_dls_armed = armed != 0u;
+    g_dls_osok  = osOk;
+    /* Seeded before anything can refuse, so every key exists on every path. */
+    rbgpu_diag_set_num("dls_armed",   armed);
+    rbgpu_diag_set_num("dls_os_ok",   osOk);
+    rbgpu_diag_set_num("dls_routed",  0);
+    rbgpu_diag_set_num("dls_fn_ok",   0);
+    rbgpu_diag_set_num("dls_ctrl_n",  0);
+    rbgpu_diag_set_num("dls_calls",   0);
+    rbgpu_diag_set_num("dls_verdict", RB_DLS_V_UNSET);
+    rbgpu_diag_set_num("dls_rc",      0);
+    rbgpu_diag_set_num("dls_op",      0);
+    rbgpu_diag_set_num("dls_idx",     0);
+    rbgpu_diag_set_num("dls_lanes",   0);
+    rbgpu_diag_set_num("dls_rate",    0);
+    rbgpu_dls_publish_links(0u, 0u, 0u);
+    if (!armed || !osOk) { return; }
+
+    /* Rule 1 and 5: the name is in nm -m, mangled as there. Rule 3: no other
+     * RouteRequest names this function. Rule 2: the first five bytes are 55 48 89 e5 41. */
+    KernelPatcher::RouteRequest ir(kInit, hooked_dls_init, orig_dls_init);
+    const bool routed = patcher.routeMultiple(id, &ir, 1, address, size);
+    if (!routed) {
+        patcher.clearError();
+        rbgpu_log("3dls: FAILED to route initWithController - the dial is absent this boot");
+    }
+    rbgpu_diag_set_num("dls_routed", routed ? 1 : 0);
+
+    /* Rule 4: solveSymbol by hand. A1: the function is the anchor plus the
+     * verified delta, and its prologue must match before anything can call it. */
+    const mach_vm_address_t anchor = patcher.solveSymbol(id, kInit, address, size);
+    const uint32_t inRange = (anchor >= address && anchor < address + size) ? 1u : 0u;
+    const uint64_t fn = inRange ? rb_dls_fn_from_anchor(anchor) : 0u;
+    const uint32_t fnOk = (fn != 0u && rbgpu_dls_prologue_at(fn)) ? 1u : 0u;
+    g_dls_fn = fnOk ? fn : 0u;
+    rbgpu_diag_set_num("dls_fn_ok", fnOk);
+    rbgpu_log("3dls: routed=%u anchor=%#llx in_kext=%u fn=%#llx prologue=%u",
+              routed ? 1u : 0u, (unsigned long long)anchor, inRange,
+              (unsigned long long)fn, fnOk);
+}
+
+/* A dial. op is RB_DLS_OP_LIST (arg ignored), RB_DLS_OP_SET (arg packed as
+ * link | lanes << 8 | rate << 16) or RB_DLS_OP_CLEAR (arg the link index). Returns
+ * the verdict; the outcome is also in the diag (rule 13). */
+uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
+    uint32_t link = 0u, lanes = 0u, rate = 0u;
+    if (op == RB_DLS_OP_SET) {
+        if (!rb_dls_unpack(arg, &link, &lanes, &rate)) {
+            rbgpu_diag_set_num("dls_op", op);
+            rbgpu_diag_set_num("dls_verdict", RB_DLS_V_PACKED_BAD);
+            return RB_DLS_V_PACKED_BAD;
+        }
+    } else if (op == RB_DLS_OP_CLEAR) {
+        link = arg;
+    }
+    rbgpu_diag_set_num("dls_op",    op);
+    rbgpu_diag_set_num("dls_idx",   link);
+    rbgpu_diag_set_num("dls_lanes", lanes);
+    rbgpu_diag_set_num("dls_rate",  rate);
+    rbgpu_diag_set_num("dls_ctrl_n", g_dls_ctrl_n);
+
+    struct rb_dls_in in;
+    memset(&in, 0, sizeof(in));
+    in.op = op; in.armed = g_dls_armed ? 1u : 0u; in.osOk = g_dls_osok;
+    in.idx = link; in.lanes = lanes; in.rate = rate;
+    in.ctrlOk = rb_dls_ptr_ok(reinterpret_cast<uint64_t>(g_dls_ctrl)) ? 1u : 0u;
+
+    void *srv = nullptr;
+    in.chainOk = in.ctrlOk ? rbgpu_dls_chain(g_dls_ctrl, &srv) : 0u;
+    uint64_t dc = 0u;
+    uint32_t count = 0u;
+    if (in.chainOk) {
+        dc = *reinterpret_cast<const uint64_t *>(reinterpret_cast<const uint8_t *>(srv) + RB_DLS_SRV_DC_OFF);
+        in.dcOk = rb_dls_ptr_ok(dc) ? 1u : 0u;
+    }
+    if (in.dcOk) {
+        count = *reinterpret_cast<const uint8_t *>(dc + RB_DLS_DC_COUNT_OFF);
+        in.linkCount = count;
+        if (link < count) {
+            const uint64_t lp = *reinterpret_cast<const uint64_t *>(dc + RB_DLS_DC_LINKS_OFF + 8u * link);
+            in.linkPtrOk = rb_dls_ptr_ok(lp) ? 1u : 0u;
+        }
+    }
+    in.fnTextOk   = (g_dls_fn != 0u && rb_dls_text_ok(g_dls_fn)) ? 1u : 0u;
+    in.prologueOk = in.fnTextOk ? rbgpu_dls_prologue_at(g_dls_fn) : 0u;
+    in.vtableOk   = (in.chainOk && in.prologueOk) ? rbgpu_dls_slot_is_fn(srv) : 0u;
+
+    uint32_t verdict = rb_dls_plan(&in);
+    uint32_t rc = 0u;
+    if (verdict == RB_DLS_V_READY) {
+        uint8_t cfg[RB_DLS_CFG_BYTES];
+        const void *cfgp = nullptr;
+        if (op == RB_DLS_OP_SET) {
+            rb_dls_fill_cfg(cfg, lanes, rate);
+            cfgp = cfg;
+        }
+        /* Apple's own call: the fourth argument 1 retrains now (see rb_dplinkset.h). */
+        rc = static_cast<uint32_t>(reinterpret_cast<t_dls_set_fn>(g_dls_fn)(srv, link, cfgp, 1u));
+        g_dls_calls++;
+        rbgpu_diag_set_num("dls_calls", g_dls_calls);
+        rbgpu_diag_set_num("dls_rc",    rc);
+        verdict = (op == RB_DLS_OP_SET) ? RB_DLS_V_CALLED : RB_DLS_V_CLEARED;
+    }
+    rbgpu_dls_publish_links(dc, in.dcOk, count);
+    rbgpu_diag_set_num("dls_verdict", verdict);
+    rbgpu_log("3dls: op %u link %u lanes %u rate %#x -> verdict %u rc %#x (count %u)",
+              op, link, lanes, rate, verdict, rc, count);
+    return verdict;
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -13940,6 +14152,9 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     /* 3dlc: the link cap, after the same -rbgpudal gate. Independent of 3smf and
      * 3nwt; its own boot-arg (-rbgpudallinkcap) decides whether it writes. */
     rbgpu_dlc_apply(address, size);
+    /* 3dls: the runtime link dial's route, under the same -rbgpudal gate. Its own
+     * boot-arg (-rbgpudallinkset) decides whether it routes. */
+    rbgpu_dls_apply(patcher, id, address, size);
 
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
