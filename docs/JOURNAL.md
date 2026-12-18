@@ -75825,3 +75825,16 @@ The trap: 0x57a5 is ALSO the 3.1.2 address of an allowed register (FORCE_DIG_DIS
 ## 3bnd-u: Steam hangs GFX through OpenGL (2026-12-17, boot 686)
 
 Steam opened normally: machine at about one frame a minute. 12 `.gpuRestart` reports in two minutes (23:34:53..23:36:56), GFX channel, DID 0x1681; `Steam Helper` crash `AMDRadeonX6000GLDriver gldClearFramebufferData -> glrATI_Hwl_SubmitPacketsWithToken -> gpusKillClientExt`. With `-cef-disable-gpu` the resets stopped but no window appeared. With `-cef-disable-gpu-compositing` Steam was smooth and no new reset (watched under a minute, plus the user). Reproducible GFX hang; not investigated. Reports in `/Library/Logs/DiagnosticReports/`.
+
+## 3bnd-v: boot 687, pipe arm on hardware
+Capture logs/boot-pipe-{peer,dig,aux,cmds}.txt. Internal panel fine; monitor still not listed.
+- dpcdread unchanged: 0x200 = 41 00 01 00 80 00 0c 00, 0x100 = 06 81 00 38 (RBR, 1 lane, CR only).
+- tools/re/aux_decode.py field model is wrong: DAL writes SW_DATA byte 0 with AUTOINCREMENT_DISABLE|INDEX 0 then
+  unindexed bytes, and every access is recorded twice. Working decoder: logs/aux2.py.
+- An LTTPR answers: F0000 = 20 1e 80 55 04 (rev 2.0, HBR3, 1 repeater, 4 lanes); DAL writes F0003 = 55 (transparent).
+  Sink 0x000 = 12 14 c2 81 (TPS3 and TPS4 supported). EDID reads fine over I2C-over-AUX.
+- DMCUB gets phyid 2 ENABLE (lanes 1, symclk 16200, hpdsel 3) then SETUP_VSEMPH 0x00,08,10,18 (x3), repeated.
+  So CR passes and EQ never does: pre-emphasis steps to 3 and gives up.
+- Training AUX traffic itself fell in the recorder gap (37044 runs); DMCUB record keeps only the first 256.
+- Hypothesis (unproven): the EQ pattern never reaches the wire while default TPS1 does. Next build logs
+  each DPCD 0x102 write beside the DIG2/DP2 register readback and the following 0x202 status.
