@@ -49,6 +49,7 @@
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
+#include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
@@ -10149,6 +10150,7 @@ enum {
     RBGPU_PUB_TRAIN,
     RBGPU_PUB_PHYSNAP,
     RBGPU_PUB_MODELOG,   /* 3bnd-bg */
+    RBGPU_PUB_MODEALLOW, /* 3bi */
 };
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
 static void rbgpu_dig2_publish(void) {
@@ -11709,12 +11711,38 @@ static void rbgpu_modelog_publish(void) {
     rb_modelog_pack(&g_mlog, g_mlog_blob);
     rbgpu_publish_blob("RBModeLog", g_mlog_blob, (uint32_t)sizeof(g_mlog_blob));
     rbgpu_diag_set_num("mode_log_n",       g_mlog.total);
-    rbgpu_diag_set_num("mode_log_kept",    g_mlog.first_n + g_mlog.last_n);
+    rbgpu_diag_set_num("mode_log_kept",    g_mlog.n);   /* 3bi: distinct records */
     rbgpu_diag_set_num("mode_log_dropped", g_mlog.dropped);
     rbgpu_diag_set_num("mode_log_dt",      g_mlog.kind_n[RB_MODELOG_KIND_DT]);
     rbgpu_diag_set_num("mode_log_ntb",     g_mlog.kind_n[RB_MODELOG_KIND_NTB]);
     rbgpu_diag_set_num("mode_log_ati",     g_mlog.kind_n[RB_MODELOG_KIND_ATI]);
     rbgpu_diag_set_num("mode_log_sm",      g_mlog.kind_n[RB_MODELOG_KIND_SM]);
+}
+
+/* 3bi: -rbgpumodeallow, the refusal override on notifyModeValidation (route and
+ * arm below; the pure decision and counters are src/common/rb_modeallow.h). The
+ * hook stages into g_modeallow and requests the publish; the counters go out
+ * through rbgpu_diag_set_num on the refresh thread. */
+static rb_modeallow_t g_modeallow = {};
+
+static void rbgpu_modeallow_publish(void) {
+    static const char *const kRet[RB_MODEALLOW_TALLY] = {
+        "modeallow_t0_ret", "modeallow_t1_ret", "modeallow_t2_ret", "modeallow_t3_ret",
+        "modeallow_t4_ret", "modeallow_t5_ret", "modeallow_t6_ret", "modeallow_t7_ret" };
+    static const char *const kCnt[RB_MODEALLOW_TALLY] = {
+        "modeallow_t0_n", "modeallow_t1_n", "modeallow_t2_n", "modeallow_t3_n",
+        "modeallow_t4_n", "modeallow_t5_n", "modeallow_t6_n", "modeallow_t7_n" };
+    uint32_t i;
+    rbgpu_diag_set_num("modeallow_calls",    g_modeallow.calls);
+    rbgpu_diag_set_num("modeallow_refused",  g_modeallow.refused);
+    rbgpu_diag_set_num("modeallow_changed",  g_modeallow.changed);
+    rbgpu_diag_set_num("modeallow_last_ret", g_modeallow.last_ret);
+    rbgpu_diag_set_num("modeallow_other",    g_modeallow.t_other);
+    for (i = 0u; i < RB_MODEALLOW_TALLY; i++) {
+        const bool used = i < g_modeallow.t_n;
+        rbgpu_diag_set_num(kRet[i], used ? g_modeallow.t_ret[i] : 0u);
+        rbgpu_diag_set_num(kCnt[i], used ? g_modeallow.t_cnt[i] : 0u);
+    }
 }
 
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
@@ -11726,6 +11754,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RBGPU_PUB_TRAIN))   rbgpu_train_publish();
     if (want & (1u << RBGPU_PUB_PHYSNAP)) rbgpu_physnap_publish();
     if (want & (1u << RBGPU_PUB_MODELOG)) rbgpu_modelog_publish();   /* 3bnd-bg */
+    if (want & (1u << RBGPU_PUB_MODEALLOW)) rbgpu_modeallow_publish();   /* 3bi */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -14593,7 +14622,10 @@ static void mlog_note(uint32_t kind, uint32_t fb, uint32_t flags, uint32_t ret,
 static uint32_t hooked_mlog_dt(void *self, void *timing, uint64_t arg) {
     uint32_t raw[RB_MODELOG_RAW_DW];
     const uint32_t fb = mlog_fb_of(self);
-    const uint32_t fl = mlog_copy_timing(timing, raw) |
+    /* 3bi: arg 0xcc -> the timing is at timing+0x2c (IOFBDisplayModeDescription). */
+    const void *src = reinterpret_cast<const void *>(
+        reinterpret_cast<uintptr_t>(timing) + rb_modelog_timing_off(arg));
+    const uint32_t fl = mlog_copy_timing(src, raw) |
                         ((fb != RB_MODELOG_FB_NONE) ? RB_MODELOG_F_FB : 0u);
     const uint32_t prevFb = g_mlog_fb;
     g_mlog_depth++;
@@ -14722,6 +14754,43 @@ static void rbgpu_modelog_apply(KernelPatcher &patcher, size_t id,
     }
 }
 
+/* 3bi: notifyModeValidation(idx, timing*, path*) returns kIOReturnUnsupportedMode
+ * (0xe00002e6) on its policy-reply-1 path, which writes nothing back. The hook
+ * calls the original first and returns 0 only for that exact code. Its only
+ * caller is validateDetailedTiming (0xbf9c449, the one 0x8b8 call with this
+ * shape). Stage only: no allocation, log or setProperty here. */
+typedef uint32_t (*t_modeallow)(void *self, uint32_t idx, void *timing, void *path);
+static t_modeallow orig_modeallow = nullptr;
+
+static uint32_t hooked_modeallow(void *self, uint32_t idx, void *timing, void *path) {
+    const uint32_t orig = orig_modeallow(self, idx, timing, path);
+    const uint32_t out = rb_modeallow_result(1, orig);   /* routed only when armed */
+    rb_modeallow_note(&g_modeallow, orig, out);
+    rbgpu_pub_request(RBGPU_PUB_MODEALLOW);   /* 3bnd-af: never publish from a hook */
+    return out;
+}
+
+static void rbgpu_modeallow_apply(KernelPatcher &patcher, size_t id,
+                                  mach_vm_address_t address, size_t size) {
+    static const char *const kNMV = "__ZN30AMDRadeonX6000_AmdAgdcServices20notifyModeValidationEjP28AmdDetailedTimingInformationP16AmdFbDisplayPath";
+    const bool armed = (g_dal_on && checkKernelArgument("-rbgpumodeallow") && !rbgpu_stock());
+    rbgpu_diag_set_num("modeallow_armed",  armed ? 1u : 0u);
+    rbgpu_diag_set_num("modeallow_routed", 0u);
+    if (!armed) {
+        return;
+    }
+    if (mlog_prologue_at(patcher, id, address, size, kNMV)) {
+        KernelPatcher::RouteRequest rq(kNMV, hooked_modeallow, orig_modeallow);
+        const bool ok = patcher.routeMultiple(id, &rq, 1, address, size);
+        if (!ok) patcher.clearError();
+        rbgpu_diag_set_num("modeallow_routed", ok ? 1u : 0u);
+        rbgpu_log("3bi: notifyModeValidation routed %u (-rbgpumodeallow: 0xe00002e6 -> 0)", ok ? 1u : 0u);
+    } else {
+        rbgpu_log("3bi: notifyModeValidation refused (prologue or solve); -rbgpumodeallow is not active");
+    }
+    rbgpu_pub_request(RBGPU_PUB_MODEALLOW);
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -14826,6 +14895,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * the same as every other Framebuffer-side key on that boot. The scan and
      * the write both sit inside rbgpu_smf_apply. */
     rbgpu_modelog_apply(patcher, id, address, size);   /* 3bnd-bg: after the -rbgpudal gate */
+    rbgpu_modeallow_apply(patcher, id, address, size);  /* 3bi: after the same gate */
     rbgpu_smf_apply(address, size);
     /* 3nwt: the register waits, after the 3smf patch and under the same
      * -rbgpudal gate. Independent of -rbgpudalsmufast. */

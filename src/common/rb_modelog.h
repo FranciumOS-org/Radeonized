@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* rb_modelog.h - 3bnd-bg: the display-mode validation log (recording only).
+ * 3bi: distinct records with a count (no first/last ring), and the DT timing
+ * read from +0x2c when the argument is 0xcc.
  *
  * Pure logic, shared by the plugin and hosttest (tools/hosttest/modelog_test.c).
  * Decoded on the host by tools/re/modelog_decode.py.
@@ -13,47 +15,38 @@
  *   KIND_ATI  AmdValidatedTimingList::addTimingInfo(timing*, info*)  (accepted)
  *   KIND_SM   AmdRadeonController::validateTimingForSafeMode(u8 fb, timing&)
  *
- * Each record holds the return value of the hooked function, the timing bytes
- * the function was offered (0x58 bytes, verbatim), and for ATI the first 0x18
- * bytes of the IODisplayModeInformation it wrote. The framebuffer index is the
- * byte at framebuffer+0x1e0 (rb_dalbind.h, measured in 3bnd), or the u8 argument
- * for SM. For ATI the framebuffer is the one whose validateDetailedTiming is
- * active on the same thread (F_LINK); with no such call it is FB_NONE.
+ * The DT timing source (3bi, journal 3bnd-bi). validateDetailedTiming copies its
+ * first argument into a local with `cmp $0xcc, arg; lea 0x2c(ptr)` (verified at
+ * 0xbf9c385..0xbf9c39a in build/re/fb.dis). When the u64 argument is 0xcc the
+ * first argument is an IOFBDisplayModeDescription and the timing is at +0x2c;
+ * otherwise it is at +0x00. The record copies from that source.
  *
- * NOT ROUTED: populateAndSaveDisplayModeInformation (the function that runs the
- * per-candidate check and then calls addTimingInfo). Its first five bytes are
- * 4d 85 c0 0f 84, a branch, which rule 2 refuses. So the check's own return code
- * is not read. ATI is the accepted side of that check: a record of ATI means the
- * check passed (or the fb flag at +0x89a4, bit 0x8, let a refused candidate
- * through, which populateAndSave's own branch allows). A DT record with no ATI after
- * it is a candidate the check refused. The decoder shows both.
- *
- * Timing field offsets (AmdDetailedTimingInformation; read by the getters at
- * 0xbf71260, 0xbf713aa, 0xbf710f4, 0xbf71340, 0xbf712f0, 0xbf712a8, 0xbf7132a in
- * build/re/fb.dis):
- *   +0x14 u32 flags (bit 0x10 swaps the active size)
- *   +0x18 u32 H active          +0x1c u32 V active
- *   +0x20 u8  bits (0x04 and 0x18 are tested by the getters)
- *   +0x28 u64 pixel clock       (Hz: 27000000 for 720x576 at 50 Hz)
- *   +0x40 u32 H active (alternate, the "source" pair)   +0x44 u32 H blank
- *   +0x50 u32 V active (alternate)                      +0x54 u32 V blank
- *   H total = +0x40 + +0x44; V total = +0x50 + +0x54 (0x713aa computes refresh
- *   as round(clock / (Htotal * Vtotal)), which is the same formula).
+ * Timing layout. Every record holds 0x58 bytes of the timing as the framebuffer
+ * holds it. That is IODetailedTimingInformationV2 (third_party/MacKernelSDK,
+ * IOKit/graphics/IOGraphicsTypes.h, struct at line 471), offsets from its start:
+ *   +0x14 scalerFlags       +0x18 horizontalScaled   +0x1c verticalScaled
+ *   +0x20 signalConfig      +0x28 pixelClock (u64, Hz)
+ *   +0x40 horizontalActive  +0x44 horizontalBlanking
+ *   +0x50 verticalActive    +0x54 verticalBlanking
+ * Totals are active + blanking. The getters in build/re/fb.dis (0xbf71260 and
+ * the others listed in the journal) read the same offsets.
  *
  * Nothing here decides anything. The DAL never reads a value from this log. Hooks
  * call the originals and return their values unchanged.
  *
- * Layout. A header (RB_MODELOG_HDR_DW dwords), then the first RB_MODELOG_FIRST_CAP
- * records in order, then the last RB_MODELOG_LAST_CAP records as a ring in slot
- * order (`last_head` is the next slot to write). `total` counts every offer.
- * `dropped` counts records that left the ring because it was full.
+ * Layout (version 2). A header of RB_MODELOG_HDR_DW dwords, then up to
+ * RB_MODELOG_CAP distinct records in first-seen order. Two offers are the same
+ * record when kind, fb, flags, ret and the 0x58 timing bytes all match; the
+ * record then counts them (count, first and last seq and uptime). A new distinct
+ * record with no free slot is counted in `dropped` and not kept. `total` counts
+ * every offer.
  */
 #ifndef RB_MODELOG_H
 #define RB_MODELOG_H
 
 #include <stdint.h>
 
-#define RB_MODELOG_VER          1u
+#define RB_MODELOG_VER          2u
 
 #define RB_MODELOG_KIND_DT      1u
 #define RB_MODELOG_KIND_NTB     2u
@@ -61,17 +54,16 @@
 #define RB_MODELOG_KIND_SM      4u
 #define RB_MODELOG_KINDS        5u      /* index space 0..4; 0 is unused */
 
-#define RB_MODELOG_TIMING_BYTES 0x58u   /* AmdDetailedTimingInformation, read to +0x58 */
+#define RB_MODELOG_TIMING_BYTES 0x58u   /* IODetailedTimingInformationV2 prefix */
 #define RB_MODELOG_INFO_BYTES   0x18u   /* IODisplayModeInformation, written to +0x14 */
 #define RB_MODELOG_RAW_DW       (RB_MODELOG_TIMING_BYTES / 4u)   /* 22 */
 #define RB_MODELOG_INFO_DW      (RB_MODELOG_INFO_BYTES / 4u)     /* 6 */
-#define RB_MODELOG_REC_HDR_DW   7u      /* meta, seq, ret, uptime, arg lo, arg hi, out */
-#define RB_MODELOG_REC_DW       (RB_MODELOG_REC_HDR_DW + RB_MODELOG_RAW_DW + RB_MODELOG_INFO_DW)  /* 35 */
+#define RB_MODELOG_REC_HDR_DW   10u     /* meta ret count seq_first seq_last up_first up_last arg_lo arg_hi out */
+#define RB_MODELOG_REC_DW       (RB_MODELOG_REC_HDR_DW + RB_MODELOG_RAW_DW + RB_MODELOG_INFO_DW)  /* 38 */
 
-#define RB_MODELOG_FIRST_CAP    128u
-#define RB_MODELOG_LAST_CAP     128u
+#define RB_MODELOG_CAP          224u    /* distinct records kept */
 #define RB_MODELOG_HDR_DW       12u
-#define RB_MODELOG_BLOB_DW      (RB_MODELOG_HDR_DW + (RB_MODELOG_FIRST_CAP + RB_MODELOG_LAST_CAP) * RB_MODELOG_REC_DW)
+#define RB_MODELOG_BLOB_DW      (RB_MODELOG_HDR_DW + RB_MODELOG_CAP * RB_MODELOG_REC_DW)
 
 /* Record flags (the top 16 bits of meta). */
 #define RB_MODELOG_F_RAW        (1u << 0)   /* timing bytes copied (heap-checked pointer) */
@@ -82,16 +74,26 @@
 
 #define RB_MODELOG_FB_NONE      0xffu
 
-/* Timing field offsets (bytes), from the getters listed above. */
-#define RB_MODELOG_T_FLAGS      0x14u
-#define RB_MODELOG_T_HACT       0x18u
-#define RB_MODELOG_T_VACT       0x1cu
-#define RB_MODELOG_T_BITS20     0x20u
+/* DT: the u64 argument that selects the +0x2c timing source (3bi). */
+#define RB_MODELOG_DT_CC_ARG    0xccu
+#define RB_MODELOG_DT_CC_OFF    0x2cu
+
+/* Timing field offsets (bytes), IODetailedTimingInformationV2 (see above). */
+#define RB_MODELOG_T_SCALER     0x14u
+#define RB_MODELOG_T_HSCALED    0x18u
+#define RB_MODELOG_T_VSCALED    0x1cu
+#define RB_MODELOG_T_SIGCFG     0x20u
 #define RB_MODELOG_T_PCLK       0x28u
-#define RB_MODELOG_T_HACT_ALT   0x40u
+#define RB_MODELOG_T_HACT       0x40u
 #define RB_MODELOG_T_HBLK       0x44u
-#define RB_MODELOG_T_VACT_ALT   0x50u
+#define RB_MODELOG_T_VACT       0x50u
 #define RB_MODELOG_T_VBLK       0x54u
+
+/* Byte offset of the timing inside the first argument of validateDetailedTiming. */
+static inline uint32_t rb_modelog_timing_off(uint64_t dt_arg)
+{
+    return (dt_arg == RB_MODELOG_DT_CC_ARG) ? RB_MODELOG_DT_CC_OFF : 0u;
+}
 
 /* The entry prologue of a routable function: push rbp; mov rbp,rsp; (push r15).
  * Rule 2: a function whose first five bytes are a branch is refused (see the
@@ -134,37 +136,49 @@ static inline uint32_t rb_modelog_meta(uint32_t kind, uint32_t fb, uint32_t flag
 
 typedef struct {
     uint32_t meta;                      /* kind | fb << 8 | flags << 16 */
-    uint32_t seq;                       /* 1-based, saturating */
     uint32_t ret;                       /* the hooked function's return value, unchanged */
-    uint32_t uptime;                    /* ms at the offer */
-    uint32_t arg_lo;                    /* DT: the u64 argument, low; SM: the u8 index */
+    uint32_t count;                     /* offers of this record, saturating */
+    uint32_t seq_first;                 /* total at the first offer */
+    uint32_t seq_last;                  /* total at the newest offer */
+    uint32_t up_first;                  /* ms at the first offer */
+    uint32_t up_last;                   /* ms at the newest offer */
+    uint32_t arg_lo;                    /* DT: the u64 argument, low (first offer); SM: the u8 index */
     uint32_t arg_hi;                    /* DT: the u64 argument, high */
     uint32_t out;                       /* NTB: the u8& after the original returned */
-    uint32_t raw[RB_MODELOG_RAW_DW];    /* AmdDetailedTimingInformation, 0x58 bytes */
+    uint32_t raw[RB_MODELOG_RAW_DW];    /* IODetailedTimingInformationV2 prefix, 0x58 bytes */
     uint32_t info[RB_MODELOG_INFO_DW];  /* IODisplayModeInformation, 0x18 bytes (ATI) */
 } rb_modelog_rec_t;
 
 typedef struct {
     uint32_t total;                     /* every offer, saturating */
     uint32_t kind_n[RB_MODELOG_KINDS];  /* offers per kind, saturating */
-    uint32_t first_n;                   /* records in the first window, <= FIRST_CAP */
-    uint32_t last_n;                    /* records in the ring, <= LAST_CAP */
-    uint32_t last_head;                 /* next ring slot to write */
-    uint32_t dropped;                   /* records overwritten in the ring */
-    rb_modelog_rec_t first[RB_MODELOG_FIRST_CAP];
-    rb_modelog_rec_t last[RB_MODELOG_LAST_CAP];
+    uint32_t n;                         /* distinct records kept, <= CAP */
+    uint32_t dropped;                   /* distinct offers with no free slot */
+    rb_modelog_rec_t rec[RB_MODELOG_CAP];
 } rb_modelog_t;
 
+static inline int rb_modelog_same(const rb_modelog_rec_t *r, uint32_t meta, uint32_t ret,
+                                  const uint32_t *raw)
+{
+    uint32_t i;
+    if (r->meta != meta || r->ret != ret) return 0;
+    for (i = 0u; i < RB_MODELOG_RAW_DW; i++) {
+        if (r->raw[i] != (raw ? raw[i] : 0u)) return 0;
+    }
+    return 1;
+}
+
 /* Stage one offer. raw and info may be NULL (then zero-filled, with the matching
- * flag clear). Returns 1 always: the caller requests a publish, which the refresh
- * thread coalesces. Writes only into *st. No allocation, no locks. */
+ * flag clear). Returns 1 for a valid offer (the caller requests a publish, which
+ * the refresh thread coalesces), 0 for a refused kind or NULL state. Writes only
+ * into *st. No allocation, no locks. */
 static inline int rb_modelog_offer(rb_modelog_t *st, uint32_t kind, uint32_t fb,
                                    uint32_t flags, uint32_t ret, uint32_t uptime,
                                    uint32_t arg_lo, uint32_t arg_hi, uint32_t out,
                                    const uint32_t *raw, const uint32_t *info)
 {
-    rb_modelog_rec_t r;
-    uint32_t i;
+    rb_modelog_rec_t *r;
+    uint32_t meta, i;
 
     if (st == 0 || kind == 0u || kind >= RB_MODELOG_KINDS)
         return 0;
@@ -173,29 +187,37 @@ static inline int rb_modelog_offer(rb_modelog_t *st, uint32_t kind, uint32_t fb,
     if (st->kind_n[kind] != 0xffffffffu)
         st->kind_n[kind]++;
 
-    r.meta = rb_modelog_meta(kind, fb, flags);
-    r.seq = st->total;
-    r.ret = ret;
-    r.uptime = uptime;
-    r.arg_lo = arg_lo;
-    r.arg_hi = arg_hi;
-    r.out = out;
-    for (i = 0u; i < RB_MODELOG_RAW_DW; i++)
-        r.raw[i] = raw ? raw[i] : 0u;
-    for (i = 0u; i < RB_MODELOG_INFO_DW; i++)
-        r.info[i] = info ? info[i] : 0u;
-
-    if (st->first_n < RB_MODELOG_FIRST_CAP) {
-        st->first[st->first_n++] = r;
+    meta = rb_modelog_meta(kind, fb, flags);
+    for (i = 0u; i < st->n; i++) {
+        if (rb_modelog_same(&st->rec[i], meta, ret, raw)) {
+            r = &st->rec[i];
+            if (r->count != 0xffffffffu)
+                r->count++;
+            r->seq_last = st->total;
+            r->up_last = uptime;
+            return 1;
+        }
+    }
+    if (st->n >= RB_MODELOG_CAP) {
+        if (st->dropped != 0xffffffffu)
+            st->dropped++;
         return 1;
     }
-    if (st->last_n < RB_MODELOG_LAST_CAP) {
-        st->last_n++;
-    } else {
-        st->dropped++;                  /* the slot's old record is gone */
-    }
-    st->last[st->last_head] = r;
-    st->last_head = (st->last_head + 1u) % RB_MODELOG_LAST_CAP;
+    r = &st->rec[st->n++];
+    r->meta = meta;
+    r->ret = ret;
+    r->count = 1u;
+    r->seq_first = st->total;
+    r->seq_last = st->total;
+    r->up_first = uptime;
+    r->up_last = uptime;
+    r->arg_lo = arg_lo;
+    r->arg_hi = arg_hi;
+    r->out = out;
+    for (i = 0u; i < RB_MODELOG_RAW_DW; i++)
+        r->raw[i] = raw ? raw[i] : 0u;
+    for (i = 0u; i < RB_MODELOG_INFO_DW; i++)
+        r->info[i] = info ? info[i] : 0u;
     return 1;
 }
 
@@ -203,41 +225,40 @@ static inline void rb_modelog_pack_rec(const rb_modelog_rec_t *r, uint32_t *w)
 {
     uint32_t i;
     w[0] = r->meta;
-    w[1] = r->seq;
-    w[2] = r->ret;
-    w[3] = r->uptime;
-    w[4] = r->arg_lo;
-    w[5] = r->arg_hi;
-    w[6] = r->out;
+    w[1] = r->ret;
+    w[2] = r->count;
+    w[3] = r->seq_first;
+    w[4] = r->seq_last;
+    w[5] = r->up_first;
+    w[6] = r->up_last;
+    w[7] = r->arg_lo;
+    w[8] = r->arg_hi;
+    w[9] = r->out;
     for (i = 0u; i < RB_MODELOG_RAW_DW; i++)
         w[RB_MODELOG_REC_HDR_DW + i] = r->raw[i];
     for (i = 0u; i < RB_MODELOG_INFO_DW; i++)
         w[RB_MODELOG_REC_HDR_DW + RB_MODELOG_RAW_DW + i] = r->info[i];
 }
 
-/* Header: ver, total, first_n, last_n, last_head, dropped, cap_first, cap_last,
- * n_dt, n_ntb, n_ati, n_sm. Then first records, then ring slots in slot order.
- * w must hold RB_MODELOG_BLOB_DW dwords. */
+/* Header: ver, total, n, cap, dropped, 0, 0, 0, n_dt, n_ntb, n_ati, n_sm.
+ * Then the n records in first-seen order. w must hold RB_MODELOG_BLOB_DW dwords. */
 static inline void rb_modelog_pack(const rb_modelog_t *st, uint32_t *w)
 {
     uint32_t i;
     w[0] = RB_MODELOG_VER;
     w[1] = st->total;
-    w[2] = st->first_n;
-    w[3] = st->last_n;
-    w[4] = st->last_head;
-    w[5] = st->dropped;
-    w[6] = RB_MODELOG_FIRST_CAP;
-    w[7] = RB_MODELOG_LAST_CAP;
+    w[2] = st->n;
+    w[3] = RB_MODELOG_CAP;
+    w[4] = st->dropped;
+    w[5] = 0u;
+    w[6] = 0u;
+    w[7] = 0u;
     w[8] = st->kind_n[RB_MODELOG_KIND_DT];
     w[9] = st->kind_n[RB_MODELOG_KIND_NTB];
     w[10] = st->kind_n[RB_MODELOG_KIND_ATI];
     w[11] = st->kind_n[RB_MODELOG_KIND_SM];
-    for (i = 0u; i < RB_MODELOG_FIRST_CAP; i++)
-        rb_modelog_pack_rec(&st->first[i], w + RB_MODELOG_HDR_DW + i * RB_MODELOG_REC_DW);
-    for (i = 0u; i < RB_MODELOG_LAST_CAP; i++)
-        rb_modelog_pack_rec(&st->last[i],
-            w + RB_MODELOG_HDR_DW + (RB_MODELOG_FIRST_CAP + i) * RB_MODELOG_REC_DW);
+    for (i = 0u; i < st->n; i++)
+        rb_modelog_pack_rec(&st->rec[i], w + RB_MODELOG_HDR_DW + i * RB_MODELOG_REC_DW);
 }
 
 #endif /* RB_MODELOG_H */
