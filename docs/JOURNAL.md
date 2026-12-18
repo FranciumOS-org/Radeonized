@@ -76098,3 +76098,6 @@ logs/linux/dp_trace_normal_20261218-224314: interrupt 22:46:20 during the save, 
 
 ## 3bnd-ay: full Linux replug capture compared: one difference left is the DMCUB firmware version (2026-12-18)
 logs/linux/dp_trace_normal_20261218-225300 (complete, 825591 lines). Monitor ENABLE/VSEMPH commands for PHY2 match ours (lanes 2, symclk, mode 0; Linux does one HBR2 pass first). DP2 encoder writes around training match; none of our dropped writes is DIG2/DP2/PHY. Linux also sends QUERY_DP_ALT (read only). Firmware: Linux 0x0400004A, ours 0x04000045 (tools/fetch_dmcub.sh, tag 20250917). Untested whether that matters. Next: load 0x0400004A.
+
+## 3bnd-ba: DMCUB 0x0400004a fails to load: boot unaccelerated, two earlier restarts (2026-12-18)
+Plugin 42197533. logs/boot-fw4a-peer.txt: psp_np_fw_load_ret 2, psp_hw_sub_ret 2, ttl_init_ret 0xe00002bc (good boot: 0/0/0). Only change was the image. That PSP rejects the image itself is inferred, not read per fw id; why is unknown. Restarts before this had no panic report. 1377b26 reverted; back on 0x04000045.
