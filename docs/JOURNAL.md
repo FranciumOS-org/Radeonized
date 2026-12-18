@@ -75246,3 +75246,118 @@ depend on the defs. A `DMCUB_FW_BIN=` or `NOFW=` switch between builds needs
 **The DMCUB image is AMD microcode under LICENSE.amdgpu.** A plugin built
 with the file present carries it, as a release build already carries the yc
 images. Do not hand out a build that has it, and do not commit the file.
+
+## 3bnd-i (2026-12-17): boot 20:03 - the first PSP failure was id 34 (SE3), so id 35 (DMUB) was never submitted; 35 IS DMUB in Apple's own tables
+
+No build, load or install. Static reads of `build/re/AMDRadeonX6800HWLibs`
+(thin x86_64 Mach-O, symbols present) plus the boot-678 capture. The title
+the card asked for ("id 35 is not DMUB") is NOT what the disassembly shows,
+so it is not used.
+
+### Measured (boot 678, plugin 99DA6915, `/var/tmp/rbgpu-hangcap/20261217-200330-309`)
+
+- `armed 1`, `dmubfw_seen 1`, `dmubfw_swapped 1`, `dmubfw_size 234512`,
+  `dmubfw_set_ret 1`, `tap_skipped 4`, `psp_np_fw_load_ret 2`.
+- dmesg `TAP-SKIP` for ids 31, 32, 33, 34; `3bnd-h: id 35 SWAPPED`.
+- Set-entry ids logged (`_IpiSetFwEntry pre`): 1, 2, 3, 6, 9, 10, 11, 14, 25-36.
+- Raw dmesg: `psp_cmd_km_resp.status = 0xffff0006`, `cmd_id = 0x6`, four
+  times; then `event_specific_tag=0x22 ... psp_np_fw_load: SE3 Tap Delays
+  failed to load`, then `_psp_np_fw_load returned 2`.
+- So the PSP-side tag `0x22` and the printed name agree: the FAILING record
+  was **id 34**. Nothing in this boot shows PSP ever receiving id 35.
+
+### Static: the code path, each step read from the disassembly
+
+Disassembly with `objdump --macho -d`. `otool -tV` drops the range
+0x125a6578-0x125a6700 (`_psp_np_fw_load` has no listing lines there), so
+`otool` was not used for it (rule 26).
+
+1. `_IpiSetFwEntry` (0x12591bc3): `id = entry[0]`. If `id <= 0x2c` it stores a
+   0x28-byte record at `obj+0xa8 + count*0x28`, `count` at `obj+0x7b0`, and
+   returns `id < 45`. It maps nothing to a PSP type.
+2. `_psp_np_fw_init` (0x125a5c0c): zeroes `obj+0x2088..` (0xa50 bytes), sets
+   `obj+0x3450 = count` (from the caller's `edx`), copies `count*0x28` bytes of
+   the entries array to `obj+0x2bb8`, and sets the flag `obj+0x3454[i] = (i <
+   count)`. So a flag is per index, not per id, and does not depend on what
+   the hook did to any id. Caller: `_psp_hw_init` (0x125a1158) passes
+   `*(params+8)` and `*(params+4)`.
+3. `_psp_np_fw_load` (0x125a6578): loop `i < count`; `id = dword at
+   obj+0x2bbc + 0x28*i`; skips `id == 0x37` (sentinel); skips when
+   `capability_check(id)` is false (0x125a6699) or the flag is not 1; writes the
+   **record id into the cmd-6 request at +0x10** (`movl %r15d,-0x3f0(%rbp)`,
+   0x125a6788); `_psp_cmd_km_submit` at 0x125a67ed; **on a nonzero return,
+   `jne 0x125a68de` calls `_psp_print_fw_load_failure_msg(obj, id)` and fails.
+   The first failing record stops the loop.** Nothing after it is submitted.
+4. `_psp_cmd_km_buf_prep`, cmd 6 (0x125a5195): `fw_type =
+   _psp_cmd_km_fw_id_map(request+0x10)`, stored at `request+0x28` (0x125a5277).
+5. `_psp_cmd_km_fw_id_map` (0x125a5750): `decl %edi`; if `id-1 > 0x35` return
+   0; else `table[id-1]`. Table at VA **0x12772354** (the `lea` at 0x125a5760,
+   `rip + 0x1ccbed`). Read from the file bytes by
+   `/private/tmp/claude-501/s/344266463564/scratchpad/decode_tables.py`.
+6. `_psp_print_fw_load_failure_msg` (0x125a5d85): `decl %esi`; jump table at
+   **0x125a64a0**, `esi-1` indexed. Each case's string read from its own
+   literal-pool comment (`fail_strings.py`).
+
+### The table: set-entry id -> PSP GFX type -> Apple's failure string
+
+| id | PSP type | Apple's printed name (case target) |
+|---|---|---|
+| 1 | 18 | SMU FW (0x125a5da9) — *a known-good swap* |
+| 2 | 3 | CP CE — *known-good swap* |
+| 3 | 2 | CP PFP — *known-good swap* |
+| 6 | 6 | CP MEC JT2 — *known-good swap* |
+| 9 | 33 | CP MES — *known-good swap* |
+| 14 | 13 | VCN0 — *known-good swap* |
+| 30 | 27 | Global Tap Delays (0x125a6183) |
+| 31 | 28 | SE0 Tap Delays (0x125a61a5) |
+| 32 | 29 | SE1 Tap Delays (0x125a61c7) |
+| 33 | 65 | SE2 Tap Delays (0x125a61e9) |
+| 34 | 66 | **SE3 Tap Delays (0x125a620b)** — boot 678's failing record |
+| **35** | **51** | **DMUB FW failed to load (0x125a622d)** |
+| 36 | 52 | SDMA2 — *known-good swap* |
+| 37 | 53 | SDMA3 (0x125a6271) |
+| 38 | 54 | SDMA4 (0x125a6293) |
+| 39 | 55 | SDMA5 (0x125a62b5) |
+| 40 | 56 | SDMA6 (0x125a62d7) |
+
+Table entry VA = `0x12772354 + 4*(id-1)`. Only id 35 maps to type 51
+(`ids mapping to 51: [35]`).
+
+The printer's names and the map disagree for 33/34 (names SE2/SE3, types
+65/66, which the journal calls the RS64 MES pair). The PSP is given the TYPE,
+so a printed name says which entry the loader was on, not what the PSP was
+sent.
+
+### What this changes
+
+- **The 2al comment is off by one.** `kern_start.cpp` says "ids 31-35: GLOBAL,
+  SE0-SE3". Apple's strings say Global is **30**, SE0-SE3 are **31-34**, and
+  **35 is DMUB**. The hook skips 31-34 unconditionally and 35 unless swapped;
+  it does **not** skip 30, which is registered as type 27.
+- **3bnd-g (b) is CONFIRMED for the map** (35 -> 51, DMUB) and for the printer
+  (35 = "DMUB FW"). The `GFX_FW_TYPE_DMUB = 51` upstream value is the journal's
+  3bnd-g WebFetch note, NOT re-read here.
+- **"The PSP rejected our image" is NOT supported.** The PSP rejected the
+  **id-34 record** (type 66), which we never gave an image. The loop stops at
+  the first failure, so **the DMCUB record (35, type 51) was never submitted on
+  boot 678.** This boot is evidence that id 34 fails, not that DMCUB does.
+- **Open contradiction, not resolved statically.** The hook does not call the
+  original for id 34, so the set-entry path should not store it, yet the loader
+  submitted a record with id 34. The source of the record array is not traced:
+  `_psp_hw_init`'s caller builds the params that `_psp_np_fw_init` copies, and
+  I did not read that builder. One candidate is the CGS-keyed `_FW_LOOKUP`
+  table (3bnd-g (b): "entry 35 is 34"), which is not the set-entry array. Not
+  verified; it is the next static read.
+- **Which id produces type 51:** id 35 only. **Does HWLibs call set-entry for
+  it on this chip:** yes, boot 678 logged it (`dmubfw_seen 1`).
+- **Smallest way to get one extra image loaded:** not decided. The loader
+  needs (a) a record for the image in the array it copies, and (b) every
+  earlier record to succeed, since the first failure stops it. Registering an
+  extra entry ourselves is only valid if that array is the one
+  `_IpiSetFwEntry` writes, which is the unresolved point above. Until that is
+  settled, the DMCUB swap cannot be tested by PSP.
+
+### Status
+
+`-rbgpudmubfw` is marked BROKEN in CLAUDE.md (3bnd-i). Do not arm it until the
+id-34 record is explained. No boot was run and none was needed for this entry.
