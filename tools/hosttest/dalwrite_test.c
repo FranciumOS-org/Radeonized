@@ -269,6 +269,156 @@ static void case_selective_wait(void) {
        "enc=NONE wait refused");
 }
 
+/* 3bnd-d: -rbgpudaldmub. Offsets are BASE_IDX 2 offsets from
+ * third_party/linux-ref/dcn_3_1_2_offset.h; abs = 0x34c0 + offset. */
+static void case_dmub_allowlist(void) {
+    const uint32_t b = 0x34c0u;
+    /* Window edges. */
+    ck(rb_daw_is_dmub_window(0x3637u) == 0, "DMCUB window -1 outside");
+    ck(rb_daw_is_dmub_window(0x3638u) == 1, "DMCUB window lo inside");
+    ck(rb_daw_is_dmub_window(0x36ffu) == 1, "DMCUB window hi inside");
+    ck(rb_daw_is_dmub_window(0x3700u) == 0, "DMCUB window +1 outside");
+
+    /* Named DMCUB_* offsets that must pass, and the boundaries of each range. */
+    ck(rb_daw_dmub_allowed(b + 0x17au), "DMCUB_RBBMIF_SEC_CNTL allowed");
+    ck(rb_daw_dmub_allowed(b + 0x18eu), "DMCUB_REGION0_OFFSET lo allowed");
+    ck(rb_daw_dmub_allowed(b + 0x193u), "DMCUB_REGION2_OFFSET_HIGH hi allowed");
+    ck(rb_daw_dmub_allowed(b + 0x196u), "DMCUB_REGION4_OFFSET lo allowed");
+    ck(rb_daw_dmub_allowed(b + 0x1f2u), "DMCUB_SCRATCH15 hi allowed");
+    ck(rb_daw_dmub_allowed(b + 0x1f6u), "DMCUB_CNTL allowed");
+    ck(rb_daw_dmub_allowed(b + 0x1f8u), "DMCUB_GPINT_DATAIN1 allowed");
+    ck(rb_daw_dmub_allowed(b + 0x1fdu), "DMCUB_TIMER_CURRENT allowed");
+    ck(rb_daw_dmub_allowed(b + 0x1ffu), "DMCUB_PROC_ID allowed");
+    ck(rb_daw_dmub_allowed(b + 0x200u), "DMCUB_CNTL2 allowed");
+    ck(rb_daw_dmub_allowed(0x36b6u) && rb_daw_dmub_allowed(RB_DMUB_CNTL_ABS),
+       "DMCUB_CNTL abs constant matches");
+    ck(rb_daw_dmub_allowed(0x36c0u) && rb_daw_dmub_allowed(RB_DMUB_CNTL2_ABS),
+       "DMCUB_CNTL2 abs constant matches");
+    ck(rb_daw_dmub_allowed(RB_DMUB_SCRATCH0_ABS), "DMCUB_SCRATCH0 allowed");
+    ck(rb_daw_dmub_allowed(RB_DMUB_INBOX1_WPTR_ABS), "DMCUB_INBOX1_WPTR allowed");
+    ck(rb_daw_dmub_allowed(RB_DMUB_INBOX1_RPTR_ABS), "DMCUB_INBOX1_RPTR allowed");
+
+    /* Denied: RBBMIF_* (not DMCUB_), the holes, and the MPCC/DP offsets. */
+    ck(!rb_daw_dmub_allowed(b + 0x179u), "0x179 outside range denied");
+    ck(!rb_daw_dmub_allowed(b + 0x17bu), "0x17b hole denied");
+    ck(!rb_daw_dmub_allowed(b + 0x17fu), "RBBMIF_TIMEOUT denied");
+    ck(!rb_daw_dmub_allowed(b + 0x185u), "RBBMIF_STATUS_FLAG denied");
+    ck(!rb_daw_dmub_allowed(b + 0x186u), "hole 0x186 denied");
+    ck(!rb_daw_dmub_allowed(b + 0x18du), "hole 0x18d denied");
+    ck(!rb_daw_dmub_allowed(b + 0x194u), "hole 0x194 denied");
+    ck(!rb_daw_dmub_allowed(b + 0x195u), "hole 0x195 denied");
+    ck(!rb_daw_dmub_allowed(b + 0x1f3u), "hole 0x1f3 denied");
+    ck(!rb_daw_dmub_allowed(b + 0x1f5u), "hole 0x1f5 denied");
+    ck(!rb_daw_dmub_allowed(b + 0x1feu), "hole 0x1fe denied");
+    ck(!rb_daw_dmub_allowed(b + 0x201u), "0x201 (MPCC block) denied");
+    ck(!rb_daw_dmub_allowed(0x36d4u), "DP_DPHY_SYM32_SAT_VC_STATUS3 0x36d4 denied");
+    ck(!rb_daw_dmub_allowed(0x36ffu), "window hi (0x23f MPCC) denied");
+    ck(!rb_daw_dmub_allowed(0x3637u), "outside window denied");
+    ck(!rb_daw_dmub_allowed(0x5410u), "DP_AUX0 denied");
+
+    /* Exact count: 1 + 6 + 93 + 8 + 2 named DMCUB_* registers at BASE_IDX 2. */
+    uint32_t n = 0;
+    for (uint32_t dw = 0x3638u; dw <= 0x36ffu; dw++)
+        if (rb_daw_dmub_allowed(dw)) n++;
+    ck(n == 110u, "exactly 110 DMCUB_* registers allowed");
+}
+
+static void case_dmub_decide(void) {
+    uint32_t out = 0xdeadu, wr = 99u;
+    const uint32_t D = RB_DCN_ENC_DWORD, Y = RB_DCN_ENC_BYTE;
+
+    /* DMCUB arm alone: named register passes, the rest of the window drops
+     * exactly as it does with no arm at all, and the other walls stay put. */
+    ck(rb_daw_decide_dmub(0x36b6u, D, 0, 0, 1, 0, &out, &wr) == RB_DAW_DEC_PASS &&
+       out == 0x36b6u && wr == RB_DAW_WALL_NONE, "dmub-only: CNTL passes");
+    ck(rb_daw_decide_dmub(0x36d4u, D, 0, 0, 1, 0, &out, &wr) == RB_DAW_DEC_DROP &&
+       wr == RB_DAW_WALL_NONE, "dmub-only: DP_DPHY in window dropped, not walled");
+    ck(rb_daw_decide_dmub(0x5410u, D, 0, 0, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
+       "dmub-only: panel write dropped");
+    ck(rb_daw_decide_dmub(0x5deeu, D, 0, 0, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
+       "dmub-only: PHY write dropped");
+    ck(rb_daw_decide_dmub(0x544cu, D, 0, 0, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
+       "dmub-only: AUX2 write dropped (aux2 arm off)");
+    ck(rb_daw_decide_dmub((0x36b6u << 2), Y, 0, 0, 1, 0, &out, &wr) == RB_DAW_DEC_PASS,
+       "dmub-only byte-encoded CNTL passes");
+    ck(rb_daw_decide_dmub(((0x36b6u << 2) | 1u), Y, 0, 0, 1, 0, &out, &wr) ==
+       RB_DAW_DEC_DROP, "dmub-only misaligned byte dropped (as with no arm)");
+    ck(rb_daw_decide_dmub(0x36b6u, RB_DCN_ENC_NONE, 0, 0, 1, 0, &out, &wr) ==
+       RB_DAW_DEC_DROP, "dmub-only enc NONE dropped");
+
+    /* With the DMCUB arm off, every window write is still the wall. */
+    ck(rb_daw_decide_dmub(0x36b6u, D, 1, 0, 0, 0, &out, &wr) == RB_DAW_DEC_WALL &&
+       wr == RB_DAW_WALL_DMCUB, "dmub off: pass_all still walls CNTL");
+    ck(rb_daw_decide(0x36b6u, D, 1, 0, 0, &out, &wr) == RB_DAW_DEC_WALL,
+       "rb_daw_decide wrapper: CNTL still walled");
+    ck(rb_daw_decide(0x36b6u, D, 0, 1, 0, &out, &wr) == RB_DAW_DEC_WALL,
+       "rb_daw_decide wrapper: aux2 arm still walls CNTL");
+
+    /* DMCUB arm with pass_all: allowed passes (no redirect), the rest walls. */
+    ck(rb_daw_decide_dmub(0x36b6u, D, 1, 0, 1, 1, &out, &wr) == RB_DAW_DEC_PASS,
+       "full+dmub: CNTL passes without remap");
+    ck(rb_daw_decide_dmub(0x36d4u, D, 1, 0, 1, 1, &out, &wr) == RB_DAW_DEC_WALL &&
+       wr == RB_DAW_WALL_DMCUB, "full+dmub: DP_DPHY still walled");
+    ck(rb_daw_decide_dmub(0x5deeu, D, 1, 0, 1, 1, &out, &wr) == RB_DAW_DEC_WALL &&
+       wr == RB_DAW_WALL_PHY, "full+dmub: PHY still walled");
+    ck(rb_daw_decide_dmub(0x5410u, D, 1, 0, 1, 0, &out, &wr) == RB_DAW_DEC_WALL &&
+       wr == RB_DAW_WALL_PANEL, "full+dmub: panel still walled");
+
+    /* DMCUB arm with aux2: the window still walls for non-DMCUB_ names
+     * (not dropped, since another arm is on), and AUX2 passes. */
+    ck(rb_daw_decide_dmub(0x36d4u, D, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_WALL &&
+       wr == RB_DAW_WALL_DMCUB, "aux2+dmub: DP_DPHY walled");
+    ck(rb_daw_decide_dmub(0x544cu, D, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_PASS,
+       "aux2+dmub: AUX2 passes");
+    ck(rb_daw_decide_dmub(0x5410u, D, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_WALL &&
+       wr == RB_DAW_WALL_PANEL, "aux2+dmub: panel still walled");
+    /* Outside the window, pass_dmub alone does not open anything. */
+    ck(rb_daw_decide_dmub(0x3637u, D, 0, 0, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
+       "dmub-only: register just below the window dropped");
+
+    /* Waits are unchanged: the wrapper and should_wait never open DMCUB. */
+    uint32_t dw = 0;
+    ck(rb_daw_should_wait(0x36b6u, D, 1, 0, 1, &dw) == 0,
+       "full+remap wait on DMCUB_CNTL stays short-circuited");
+}
+
+static void case_dmub_release(void) {
+    uint32_t out = 0xdeadu;
+    /* The first MMIO value Apple's DAL writes to DMCUB_CNTL (3bnd-c) carries
+     * DMCUB_ENABLE; the second clears it. */
+    ck(rb_dmub_enable_set(0x001b00c6u) == 1, "CNTL 0x1b00c6 has ENABLE");
+    ck(rb_dmub_enable_set(0x001800c6u) == 0, "CNTL 0x1800c6 has no ENABLE");
+    ck(rb_dmub_enable_set(0x00010000u) == 1, "ENABLE alone");
+    ck(rb_dmub_enable_set(0x0000fffeu) == 0, "ENABLE bit 16 is not bit 15");
+    ck(rb_dmub_enable_set(0u) == 0, "zero has no ENABLE");
+
+    ck(rb_dmub_release_decide(1u, &out) == RB_DMUB_REL_CLEARED && out == 0u,
+       "CNTL2 bit 0 set: cleared to 0");
+    ck(rb_dmub_release_decide(0xffu, &out) == RB_DMUB_REL_CLEARED && out == 0xfeu,
+       "CNTL2 0xff: only bit 0 cleared");
+    ck(rb_dmub_release_decide(0u, &out) == RB_DMUB_REL_ALREADY && out == 0u,
+       "CNTL2 0: no write");
+    ck(rb_dmub_release_decide(0xfffffffeu, &out) == RB_DMUB_REL_ALREADY &&
+       out == 0xfffffffeu, "CNTL2 bit 0 clear: no write, value kept");
+    ck(rb_dmub_readback_ok(0u) == 1, "readback 0 ok");
+    ck(rb_dmub_readback_ok(1u) == 0, "readback 1 is still set");
+    ck(RB_DMUB_CNTL2_SOFT_RESET == 1u && RB_DMUB_CNTL_ENABLE == (1u << 16),
+       "bit positions match sh_mask (CNTL2 bit 0, CNTL bit 16)");
+}
+
+static void case_dmub_counters(void) {
+    rb_daw_state_t st;
+    memset(&st, 0, sizeof st);
+    ck(rb_daw_note_dmub_pass(&st) == 1 && st.dmub_pass == 1, "dmub pass first publishes");
+    uint32_t pubs = 0;
+    for (int i = 0; i < 255; i++)
+        pubs += (uint32_t)rb_daw_note_dmub_pass(&st);
+    ck(st.dmub_pass == 256u && pubs == 1u, "dmub pass publishes at 256, not between");
+    ck(rb_daw_note_dmub_deny(&st) == 1 && st.dmub_deny == 1, "dmub deny first publishes");
+    ck(rb_daw_note_dmub_pass(NULL) == 0 && rb_daw_note_dmub_deny(NULL) == 0,
+       "NULL state publishes nothing");
+}
+
 int dalwrite_tests(void) {
     fails = 0;
     case_wall_boundaries();
@@ -276,6 +426,10 @@ int dalwrite_tests(void) {
     case_decide_matrix();
     case_state_and_publish();
     case_selective_wait();
+    case_dmub_allowlist();
+    case_dmub_decide();
+    case_dmub_release();
+    case_dmub_counters();
     if (fails == 0)
         printf("dalwrite: ok\n");
     return fails;
