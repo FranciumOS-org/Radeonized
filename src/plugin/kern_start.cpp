@@ -48,6 +48,7 @@
 #include "rb_digfe.h"    /* 3bnd-ae: -rbgpudigfe DIG2 SYMCLKC and BE_CNTL at the same trigger */
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
+#include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
@@ -10147,6 +10148,7 @@ enum {
     RBGPU_PUB_AUX2,
     RBGPU_PUB_TRAIN,
     RBGPU_PUB_PHYSNAP,
+    RBGPU_PUB_MODELOG,   /* 3bnd-bg */
 };
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
 static void rbgpu_dig2_publish(void) {
@@ -11690,6 +11692,31 @@ static void rbgpu_train_publish(void) {
     rbgpu_diag_set_num("train_badreq", g_train.badreq);
 }
 
+/* 3bnd-bg: -rbgpudal mode-validation log (src/common/rb_modelog.h). RECORDING ONLY.
+ *
+ * Four routes, one RouteRequest each (rule 3). Each hook calls the original and
+ * returns its value unchanged. It stages one record into g_mlog (static, no lock,
+ * no allocation, no IOLog) and requests the RBModeLog publish; the refresh thread
+ * runs rbgpu_modelog_publish(). populateAndSaveDisplayModeInformation is NOT routed:
+ * its first five bytes are 4d 85 c0 0f 84, a branch, which rule 2 refuses. */
+static bool         g_modelog_on = false;      /* -rbgpudal and not -rbgpunomodelog */
+static rb_modelog_t g_mlog = {};
+static uint32_t     g_mlog_blob[RB_MODELOG_BLOB_DW];
+static uint32_t     g_mlog_depth = 0u;                    /* validateDetailedTiming nesting */
+static uint32_t     g_mlog_fb    = RB_MODELOG_FB_NONE;   /* framebuffer of the active DT */
+
+static void rbgpu_modelog_publish(void) {
+    rb_modelog_pack(&g_mlog, g_mlog_blob);
+    rbgpu_publish_blob("RBModeLog", g_mlog_blob, (uint32_t)sizeof(g_mlog_blob));
+    rbgpu_diag_set_num("mode_log_n",       g_mlog.total);
+    rbgpu_diag_set_num("mode_log_kept",    g_mlog.first_n + g_mlog.last_n);
+    rbgpu_diag_set_num("mode_log_dropped", g_mlog.dropped);
+    rbgpu_diag_set_num("mode_log_dt",      g_mlog.kind_n[RB_MODELOG_KIND_DT]);
+    rbgpu_diag_set_num("mode_log_ntb",     g_mlog.kind_n[RB_MODELOG_KIND_NTB]);
+    rbgpu_diag_set_num("mode_log_ati",     g_mlog.kind_n[RB_MODELOG_KIND_ATI]);
+    rbgpu_diag_set_num("mode_log_sm",      g_mlog.kind_n[RB_MODELOG_KIND_SM]);
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
@@ -11698,6 +11725,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RBGPU_PUB_AUX2))    rbgpu_aux2_publish();
     if (want & (1u << RBGPU_PUB_TRAIN))   rbgpu_train_publish();
     if (want & (1u << RBGPU_PUB_PHYSNAP)) rbgpu_physnap_publish();
+    if (want & (1u << RBGPU_PUB_MODELOG)) rbgpu_modelog_publish();   /* 3bnd-bg */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -14509,6 +14537,191 @@ static void rbgpu_dlp_apply(KernelPatcher &patcher, size_t id,
               (unsigned long long)getFn, getOk, g_dlp_get_ok);
 }
 
+/* 3bnd-bg: the hooks. Every one calls its original FIRST and returns the original's
+ * value. Pointer reads are heap-floor checked and never cross a page (rb_modelog.h).
+ * Framebuffer index: the byte at fb+0x1e0 (rb_dalbind.h, 3bnd). */
+typedef uint32_t (*t_mlogDT)(void *self, void *timing, uint64_t arg);
+typedef uint32_t (*t_mlogNTB)(void *self, void *timing, uint8_t *ref);
+typedef uint32_t (*t_mlogATI)(void *self, const void *timing, const void *info);
+typedef uint32_t (*t_mlogSM)(void *self, uint8_t idx, void *timing);
+static t_mlogDT  orig_mlog_dt  = nullptr;
+static t_mlogNTB orig_mlog_ntb = nullptr;
+static t_mlogATI orig_mlog_ati = nullptr;
+static t_mlogSM  orig_mlog_sm  = nullptr;
+
+static inline bool mlog_ptr_ok(uintptr_t v) {
+    return v >= RB_FBSTUBS_HEAP_FLOOR;
+}
+
+static uint32_t mlog_fb_of(const void *self) {
+    const uintptr_t s = reinterpret_cast<uintptr_t>(self);
+    if (!mlog_ptr_ok(s))
+        return RB_MODELOG_FB_NONE;
+    return *reinterpret_cast<const volatile uint8_t *>(s + RB_DALBIND_OFF_IDX);
+}
+
+static uint32_t mlog_copy_timing(const void *p, uint32_t *raw) {
+    const uintptr_t t = reinterpret_cast<uintptr_t>(p);
+    uint32_t i;
+    for (i = 0u; i < RB_MODELOG_RAW_DW; i++)
+        raw[i] = 0u;
+    if (!mlog_ptr_ok(t) || !rb_modelog_span_ok(t, RB_MODELOG_TIMING_BYTES))
+        return 0u;
+    rb_modelog_bytes_to_dw(reinterpret_cast<const uint8_t *>(t), RB_MODELOG_TIMING_BYTES, raw);
+    return RB_MODELOG_F_RAW;
+}
+
+static uint32_t mlog_copy_info(const void *p, uint32_t *inf) {
+    const uintptr_t t = reinterpret_cast<uintptr_t>(p);
+    uint32_t i;
+    for (i = 0u; i < RB_MODELOG_INFO_DW; i++)
+        inf[i] = 0u;
+    if (!mlog_ptr_ok(t) || !rb_modelog_span_ok(t, RB_MODELOG_INFO_BYTES))
+        return 0u;
+    rb_modelog_bytes_to_dw(reinterpret_cast<const uint8_t *>(t), RB_MODELOG_INFO_BYTES, inf);
+    return RB_MODELOG_F_INFO;
+}
+
+static void mlog_note(uint32_t kind, uint32_t fb, uint32_t flags, uint32_t ret,
+                      uint32_t arg_lo, uint32_t arg_hi, uint32_t out,
+                      const uint32_t *raw, const uint32_t *info) {
+    if (rb_modelog_offer(&g_mlog, kind, fb, flags, ret, rbgpu_uptime_ms32(),
+                         arg_lo, arg_hi, out, raw, info))
+        rbgpu_pub_request(RBGPU_PUB_MODELOG);   /* 3bnd-af: never publish from a hook */
+}
+
+static uint32_t hooked_mlog_dt(void *self, void *timing, uint64_t arg) {
+    uint32_t raw[RB_MODELOG_RAW_DW];
+    const uint32_t fb = mlog_fb_of(self);
+    const uint32_t fl = mlog_copy_timing(timing, raw) |
+                        ((fb != RB_MODELOG_FB_NONE) ? RB_MODELOG_F_FB : 0u);
+    const uint32_t prevFb = g_mlog_fb;
+    g_mlog_depth++;
+    g_mlog_fb = fb;
+    const uint32_t ret = orig_mlog_dt(self, timing, arg);
+    g_mlog_depth--;
+    g_mlog_fb = prevFb;
+    mlog_note(RB_MODELOG_KIND_DT, fb, fl, ret, (uint32_t)arg, (uint32_t)(arg >> 32),
+              0u, raw, nullptr);
+    return ret;
+}
+
+static uint32_t hooked_mlog_ntb(void *self, void *timing, uint8_t *ref) {
+    uint32_t raw[RB_MODELOG_RAW_DW];
+    const uint32_t fb = mlog_fb_of(self);
+    uint32_t fl = mlog_copy_timing(timing, raw);
+    if (fb != RB_MODELOG_FB_NONE)
+        fl |= RB_MODELOG_F_FB;
+    const uint32_t ret = orig_mlog_ntb(self, timing, ref);
+    uint32_t out = 0u;
+    if (mlog_ptr_ok(reinterpret_cast<uintptr_t>(ref))) {
+        out = *reinterpret_cast<volatile uint8_t *>(ref);
+        fl |= RB_MODELOG_F_REF;
+    }
+    mlog_note(RB_MODELOG_KIND_NTB, fb, fl, ret, 0u, 0u, out, raw, nullptr);
+    return ret;
+}
+
+static uint32_t hooked_mlog_ati(void *self, const void *timing, const void *info) {
+    uint32_t raw[RB_MODELOG_RAW_DW];
+    uint32_t inf[RB_MODELOG_INFO_DW];
+    uint32_t fl = mlog_copy_timing(timing, raw) | mlog_copy_info(info, inf);
+    uint32_t fb = RB_MODELOG_FB_NONE;
+    if (g_mlog_depth > 0u) {          /* inside a validateDetailedTiming: its framebuffer */
+        fb = g_mlog_fb;
+        fl |= RB_MODELOG_F_LINK;
+    }
+    const uint32_t ret = orig_mlog_ati(self, timing, info);
+    mlog_note(RB_MODELOG_KIND_ATI, fb, fl, ret, 0u, 0u, 0u, raw, inf);
+    return ret;
+}
+
+static uint32_t hooked_mlog_sm(void *self, uint8_t idx, void *timing) {
+    uint32_t raw[RB_MODELOG_RAW_DW];
+    const uint32_t fl = mlog_copy_timing(timing, raw);
+    const uint32_t ret = orig_mlog_sm(self, idx, timing);
+    mlog_note(RB_MODELOG_KIND_SM, idx, fl, ret, idx, 0u, 0u, raw, nullptr);
+    return ret;
+}
+
+/* Rule 4: solveSymbol by hand, and the entry bytes checked before any route. */
+static bool mlog_prologue_at(KernelPatcher &patcher, size_t id,
+                             mach_vm_address_t address, size_t size, const char *sym) {
+    const mach_vm_address_t fn = patcher.solveSymbol(id, sym, address, size);
+    if (!fn) {
+        patcher.clearError();
+        return false;
+    }
+    if (!rb_dalbind_text_ok(fn))
+        return false;
+    return rb_modelog_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)), 5u) != 0;
+}
+
+static void rbgpu_modelog_apply(KernelPatcher &patcher, size_t id,
+                                mach_vm_address_t address, size_t size) {
+    static const char *const kDT  = "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer22validateDetailedTimingEPvy";
+    static const char *const kNTB = "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer29validateNativeTimingBandwidthEP28AmdDetailedTimingInformationRh";
+    static const char *const kATI = "__ZN37AMDRadeonX6000_AmdValidatedTimingList13addTimingInfoEPK28AmdDetailedTimingInformationPK24IODisplayModeInformation";
+    static const char *const kSM  = "__ZNK34AMDRadeonX6000_AmdRadeonController25validateTimingForSafeModeEhR28AmdDetailedTimingInformation";
+
+    g_modelog_on = (g_dal_on && !checkKernelArgument("-rbgpunomodelog")) ? true : false;   /* 3bnd-bg */
+    rbgpu_diag_set_num("mode_log_armed",       g_modelog_on ? 1 : 0);
+    rbgpu_diag_set_num("mode_log_n",           0);
+    rbgpu_diag_set_num("mode_log_kept",        0);
+    rbgpu_diag_set_num("mode_log_dropped",     0);
+    rbgpu_diag_set_num("mode_log_dt",          0);
+    rbgpu_diag_set_num("mode_log_ntb",         0);
+    rbgpu_diag_set_num("mode_log_ati",         0);
+    rbgpu_diag_set_num("mode_log_sm",          0);
+    rbgpu_diag_set_num("mode_log_routed_dt",   0);
+    rbgpu_diag_set_num("mode_log_routed_ntb",  0);
+    rbgpu_diag_set_num("mode_log_routed_ati",  0);
+    rbgpu_diag_set_num("mode_log_routed_sm",   0);
+    if (!g_modelog_on) {
+        rbgpu_log("3bnd-bg: mode log NOT armed (-rbgpunomodelog or no -rbgpudal)");
+        return;
+    }
+    rbgpu_log("3bnd-bg: populateAndSaveDisplayModeInformation is NOT routed: its first "
+              "five bytes are a branch (rule 2). Absence of an ATI record is read with the DT returns.");
+
+    if (mlog_prologue_at(patcher, id, address, size, kDT)) {
+        KernelPatcher::RouteRequest rq(kDT, hooked_mlog_dt, orig_mlog_dt);
+        const bool ok = patcher.routeMultiple(id, &rq, 1, address, size);
+        if (!ok) patcher.clearError();
+        rbgpu_diag_set_num("mode_log_routed_dt", ok ? 1 : 0);
+    } else {
+        rbgpu_diag_set_num("mode_log_routed_dt", 0);
+        rbgpu_log("3bnd-bg: validateDetailedTiming refused (prologue or solve)");
+    }
+    if (mlog_prologue_at(patcher, id, address, size, kNTB)) {
+        KernelPatcher::RouteRequest rq(kNTB, hooked_mlog_ntb, orig_mlog_ntb);
+        const bool ok = patcher.routeMultiple(id, &rq, 1, address, size);
+        if (!ok) patcher.clearError();
+        rbgpu_diag_set_num("mode_log_routed_ntb", ok ? 1 : 0);
+    } else {
+        rbgpu_diag_set_num("mode_log_routed_ntb", 0);
+        rbgpu_log("3bnd-bg: validateNativeTimingBandwidth refused (prologue or solve)");
+    }
+    if (mlog_prologue_at(patcher, id, address, size, kATI)) {
+        KernelPatcher::RouteRequest rq(kATI, hooked_mlog_ati, orig_mlog_ati);
+        const bool ok = patcher.routeMultiple(id, &rq, 1, address, size);
+        if (!ok) patcher.clearError();
+        rbgpu_diag_set_num("mode_log_routed_ati", ok ? 1 : 0);
+    } else {
+        rbgpu_diag_set_num("mode_log_routed_ati", 0);
+        rbgpu_log("3bnd-bg: addTimingInfo refused (prologue or solve)");
+    }
+    if (mlog_prologue_at(patcher, id, address, size, kSM)) {
+        KernelPatcher::RouteRequest rq(kSM, hooked_mlog_sm, orig_mlog_sm);
+        const bool ok = patcher.routeMultiple(id, &rq, 1, address, size);
+        if (!ok) patcher.clearError();
+        rbgpu_diag_set_num("mode_log_routed_sm", ok ? 1 : 0);
+    } else {
+        rbgpu_diag_set_num("mode_log_routed_sm", 0);
+        rbgpu_log("3bnd-bg: validateTimingForSafeMode refused (prologue or solve)");
+    }
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -14612,6 +14825,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * below. A boot without -rbgpudal therefore publishes no smf_ keys, which is
      * the same as every other Framebuffer-side key on that boot. The scan and
      * the write both sit inside rbgpu_smf_apply. */
+    rbgpu_modelog_apply(patcher, id, address, size);   /* 3bnd-bg: after the -rbgpudal gate */
     rbgpu_smf_apply(address, size);
     /* 3nwt: the register waits, after the 3smf patch and under the same
      * -rbgpudal gate. Independent of -rbgpudalsmufast. */
