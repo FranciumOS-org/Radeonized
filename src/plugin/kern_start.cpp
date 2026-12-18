@@ -39,6 +39,7 @@
 #include "rb_dmubwin.h"  /* 3bnd-n: DMCUB window write log and mailbox snapshot */
 #include "rb_dmubwsub.h" /* 3bnd-o: -rbgpudmubwin, the OFFSET_HIGH substitution, dials, VRAM read */
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
+#include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
 
@@ -9858,6 +9859,12 @@ static bool     g_dal_aux2    = false;     // -rbgpudalaux2 (scoped AUX2 write p
 // with rbgpudalenc= set. WARNING: this stops and restarts the running display
 // firmware, and the built-in screen may go black until reboot.
 static bool     g_dal_dmub    = false;     // -rbgpudaldmub
+// 3bnd-r: -rbgpudaldig2. Passes the DAL writes whose FINAL destination (after
+// the remap when -rbgpudalremap is on) is a DIG2_* or DP2_* register of 3.1.2,
+// from the explicit allowlist in rb_dig2_allow.h. Everything else is unchanged.
+// Needs rbgpudalenc= (units). Writes the external port only; no sentinel hold.
+static bool     g_dal_dig2    = false;     // -rbgpudaldig2
+static rb_dig2_t g_dig2       = {};        // readouts (RBDIG2Pass, RBDIG2Drop)
 static uint32_t g_dmub_samples = 0;        // DMCUB sample sets published (bounded, 3bnd-f)
 static void rbgpu_dmub_publish_sample(void);
 static uint8_t  g_dal_enc     = 0;         // 0 unknown, 1 dword, 2 byte
@@ -9943,6 +9950,11 @@ static void rbgpu_daw_seed(void) {
     rbgpu_diag_set_num("dal_wall_panel", 0);
     // 3bnd-d: seeded so an absent key reads as "not reached", not as a value.
     rbgpu_diag_set_num("dmub_armed",           (g_dal_dmub && g_dal_enc != 0) ? 1u : 0u);
+    rbgpu_diag_set_num("dig2_armed",           (g_dal_dig2 && g_dal_enc != 0) ? 1u : 0u);  /* 3bnd-r */
+    rbgpu_diag_set_num("dig2_pass",            0);
+    rbgpu_diag_set_num("dig2_drop",            0);
+    rbgpu_diag_set_num("dig2_drop_distinct",   0);
+    rbgpu_diag_set_num("dig2_drop_over",       0);
     rbgpu_diag_set_num("dmub_passed",          0);
     rbgpu_diag_set_num("dmub_denied_nondmcub", 0);
     // 3bnd-f: every value that is a reading seeds to RB_DMUB_UNREAD, so a seed
@@ -10034,10 +10046,11 @@ static uint32_t hooked_dal_regwait(void *ctx, uint32_t reg, uint32_t shift,
     // 3bnd-d: an allowed DMCUB_* wait runs for real under the DMCUB arm. With
     // -rbgpudalnowait off, the route only exists for that arm, so every other
     // wait passes too (stock). With it on, every other wait keeps its decision.
-    const int allowDecision = rb_daw_should_wait_dmub(reg, g_dal_enc,
+    const int allowDecision = rb_daw_should_wait_full(reg, g_dal_enc,
                                          g_dal_pass ? 1u : 0u,
                                          g_dal_aux2 ? 1u : 0u,
                                          g_dal_dmub ? 1u : 0u,
+                                         g_dal_dig2 ? 1u : 0u,               /* 3bnd-r */
                                          g_dal_remap ? 1u : 0u, &dw);
     const int allow = g_nwt_on ? allowDecision : 1;
     const int pub = rb_daw_note_wait(&g_daw, dw, allow);
@@ -10059,7 +10072,33 @@ static uint32_t hooked_dal_regwait(void *ctx, uint32_t reg, uint32_t shift,
 // use into *reg_out ON EVERY OUTCOME - the unchanged input when the answer is
 // "drop it", so the trace reports what was refused and not merely that
 // something was (rule 14).
-static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t *reg_out) {
+// 3bnd-r: the DIG2/DP2 readouts. Recording only; a change here never changes a
+// write. `dest` is the final dword the write reached (or would have reached).
+bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
+static void rbgpu_dig2_publish(void) {
+    static uint32_t pw[RB_DIG2_PASS_DW];
+    static uint32_t dw[RB_DIG2_DROP_DW];
+    rb_dig2_pack_pass(&g_dig2, pw);
+    rb_dig2_pack_drop(&g_dig2, dw);
+    rbgpu_publish_blob("RBDIG2Pass", pw, sizeof(pw));
+    rbgpu_publish_blob("RBDIG2Drop", dw, sizeof(dw));
+    rbgpu_diag_set_num("dig2_pass",          g_dig2.pass_n);
+    rbgpu_diag_set_num("dig2_drop",          g_dig2.drop_n);
+    rbgpu_diag_set_num("dig2_drop_distinct", g_dig2.drop_distinct);
+    rbgpu_diag_set_num("dig2_drop_over",     g_dig2.drop_over);
+}
+
+static void rbgpu_dig2_note_passed(uint32_t dest, uint32_t val, uint32_t arg) {
+    if (rb_dig2_note_pass(&g_dig2, dest, val, arg))
+        rbgpu_dig2_publish();
+}
+
+static void rbgpu_dig2_note_dropped(uint32_t dest, uint32_t val) {
+    if (rb_dig2_note_drop(&g_dig2, dest, val))
+        rbgpu_dig2_publish();
+}
+
+static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t val, uint32_t *reg_out) {
     if (reg_out) { *reg_out = reg; }
     uint32_t use = reg;
     uint32_t wall_reason = RB_DAW_WALL_NONE;
@@ -10067,8 +10106,9 @@ static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t *reg_out) {
     const uint32_t passAux2 = g_dal_aux2 ? 1u : 0u;
     const uint32_t remap    = g_dal_remap ? 1u : 0u;
     const uint32_t passDmub = g_dal_dmub ? 1u : 0u;
-    const uint32_t dec = rb_daw_decide_dmub(reg, enc, passAll, passAux2, passDmub,
-                                            remap, &use, &wall_reason);
+    const uint32_t passDig2 = g_dal_dig2 ? 1u : 0u;                       /* 3bnd-r */
+    const uint32_t dec = rb_daw_decide_full(reg, enc, passAll, passAux2, passDmub,
+                                            passDig2, remap, &use, &wall_reason);
 
     // 3bnd-d: an in-window write that is not a named DMCUB_ register.
     if (passDmub != 0u && (dec == RB_DAW_DEC_DROP || dec == RB_DAW_DEC_WALL)) {
@@ -10082,6 +10122,8 @@ static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t *reg_out) {
     }
 
     if (dec == RB_DAW_DEC_DROP) {
+        if (passDig2 != 0u)                                              /* 3bnd-r */
+            rbgpu_dig2_note_dropped(rb_dig2_dest_dw(reg, enc, remap), val);
         g_dal_denied++;
         return false;
     }
@@ -10125,6 +10167,11 @@ static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t *reg_out) {
     }
     if (dec == RB_DAW_DEC_REDIRECT) {
         if (reg_out) { *reg_out = use; }
+        if (passDig2 != 0u) {                                            /* 3bnd-r */
+            const uint32_t fdw = (enc == RB_DCN_ENC_BYTE) ? (use >> 2) : use;
+            if (rb_dig2_allowed(fdw))
+                rbgpu_dig2_note_passed(fdw, val, reg);
+        }
         g_dal_wrr++;
         if (g_dal_wrr <= 16)
             rbgpu_log("3dcn-e: REDIRECT write %#x -> %#x (dword %#x)",
@@ -10134,6 +10181,8 @@ static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t *reg_out) {
 
     /* RB_DAW_DEC_PASS */
     if (reg_out) { *reg_out = use; }
+    if (passDig2 != 0u && rb_dig2_allowed(dw))                           /* 3bnd-r */
+        rbgpu_dig2_note_passed(dw, val, reg);
     g_dal_passed++;
     if (passDmub != 0u && rb_daw_is_dmub_window(dw)) {          /* 3bnd-d */
         const int pubM = rb_daw_note_dmub_pass(&g_daw);
@@ -10156,8 +10205,8 @@ static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t *reg_out) {
     return true;
 }
 
-static bool rbgpu_dal_allow(uint32_t reg, uint32_t *reg_out) {
-    return rbgpu_dal_allow_enc(reg, g_dal_enc, reg_out);
+static bool rbgpu_dal_allow(uint32_t reg, uint32_t val, uint32_t *reg_out) {
+    return rbgpu_dal_allow_enc(reg, g_dal_enc, val, reg_out);
 }
 
 // The offset a READ should use. Reads are REDIRECTED and never blocked: a
@@ -10393,7 +10442,7 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
-    if (rbgpu_dal_allow(reg, &use)) {
+    if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
         orig_dal_w2_2ph(self, use, v2);
@@ -10409,7 +10458,7 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
-    if (rbgpu_dal_allow(reg, &use)) {
+    if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
         orig_dal_w4_2ph(self, use, v2, a, b);
@@ -11235,7 +11284,7 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_count("dal_w_atom", &g_dal_w_atom);
     rbgpu_dal_record(reg, val, "A", __builtin_frame_address(0));
     uint32_t use = reg;
-    if (rbgpu_dal_allow(reg, &use)) {
+    if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);           /* 3bnd-o */
         orig_dal_atomw_2pj(ctx, use, v2);
@@ -11256,7 +11305,7 @@ static void hooked_dal_biosw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_record(reg, val, "B", __builtin_frame_address(0));
     uint32_t use = reg;
     /* AmdBiosParserHelper::writeReg32 takes a byte offset before converting to dword. */
-    if (rbgpu_dal_allow_enc(reg, RB_DCN_ENC_BYTE, &use)) {
+    if (rbgpu_dal_allow_enc(reg, RB_DCN_ENC_BYTE, val, &use)) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, val, RB_DCN_ENC_BYTE, &ix);     /* 3bnd-o */
         orig_dal_biosw_2pj(ctx, use, v2);
@@ -13289,8 +13338,9 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
     // they are without the DMCUB arm (they are what keeps powerUp from hanging,
     // journal 3ext-o/q and 3nwt).
     const uint32_t dmubArmed = (g_dal_dmub && g_dal_enc != 0) ? 1u : 0u;
-    const uint32_t waitRouteWant = static_cast<uint32_t>(rb_daw_need_wait_route_dmub(
-        armed, g_dal_pass ? 1u : 0u, g_dal_aux2 ? 1u : 0u, dmubArmed, g_dal_enc));
+    const uint32_t dig2Armed = (g_dal_dig2 && g_dal_enc != 0) ? 1u : 0u;      /* 3bnd-r */
+    const uint32_t waitRouteWant = static_cast<uint32_t>(rb_daw_need_wait_route_full(
+        armed, g_dal_pass ? 1u : 0u, g_dal_aux2 ? 1u : 0u, dmubArmed, dig2Armed, g_dal_enc));
     g_nwt_on = armed;
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     const uint32_t textOk =
@@ -13416,6 +13466,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         g_dal_pass = false;
         g_dal_aux2 = false;
         g_dal_dmub = false;                                        /* 3bnd-d */
+        g_dal_dig2 = false;                                        /* 3bnd-r */
         g_dmubw_on = false;                                        /* 3bnd-o */
         g_dal_remap = false;
         g_dalfb_real = false;
@@ -14684,6 +14735,7 @@ void RGPU::init() {
     g_dal_pass = checkKernelArgument("-rbgpudalpass");
     g_dal_aux2 = g_dal_on && checkKernelArgument("-rbgpudalaux2");
     g_dal_dmub = g_dal_on && checkKernelArgument("-rbgpudaldmub");   /* 3bnd-d */
+    g_dal_dig2 = g_dal_on && checkKernelArgument("-rbgpudaldig2");   /* 3bnd-r */
     rbgpu_log("3bnd-d: DMCUB write pass-through %s (named DMCUB_* only; "
               "-rbgpudaldmub)", g_dal_dmub ? "requested" : "off");
     /* 3bnd-o: only with -rbgpudaldmub. The hold (rbgpu_dmub_hold_wanted) needs
@@ -14725,6 +14777,17 @@ void RGPU::init() {
         g_dal_dmub = false;
         g_dmubw_on = false;                                        /* 3bnd-o */
     }
+    if (g_dal_dig2 && g_dal_enc == 0) {                            /* 3bnd-r */
+        rbgpu_log("3bnd-r: -rbgpudaldig2 REFUSED - rbgpudalenc= is not set, so "
+                  "DIG2/DP2 writes stay DROPPED.");
+        rbgpu_diag_set_num("dal_dig2_refused", 1);
+        g_dal_dig2 = false;
+    }
+    rbgpu_diag_set_num("dig2_armed", (g_dal_dig2 && g_dal_enc) ? 1u : 0u);
+    rbgpu_log("3bnd-r: DIG2/DP2 write pass-through %s (allowlist %u registers; "
+              "-rbgpudaldig2)",
+              (g_dal_dig2 && g_dal_enc) ? "ARMED" : "off",
+              (unsigned)RB_DIG2_ALLOW_COUNT);
     rbgpu_diag_set_num("dmub_armed", (g_dal_dmub && g_dal_enc) ? 1u : 0u);
     rbgpu_diag_set_num("dal_pass", (g_dal_pass && g_dal_enc) ? g_dal_enc : 0);
     rbgpu_log("2pm: selective pass-through %s (absdeny list %u offsets)",

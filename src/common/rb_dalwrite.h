@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include "rb_dcn_addr.h"
+#include "rb_dig2_allow.h"   /* 3bnd-r: DIG2 / DP2 allowlist */
 
 /* Always-on write safety wall reason codes. */
 #define RB_DAW_WALL_NONE  0u
@@ -251,13 +252,95 @@ static inline uint32_t rb_dmub_live_advanced(uint32_t have_prev, uint32_t prev, 
     return (have_prev != 0 && prev != now) ? 1u : 0u;
 }
 
+/* 3bnd-r: -rbgpudaldig2. The DIG2 / DP2 allowlist (src/common/rb_dig2_allow.h,
+ * generated from dcn_3_1_2_offset.h by tools/re/dig2_allow_gen.py). Input is an
+ * absolute BAR5 dword that is already a 3.1.2 destination. */
+static inline int rb_dig2_allowed(uint32_t dw)
+{
+    uint32_t lo = 0u, hi = RB_DIG2_ALLOW_COUNT;
+
+    while (lo < hi) {
+        const uint32_t mid = lo + ((hi - lo) / 2u);
+        const uint32_t key = rb_dig2_allow_tbl[mid];
+        if (key == dw)
+            return 1;
+        if (key < dw) { lo = mid + 1u; } else { hi = mid; }
+    }
+    return 0;
+}
+
+/* 1 if rb_dig2_allow_tbl is sorted strictly ascending. Takes the table so the
+ * hosttest can feed it a broken one (rule 48). */
+static inline int rb_dig2_allow_sorted(const uint32_t *tbl, uint32_t count)
+{
+    uint32_t i;
+    if (!tbl || count == 0u)
+        return 0;
+    for (i = 1u; i < count; i++) {
+        if (tbl[i] <= tbl[i - 1u])
+            return 0;
+    }
+    return 1;
+}
+
+/* 3bnd-r: the verdict for a DIG2/DP2 candidate whose FINAL destination is
+ * `dest`. `allow` is the allowlist answer for `dest`; `moved` says the
+ * translation moved the write. A walled destination is WALL, never PASS. */
+static inline uint32_t rb_daw_dig2_verdict(uint32_t dest, int allow, int moved,
+                                           uint32_t *wall_reason)
+{
+    uint32_t wr;
+
+    if (!allow)
+        return RB_DAW_DEC_DROP;
+    wr = rb_daw_wall_reason(dest);
+    if (wr != RB_DAW_WALL_NONE) {
+        if (wall_reason) { *wall_reason = wr; }
+        return RB_DAW_DEC_WALL;
+    }
+    return moved ? RB_DAW_DEC_REDIRECT : RB_DAW_DEC_PASS;
+}
+
+/* 3bnd-r: the DIG2/DP2 route. Only reached with pass_all == 0, after the source
+ * walls. The destination is the remap target when -rbgpudalremap is on, the
+ * source otherwise. A destination the translation refuses (BLOCK: a denied
+ * Navi21 offset with no 3.1.2 home) is never looked up in the allowlist, so a
+ * Navi21 address that happens to equal an allowed 3.1.2 one cannot slip
+ * through. Every non-pass outcome is DROP here, as the pass_all==0 path always
+ * was. `dw` is the source dword. */
+static inline uint32_t rb_daw_dig2_route(uint32_t arg, uint32_t enc, uint32_t dw,
+                                         uint32_t remap, uint32_t *out,
+                                         uint32_t *wall_reason)
+{
+    uint32_t act, dest;
+    int moved = 0;
+
+    if (remap != 0u) {
+        act = rb_dcn_dal_action_enc(arg, enc, out);
+        if (act == RB_DCN_ACT_UNTRANSLATABLE)
+            return RB_DAW_DEC_UNTRANSLATABLE;
+        if (act == RB_DCN_ACT_BLOCK)
+            return RB_DAW_DEC_DROP;
+        dest = (enc == RB_DCN_ENC_BYTE) ? (*out >> 2) : *out;
+        moved = (act == RB_DCN_ACT_REDIRECT) ? 1 : 0;
+    } else {
+        if (out) { *out = arg; }
+        if (rb_dcn_abs_is_denied(dw))
+            return RB_DAW_DEC_DROP;
+        dest = dw;
+    }
+    return rb_daw_dig2_verdict(dest, rb_dig2_allowed(dest), moved, wall_reason);
+}
+
 /* Decide what to do with one DAL write (`arg`, encoded per `enc`).
  * `*out` is always written (re-encoded destination on REDIRECT, unchanged input
  * on all other outcomes). `*wall_reason` is always initialized to NONE or the
- * non-zero RB_DAW_WALL_* code when returning RB_DAW_DEC_WALL. */
-static inline uint32_t rb_daw_decide_dmub(uint32_t arg, uint32_t enc,
+ * non-zero RB_DAW_WALL_* code when returning RB_DAW_DEC_WALL.
+ * 3bnd-r: `pass_dig2` opens the DIG2/DP2 allowlist on the pass_all==0 path. */
+static inline uint32_t rb_daw_decide_full(uint32_t arg, uint32_t enc,
                                           uint32_t pass_all, uint32_t pass_aux2,
-                                          uint32_t pass_dmub, uint32_t remap,
+                                          uint32_t pass_dmub, uint32_t pass_dig2,
+                                          uint32_t remap,
                                           uint32_t *out, uint32_t *wall_reason)
 {
     uint32_t dw, wr, act;
@@ -265,13 +348,13 @@ static inline uint32_t rb_daw_decide_dmub(uint32_t arg, uint32_t enc,
     if (out) { *out = arg; }
     if (wall_reason) { *wall_reason = RB_DAW_WALL_NONE; }
 
-    if (pass_all == 0u && pass_aux2 == 0u && pass_dmub == 0u)
+    if (pass_all == 0u && pass_aux2 == 0u && pass_dmub == 0u && pass_dig2 == 0u)
         return RB_DAW_DEC_DROP;
 
     /* 3bnd-d: the DMCUB arm ALONE. Only a named DMCUB_* register passes; every
      * other write is DROPPED, walled or not, exactly as with no arm at all, so
      * the PHY and panel walls cannot change the label of a dropped write here. */
-    if (pass_all == 0u && pass_aux2 == 0u) {
+    if (pass_all == 0u && pass_aux2 == 0u && pass_dig2 == 0u) {
         uint32_t dmw;
         if (enc == RB_DCN_ENC_DWORD) {
             dmw = arg;
@@ -307,7 +390,11 @@ static inline uint32_t rb_daw_decide_dmub(uint32_t arg, uint32_t enc,
     }
 
     if (pass_all == 0u) {
-        return rb_daw_is_aux2(dw) ? RB_DAW_DEC_PASS : RB_DAW_DEC_DROP;
+        if (pass_aux2 != 0u && rb_daw_is_aux2(dw))
+            return RB_DAW_DEC_PASS;
+        if (pass_dig2 != 0u)
+            return rb_daw_dig2_route(arg, enc, dw, remap, out, wall_reason);
+        return RB_DAW_DEC_DROP;
     }
 
     if (remap != 0u) {
@@ -322,6 +409,16 @@ static inline uint32_t rb_daw_decide_dmub(uint32_t arg, uint32_t enc,
     }
 
     return rb_dcn_abs_is_denied(dw) ? RB_DAW_DEC_BLOCK : RB_DAW_DEC_PASS;
+}
+
+/* The DIG2-free decision, unchanged for every existing caller. */
+static inline uint32_t rb_daw_decide_dmub(uint32_t arg, uint32_t enc,
+                                          uint32_t pass_all, uint32_t pass_aux2,
+                                          uint32_t pass_dmub, uint32_t remap,
+                                          uint32_t *out, uint32_t *wall_reason)
+{
+    return rb_daw_decide_full(arg, enc, pass_all, pass_aux2, pass_dmub, 0u,
+                              remap, out, wall_reason);
 }
 
 /* The DMCUB-free decision, unchanged for every existing caller. */
@@ -382,27 +479,39 @@ static inline int rb_daw_need_wait_route(uint32_t nowait_armed,
  * its stop poll, so a short-circuited wait lets it restart before stopping).
  * With the DMCUB arm and no nowait arm the route passes every other wait
  * straight through to the original, which is stock behaviour. */
+static inline int rb_daw_need_wait_route_full(uint32_t nowait_armed,
+                                              uint32_t pass_all,
+                                              uint32_t pass_aux2,
+                                              uint32_t pass_dmub,
+                                              uint32_t pass_dig2,
+                                              uint32_t enc)
+{
+    if (enc == RB_DCN_ENC_NONE)
+        return 0;
+    /* 3bnd-r: an allowed DIG2/DP2 wait (link training polls) runs for real too. */
+    if (pass_dmub != 0u || pass_dig2 != 0u)
+        return 1;
+    return rb_daw_need_wait_route(nowait_armed, pass_all, pass_aux2, enc);
+}
+
 static inline int rb_daw_need_wait_route_dmub(uint32_t nowait_armed,
                                               uint32_t pass_all,
                                               uint32_t pass_aux2,
                                               uint32_t pass_dmub,
                                               uint32_t enc)
 {
-    if (enc == RB_DCN_ENC_NONE)
-        return 0;
-    if (pass_dmub != 0u)
-        return 1;
-    return rb_daw_need_wait_route(nowait_armed, pass_all, pass_aux2, enc);
+    return rb_daw_need_wait_route_full(nowait_armed, pass_all, pass_aux2,
+                                       pass_dmub, 0u, enc);
 }
 
 /* Decide whether generic_reg_wait(arg) should run for real instead of
  * returning early under -rbgpudalnowait. Returns 1 ONLY when a write to `arg`
  * is allowed to reach hardware under the current policy (PASS or REDIRECT);
  * walled, dropped, blocked and untranslatable registers stay short-circuited. */
-static inline int rb_daw_should_wait_dmub(uint32_t arg, uint32_t enc,
+static inline int rb_daw_should_wait_full(uint32_t arg, uint32_t enc,
                                           uint32_t pass_all, uint32_t pass_aux2,
-                                          uint32_t pass_dmub, uint32_t remap,
-                                          uint32_t *dw_out)
+                                          uint32_t pass_dmub, uint32_t pass_dig2,
+                                          uint32_t remap, uint32_t *dw_out)
 {
     uint32_t out = 0u, wr = RB_DAW_WALL_NONE;
     uint32_t dec;
@@ -416,9 +525,18 @@ static inline int rb_daw_should_wait_dmub(uint32_t arg, uint32_t enc,
     } else {
         return 0;
     }
-    dec = rb_daw_decide_dmub(arg, enc, pass_all, pass_aux2, pass_dmub, remap,
-                             &out, &wr);
+    dec = rb_daw_decide_full(arg, enc, pass_all, pass_aux2, pass_dmub, pass_dig2,
+                             remap, &out, &wr);
     return (dec == RB_DAW_DEC_PASS || dec == RB_DAW_DEC_REDIRECT) ? 1 : 0;
+}
+
+static inline int rb_daw_should_wait_dmub(uint32_t arg, uint32_t enc,
+                                          uint32_t pass_all, uint32_t pass_aux2,
+                                          uint32_t pass_dmub, uint32_t remap,
+                                          uint32_t *dw_out)
+{
+    return rb_daw_should_wait_full(arg, enc, pass_all, pass_aux2, pass_dmub, 0u,
+                                   remap, dw_out);
 }
 
 /* Unchanged for every existing caller: the DMCUB arm is off. */

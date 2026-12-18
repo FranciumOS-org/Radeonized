@@ -142,6 +142,7 @@ External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
   (`rb_dmubfilter.h`; dial `dmubwdial allow <mask>`). Boot 682: firmware ran the
   commands, internal panel went fully dark, cause unknown. Filter not yet run.
 - `-rbgpudalbind`: monitor attaches to Apple fb1.
+- `-rbgpudaldig2` (3bnd-r, needs `rbgpudalenc=`): DAL writes whose final destination is a DIG2_/DP2_ register of 3.1.2 pass (`src/common/rb_dig2_allow.h`). Readouts `RBDIG2Pass`, `RBDIG2Drop`.
 - `-rbgpuhevc` hardware HEVC · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.
 - Other `-rbgpufb*` experiment args: see the long card (git) or grep the journal.
