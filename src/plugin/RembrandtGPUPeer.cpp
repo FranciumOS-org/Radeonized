@@ -131,6 +131,7 @@ extern uint64_t g_guard_calls;
  * called from the periodic refresh because the vblank must not take a lock. */
 extern bool rbgpu_retire_from_vbl_2zd(uint64_t vbl_period_ns);
 extern void rbgpu_retire_publish_2zd(void);
+extern void rbgpu_dmub_refresh(void);   /* 3bnd-f: DMCUB release retry + bounded samples */
 /* 2CF: occasions per vblank period, defined beside the arm that uses it. */
 extern void     rbgpu_retire_sub_set_2CF(uint32_t want);
 extern uint32_t rbgpu_retire_sub_get_2CF(void);
@@ -3608,6 +3609,8 @@ void RembrandtGPUPeer::performRefreshDiag() {
      * IOLock is not recursive - publishing from inside here would deadlock
      * the refresh thread_call on its own lock. */
     rbgpu_retire_publish_2zd();
+    /* 3bnd-f: the bounded DMCUB sampler and release retry, also before the lock. */
+    rbgpu_dmub_refresh();
     /* 2CB: and retry the Metal name here, for the same reason and with the
      * same lock discipline. `handlePostRegister` can run before the register
      * aperture is up, and the derivation deliberately does not latch that

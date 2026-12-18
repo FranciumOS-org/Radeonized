@@ -149,6 +149,96 @@ static inline int rb_dmub_readback_ok(uint32_t cntl2_after)
     return (cntl2_after & RB_DMUB_CNTL2_SOFT_RESET) == 0u ? 1 : 0;
 }
 
+/* 3bnd-f: the release can run from ANY route that carries the DMCUB_CNTL
+ * enable write. Every route is published, because a route that says nothing
+ * is indistinguishable from one that was never taken (rule 14).
+ *
+ * The register-access object is the one `this` of AmdRegisterAccess::writeReg32
+ * (2- and 4-arg) and readValidateReg32, which are all methods of the SAME
+ * class, so one captured object serves all three. The atom and BIOS routes
+ * are different classes (AmdDalHelper, AmdBiosParserHelper) and never supply
+ * it. Their OFFSET units are the accessor's units, `enc` of the gate, not the
+ * units of the route that carried the write: a BIOS write arrives as a byte
+ * offset, and the accessor it would be read back through takes dwords. */
+#define RB_DMUB_ROUTE_NONE   0xffffffffu /* no enable write seen yet           */
+#define RB_DMUB_ROUTE_W2     2u          /* AmdRegisterAccess::writeReg32 2-arg */
+#define RB_DMUB_ROUTE_W4     4u          /* AmdRegisterAccess::writeReg32 4-arg */
+#define RB_DMUB_ROUTE_ATOM   6u          /* AmdDalHelper::dalAtomWriteRegister32 */
+#define RB_DMUB_ROUTE_BIOS   8u          /* AmdBiosParserHelper::writeReg32      */
+
+/* Published wherever a value was never read: a seed must not look like a
+ * reading. Also the rejected-arg sentinel (unknown units). */
+#define RB_DMUB_UNREAD       0xffffffffu
+#define RB_DMUB_ARG_BAD      0xffffffffu
+
+/* Self capture. Floors: rule 19 (kalloc'd objects and kext symbols). */
+#define RB_DMUB_SELF_FLOOR   0xffffff8000000000ull
+#define RB_DMUB_VT_FLOOR     0xffffff7f80000000ull
+#define RB_DMUB_VT_CEIL      0xffffff8000000000ull
+#define RB_DMUB_SELF_NONE    0u  /* never captured                          */
+#define RB_DMUB_SELF_NULL    1u  /* NULL self                               */
+#define RB_DMUB_SELF_HEAP    2u  /* below the kalloc floor or misaligned    */
+#define RB_DMUB_SELF_VT      3u  /* vtable word not inside the kext band    */
+#define RB_DMUB_SELF_OK      4u  /* captured                                */
+#define RB_DMUB_SELF_GONE    5u  /* vtable word changed since capture       */
+
+/* Bounds. A retry is one release attempt; a sample is one periodic read set. */
+#define RB_DMUB_RETRY_MAX    64u
+#define RB_DMUB_SAMPLE_MAX   32u
+
+/* Arg for one DMCUB register in the accessor's units. Only the two real units
+ * are answered; NONE (or an unknown value) is RB_DMUB_ARG_BAD, never a dword. */
+static inline uint32_t rb_dmub_arg(uint32_t abs_dw, uint32_t enc)
+{
+    if (enc == RB_DCN_ENC_DWORD)
+        return abs_dw;
+    if (enc == RB_DCN_ENC_BYTE)
+        return abs_dw << 2;
+    return RB_DMUB_ARG_BAD;
+}
+
+/* Why a captured object is or is not usable. The vtable word is read by the
+ * caller only after the self floor and alignment hold, so `vt` is 0 when it
+ * was not read. */
+static inline uint32_t rb_dmub_self_why(uint64_t self, uint64_t vt)
+{
+    if (self == 0u)
+        return RB_DMUB_SELF_NULL;
+    if (self < RB_DMUB_SELF_FLOOR || (self & 7u) != 0u)
+        return RB_DMUB_SELF_HEAP;
+    if (vt < RB_DMUB_VT_FLOOR || vt >= RB_DMUB_VT_CEIL)
+        return RB_DMUB_SELF_VT;
+    return RB_DMUB_SELF_OK;
+}
+
+/* Before every use: the object's vtable word must still be the one captured.
+ * A captured vtable of 0 never matches. */
+static inline int rb_dmub_self_still(uint64_t vt_now, uint64_t vt_captured)
+{
+    return (vt_captured != 0u && vt_now == vt_captured) ? 1 : 0;
+}
+
+/* The value to publish for a CNTL2 reading: the value only if it was read. */
+static inline uint32_t rb_dmub_cntl2_publish(uint32_t read_ok, uint32_t value)
+{
+    return read_ok ? value : RB_DMUB_UNREAD;
+}
+
+/* One retry of a release that found no usable self. Runs only while the last
+ * CNTL value still carries ENABLE, and stops at RB_DMUB_RETRY_MAX attempts. */
+static inline int rb_dmub_retry_go(uint32_t pending, uint32_t enable_last,
+                                   uint32_t have_self, uint32_t retries)
+{
+    return (pending != 0u && enable_last != 0u && have_self != 0u &&
+            retries < RB_DMUB_RETRY_MAX) ? 1 : 0;
+}
+
+/* One more periodic sample while the budget lasts. */
+static inline int rb_dmub_sample_due(uint32_t samples)
+{
+    return samples < RB_DMUB_SAMPLE_MAX ? 1 : 0;
+}
+
 /* Decide what to do with one DAL write (`arg`, encoded per `enc`).
  * `*out` is always written (re-encoded destination on REDIRECT, unchanged input
  * on all other outcomes). `*wall_reason` is always initialized to NONE or the
@@ -257,6 +347,7 @@ typedef struct {
     uint32_t dmub_c2_before;  /* DMCUB_CNTL2 read before the release        */
     uint32_t dmub_c2_after;   /* DMCUB_CNTL2 read after the release         */
     uint32_t dmub_rel_status; /* RB_DMUB_REL_*                              */
+    uint32_t dmub_c2_read_ok; /* 1 once DMCUB_CNTL2 has been read (3bnd-f)  */
 } rb_daw_state_t;
 
 static inline int rb_daw_publish_due(uint64_t count)

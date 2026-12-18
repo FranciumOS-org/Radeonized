@@ -406,6 +406,62 @@ static void case_dmub_release(void) {
        "bit positions match sh_mask (CNTL2 bit 0, CNTL bit 16)");
 }
 
+/* 3bnd-f: the release on any route. Units, the self check, the retry bound and
+ * the publish sentinel are all pure; the plugin only supplies the values. */
+static void case_dmub_route_self(void) {
+    /* Accessor units follow the gate, not the route that carried the write. */
+    ck(rb_dmub_arg(0x36c0u, RB_DCN_ENC_DWORD) == 0x36c0u, "arg: dword unit is the dword");
+    ck(rb_dmub_arg(0x36c0u, RB_DCN_ENC_BYTE) == 0xdb00u, "arg: byte unit is the dword x4 (0x36c0 -> 0xdb00)");
+    ck(rb_dmub_arg(0x36c0u, RB_DCN_ENC_NONE) == RB_DMUB_ARG_BAD, "arg: no units is BAD, not a dword");
+    ck(rb_dmub_arg(0x36c0u, 7u) == RB_DMUB_ARG_BAD, "arg: unknown units is BAD");
+
+    /* Self: the floor, alignment and the kext band for the vtable word. */
+    ck(rb_dmub_self_why(0u, 0u) == RB_DMUB_SELF_NULL, "self: NULL");
+    ck(rb_dmub_self_why(0xffffff7f80001000ull, 0xffffff7f80002000ull) == RB_DMUB_SELF_HEAP,
+       "self: below the kalloc floor");
+    ck(rb_dmub_self_why(0xffffff8000001005ull, 0xffffff7f80002000ull) == RB_DMUB_SELF_HEAP,
+       "self: misaligned");
+    ck(rb_dmub_self_why(0xffffff8000001000ull, 0u) == RB_DMUB_SELF_VT,
+       "self: vtable word zero is not a kext symbol");
+    ck(rb_dmub_self_why(0xffffff8000001000ull, 0xffffff7f7fffffffull) == RB_DMUB_SELF_VT,
+       "self: vtable just below the kext band");
+    ck(rb_dmub_self_why(0xffffff8000001000ull, 0xffffff8000000000ull) == RB_DMUB_SELF_VT,
+       "self: vtable at the band ceiling");
+    ck(rb_dmub_self_why(0xffffff8000001000ull, 0xffffff7f80002000ull) == RB_DMUB_SELF_OK,
+       "self: a valid object and vtable");
+    ck(rb_dmub_self_still(0xffffff7f80002000ull, 0xffffff7f80002000ull) == 1,
+       "self: unchanged vtable is still live");
+    ck(rb_dmub_self_still(0xffffff7f80003000ull, 0xffffff7f80002000ull) == 0,
+       "self: changed vtable is GONE");
+    ck(rb_dmub_self_still(0u, 0u) == 0, "self: an uncaptured vtable never matches");
+
+    /* CNTL2 publishes the sentinel unless it was read. */
+    ck(rb_dmub_cntl2_publish(0u, 0u) == RB_DMUB_UNREAD, "cntl2: unread publishes 0xffffffff");
+    ck(rb_dmub_cntl2_publish(0u, 1u) == RB_DMUB_UNREAD, "cntl2: unread ignores the seed");
+    ck(rb_dmub_cntl2_publish(1u, 0u) == 0u, "cntl2: a read zero is a zero");
+    ck(rb_dmub_cntl2_publish(1u, 5u) == 5u, "cntl2: a read value is kept");
+
+    /* Retry: pending, ENABLE still last, a self, and under the bound. */
+    ck(rb_dmub_retry_go(1u, 1u, 1u, 0u) == 1, "retry: all terms present");
+    ck(rb_dmub_retry_go(1u, 1u, 1u, RB_DMUB_RETRY_MAX - 1u) == 1, "retry: last allowed attempt");
+    ck(rb_dmub_retry_go(1u, 1u, 1u, RB_DMUB_RETRY_MAX) == 0, "retry: bound is a hard stop");
+    ck(rb_dmub_retry_go(0u, 1u, 1u, 0u) == 0, "retry: not pending, no attempt");
+    ck(rb_dmub_retry_go(1u, 0u, 1u, 0u) == 0, "retry: ENABLE not last, no attempt");
+    ck(rb_dmub_retry_go(1u, 1u, 0u, 0u) == 0, "retry: no self, no attempt");
+
+    /* Samples: the budget is a hard stop. */
+    ck(rb_dmub_sample_due(0u) == 1 && rb_dmub_sample_due(RB_DMUB_SAMPLE_MAX - 1u) == 1,
+       "sample: inside the budget");
+    ck(rb_dmub_sample_due(RB_DMUB_SAMPLE_MAX) == 0, "sample: budget is a hard stop");
+
+    /* Route numbers are distinct, nonzero, and not the NONE sentinel. */
+    ck(RB_DMUB_ROUTE_W2 != RB_DMUB_ROUTE_W4 && RB_DMUB_ROUTE_W4 != RB_DMUB_ROUTE_ATOM &&
+       RB_DMUB_ROUTE_ATOM != RB_DMUB_ROUTE_BIOS && RB_DMUB_ROUTE_BIOS != RB_DMUB_ROUTE_W2,
+       "routes: four distinct values");
+    ck(RB_DMUB_ROUTE_NONE != RB_DMUB_ROUTE_W2 && RB_DMUB_ROUTE_NONE != RB_DMUB_ROUTE_BIOS,
+       "routes: NONE is not a route");
+}
+
 static void case_dmub_counters(void) {
     rb_daw_state_t st;
     memset(&st, 0, sizeof st);
@@ -494,6 +550,7 @@ int dalwrite_tests(void) {
     case_dmub_allowlist();
     case_dmub_decide();
     case_dmub_release();
+    case_dmub_route_self();
     case_dmub_counters();
     case_dmub_wait();
     case_dmub_wait_invariance();
