@@ -7,6 +7,7 @@
 #include <mach/vm_map.h>
 #include <sys/proc.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>  /* 3bnd-ak: the controller class lookup */
 #include <pexpert/pexpert.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -13868,9 +13869,19 @@ static uint32_t g_dls_calls  = 0u;
  * the dial is disarmed, so a disarmed boot publishes no dls_src keys. */
 static struct rb_dls_cap g_dls_cap;
 
+/* 3bnd-ak: the last pointer the pointer rule refused, raw. */
+static void rbgpu_dls_publish_rej(void) {
+    rbgpu_diag_set_num("dls_rej_n",   g_dls_cap.rej_n);
+    rbgpu_diag_set_num("dls_rej_src", g_dls_cap.rej_src);
+    rbgpu_diag_set_num("dls_raw_ptr", g_dls_cap.rej_ptr);
+}
+
 static void rbgpu_dls_offer(uint32_t src, void *ctrl) {
     if (!g_dls_armed) { return; }
-    if (!rb_dls_offer(&g_dls_cap, src, reinterpret_cast<uint64_t>(ctrl))) { return; }
+    if (!rb_dls_offer(&g_dls_cap, src, reinterpret_cast<uint64_t>(ctrl))) {
+        rbgpu_dls_publish_rej();                                  /* 3bnd-ak */
+        return;
+    }
     rbgpu_diag_set_num("dls_src",          g_dls_cap.src);
     rbgpu_diag_set_num("dls_src_mask",     g_dls_cap.mask);
     rbgpu_diag_set_num("dls_src_conflict", g_dls_cap.conflict);
@@ -13884,6 +13895,21 @@ static bool hooked_dls_init(void *parser, void *ctrl) {
     const bool ok = orig_dls_init(parser, ctrl);
     if (ok) { rbgpu_dls_offer(RB_DLS_SRC_INITWITH, ctrl); }
     return ok;
+}
+
+/* 3bnd-ak: the controller from the registry, for a boot where no creator offered
+ * it. Returns a retained object (the caller releases it) or null. Never called
+ * from a hook: matching takes locks and allocates. */
+static IOService *rbgpu_dls_copy_ctrl(void) {
+    OSDictionary *match = IOService::serviceMatching(RB_DLS_CTRL_CLASS);
+    if (!match) { return nullptr; }
+    IOService *svc = IOService::copyMatchingService(match);
+    match->release();
+    if (svc && strcmp(svc->getMetaClass()->getClassName(), RB_DLS_CTRL_CLASS) != 0) {
+        svc->release();
+        svc = nullptr;
+    }
+    return svc;
 }
 
 /* The prologue at the computed address, after both ends are in kext text. */
@@ -13931,7 +13957,7 @@ static uint32_t rbgpu_dls_slot_is_fn(void *srv) {
 static void rbgpu_dls_publish_links(uint64_t dc, uint32_t dcOk, uint32_t count) {
     char k[40];
     for (uint32_t i = 0u; i < RB_DLS_MAX_LINKS_PUB; i++) {
-        uint32_t ok = 0u, lanes = 0u, rate = 0u, plane = 0u, prate = 0u;
+        uint32_t ok = 0u, lanes = 0u, rate = 0u, plane = 0u, prate = 0u, type = 0u, sig = 0u;
         if (dcOk && i < count) {
             const uint64_t lp = *reinterpret_cast<const uint64_t *>(dc + RB_DLS_DC_LINKS_OFF + 8u * i);
             if (rb_dls_ptr_ok(lp)) {
@@ -13940,6 +13966,8 @@ static void rbgpu_dls_publish_links(uint64_t dc, uint32_t dcOk, uint32_t count) 
                 rate  = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_CAP_RATE);
                 plane = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_PREF_LANES);
                 prate = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_PREF_RATE);
+                type  = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_TYPE_OFF);
+                sig   = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_SIG_OFF);
             }
         }
         snprintf(k, sizeof(k), "dls_l%u_ptr", i);   rbgpu_diag_set_num(k, ok);
@@ -13947,6 +13975,8 @@ static void rbgpu_dls_publish_links(uint64_t dc, uint32_t dcOk, uint32_t count) 
         snprintf(k, sizeof(k), "dls_l%u_rate", i);  rbgpu_diag_set_num(k, rate);
         snprintf(k, sizeof(k), "dls_l%u_plane", i); rbgpu_diag_set_num(k, plane);
         snprintf(k, sizeof(k), "dls_l%u_prate", i); rbgpu_diag_set_num(k, prate);
+        snprintf(k, sizeof(k), "dls_l%u_type", i);  rbgpu_diag_set_num(k, type);
+        snprintf(k, sizeof(k), "dls_l%u_sig", i);   rbgpu_diag_set_num(k, sig);
     }
     rbgpu_diag_set_num("dls_dc_ok", dcOk);
     rbgpu_diag_set_num("dls_count", (dcOk && count < 255u) ? count : 0u);
@@ -13970,6 +14000,8 @@ static void rbgpu_dls_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("dls_src",     RB_DLS_SRC_NONE);
     rbgpu_diag_set_num("dls_src_mask", 0);
     rbgpu_diag_set_num("dls_src_conflict", 0);
+    rbgpu_diag_set_num("dls_svc",     0);
+    rbgpu_dls_publish_rej();
     rbgpu_diag_set_num("dls_cs",      RB_DLS_CS_NONE); /* chain stage reached; 0 = chain good */
     rbgpu_diag_set_num("dls_calls",   0);
     rbgpu_diag_set_num("dls_verdict", RB_DLS_V_UNSET);
@@ -14031,11 +14063,29 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
     memset(&in, 0, sizeof(in));
     in.op = op; in.armed = g_dls_armed ? 1u : 0u; in.osOk = g_dls_osok;
     in.idx = link; in.lanes = lanes; in.rate = rate;
-    in.ctrlOk = rb_dls_ptr_ok(g_dls_cap.ctrl) ? 1u : 0u;
+    /* 3bnd-ak: no creator offered the controller, so ask the registry. The
+     * reference is held over every use below and released at the end. */
+    uint64_t ctrl = g_dls_cap.ctrl;
+    IOService *svc = nullptr;
+    if (ctrl == 0u && g_dls_armed && g_dls_osok) {
+        svc = rbgpu_dls_copy_ctrl();
+        const uint64_t p = reinterpret_cast<uint64_t>(svc);
+        rbgpu_diag_set_num("dls_svc", svc ? 1 : 0);
+        if (rb_dls_ptr_ok(p)) {
+            ctrl = p;
+            rbgpu_diag_set_num("dls_src", RB_DLS_SRC_SVC);
+        } else if (p != 0u) {
+            g_dls_cap.rej_n++;
+            g_dls_cap.rej_src = RB_DLS_SRC_SVC;
+            g_dls_cap.rej_ptr = p;
+        }
+    }
+    rbgpu_dls_publish_rej();
+    in.ctrlOk = rb_dls_ptr_ok(ctrl) ? 1u : 0u;
 
     void *srv = nullptr;
     uint32_t stage = RB_DLS_CS_OK;
-    in.chainOk = in.ctrlOk ? rbgpu_dls_chain(reinterpret_cast<void *>(g_dls_cap.ctrl), &srv, &stage) : 0u;
+    in.chainOk = in.ctrlOk ? rbgpu_dls_chain(reinterpret_cast<void *>(ctrl), &srv, &stage) : 0u;
     in.chainStage = in.chainOk ? RB_DLS_CS_OK : stage;
     rbgpu_diag_set_num("dls_cs", in.chainStage);
     uint64_t dc = 0u;
@@ -14050,6 +14100,9 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
         if (link < count) {
             const uint64_t lp = *reinterpret_cast<const uint64_t *>(dc + RB_DLS_DC_LINKS_OFF + 8u * link);
             in.linkPtrOk = rb_dls_ptr_ok(lp) ? 1u : 0u;
+            if (in.linkPtrOk) {
+                in.linkSig = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_SIG_OFF);
+            }
         }
     }
     in.fnTextOk   = (g_dls_fn != 0u && rb_dls_text_ok(g_dls_fn)) ? 1u : 0u;
@@ -14074,6 +14127,7 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
     }
     rbgpu_dls_publish_links(dc, in.dcOk, count);
     rbgpu_diag_set_num("dls_verdict", verdict);
+    if (svc) { svc->release(); }
     rbgpu_log("3dls: op %u link %u lanes %u rate %#x -> verdict %u rc %#x (count %u)",
               op, link, lanes, rate, verdict, rc, count);
     return verdict;

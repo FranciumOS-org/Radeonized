@@ -41,6 +41,7 @@
  *   C1 cfg bytes: rate LE at +4, lanes byte at +0xc, flags 0, the rest zero
  *   A1 anchor-relative address: anchor + delta is the verified VA
  *   K1 pointer rule: kalloc band only, aligned, nonzero
+ *   P15 set/clear refuse eDP and LVDS   P16 set/clear refuse any non-DP signal
  */
 #ifndef RB_DPLINKSET_H
 #define RB_DPLINKSET_H
@@ -68,6 +69,24 @@
                                           the qword at +0x70, so rate is +0x74  */
 #define RB_DLS_LINK_PREF_LANES 0x9cu   /* preferred lt settings, lane (dword)   */
 #define RB_DLS_LINK_PREF_RATE  0xa0u   /* preferred lt settings, rate (dword)   */
+/* 3bnd-ak: dc_link (the object in dc->links[], not Apple's AmdLink class).
+ * +0x34 is the connection type the callee tests (0 = nothing connected), +0x38 is
+ * the connector signal. 25G342 compares +0x38 of a dc->links[] element with 0x80
+ * (eDP) at 38 sites and with 0x20 (DP) at 6, the loops that find the panel
+ * (e.g. VA 0xc049b8b). Values are Linux's enum signal_type. */
+#define RB_DLS_LINK_TYPE_OFF   0x34u
+#define RB_DLS_LINK_SIG_OFF    0x38u
+#define RB_DLS_SIG_LVDS        0x08u
+#define RB_DLS_SIG_DP          0x20u
+#define RB_DLS_SIG_DP_MST      0x40u
+#define RB_DLS_SIG_EDP         0x80u
+
+/* 3bnd-ak: the controller, by class name, when no creator offered it. 25G342:
+ * AmdRadeonControllerNavi21::createControllerServices (bf5e7de) hands its own
+ * `this` unadjusted to every creator, and IAmdRadeonController derives from
+ * IOService (MetaClass size 0x98 = IOService 0x88 + two interface vptrs), so the
+ * IOService the registry returns is that same pointer. */
+#define RB_DLS_CTRL_CLASS      "AMDRadeonX6000_AmdRadeonControllerNavi21"
 
 #define RB_DLS_CFG_BYTES       0x40u   /* the cfg we build; the callee reads 0x2a */
 #define RB_DLS_CFG_RATE_OFF    0x4u
@@ -109,6 +128,9 @@
 #define RB_DLS_V_X_VT          22u     /* X's vtable is outside the kext band         */
 #define RB_DLS_V_X_SLOT        23u     /* X->vt[0x120] is not kext text (getDal)      */
 #define RB_DLS_V_SRV_PTR       24u     /* srv = X->getDal() is not a sane pointer     */
+/* 3bnd-ak: the link identity, from AmdLink::initializeLink (25G342). */
+#define RB_DLS_V_PANEL         25u     /* P15: the internal panel link (eDP/LVDS); refused  */
+#define RB_DLS_V_NOT_DP        26u     /* P16: the signal is not DP, so set/clear refuse    */
 
 /* 3bnd-aj: the chain stage, reported by the reader. 0 means the chain is good. */
 #define RB_DLS_CS_OK           0u
@@ -137,7 +159,8 @@
 #define RB_DLS_SRC_MCIL        6u      /* AmdMCILHelper::createMCILHelper             */
 #define RB_DLS_SRC_GSM         7u      /* AmdGpuStatusMonitor::createGpuStatusMonitor */
 #define RB_DLS_SRC_DAL         8u      /* AmdDalHelper::createDalHelper               */
-#define RB_DLS_SRC_N           9u
+#define RB_DLS_SRC_SVC         9u      /* IOService class match, verified by vtable (3bnd-ak) */
+#define RB_DLS_SRC_N           10u
 
 /* The 24 bytes at setPreferredDpLinkSettings in 25G342:
  *   push rbp; mov rsp,rbp; push r15; push r14; push r12; push rbx;
@@ -162,6 +185,7 @@ struct rb_dls_in {
     uint32_t linkCount;
     uint32_t idx;
     uint32_t linkPtrOk;    /* dc->links[idx] pointer-sane                  */
+    uint32_t linkSig;      /* dc_link+0x38, the connector signal (3bnd-ak) */
     uint32_t lanes;
     uint32_t rate;
 };
@@ -174,10 +198,22 @@ static inline uint32_t rb_dls_rate_ok(uint32_t r) {                  /* P13 */
     return (r == 0x06u || r == 0x0au || r == 0x14u) ? 1u : 0u;
 }
 
-/* K1: a kalloc object pointer. Nonzero, aligned, in the heap band. */
+/* K1: a kalloc object pointer. Nonzero, aligned, in the heap band.
+ * 3bnd-ak: the upper bound was 0xffffffc000000000, below live objects on this OS
+ * (journal 3ext-f: a createBiosParser result of 0xffffffc8089f1000). Whether that
+ * bound refused the controller is not shown; the refused pointer is now published
+ * (dls_raw_ptr). The new bound 0xfffffff000000000 is an assumption. */
 static inline uint32_t rb_dls_ptr_ok(uint64_t p) {
-    return (p >= RB_FBSTUBS_HEAP_FLOOR && p < 0xffffffc000000000ULL &&
+    return (p >= RB_FBSTUBS_HEAP_FLOOR && p < 0xfffffff000000000ULL &&
             (p & 7u) == 0u) ? 1u : 0u;
+}
+
+/* 3bnd-ak: may set/clear touch a link with this signal? Fail closed: only DP and
+ * DP MST pass (RB_DLS_V_UNSET = no refusal). */
+static inline uint32_t rb_dls_sig_verdict(uint32_t sig) {
+    if (sig == RB_DLS_SIG_EDP || sig == RB_DLS_SIG_LVDS) { return RB_DLS_V_PANEL; }  /* P15 */
+    if (sig != RB_DLS_SIG_DP && sig != RB_DLS_SIG_DP_MST) { return RB_DLS_V_NOT_DP; } /* P16 */
+    return RB_DLS_V_UNSET;
 }
 
 /* A vtable lives in the kext image band, not the heap (3ext-j: 0xffffff7f...). */
@@ -201,11 +237,17 @@ struct rb_dls_cap {
     uint32_t mask;        /* bit s set when source s offered a sane pointer  */
     uint32_t offers;      /* sane offers from all sources                     */
     uint32_t conflict;    /* a sane offer differed from ctrl                  */
+    uint32_t rej_n;       /* nonzero offers refused by the pointer rule (3bnd-ak) */
+    uint32_t rej_src;     /* RB_DLS_SRC_* of the last refused offer           */
+    uint64_t rej_ptr;     /* the last refused pointer, raw                    */
 };
 
 static inline uint32_t rb_dls_offer(struct rb_dls_cap *c, uint32_t src, uint64_t p) {
     if (src == RB_DLS_SRC_NONE || src >= RB_DLS_SRC_N) { return 0u; }
-    if (!rb_dls_ptr_ok(p)) { return 0u; }
+    if (!rb_dls_ptr_ok(p)) {
+        if (p != 0u) { c->rej_n++; c->rej_src = src; c->rej_ptr = p; }
+        return 0u;
+    }
     c->mask |= 1u << src;
     c->offers++;
     if (c->ctrl == 0u) { c->ctrl = p; c->src = src; }
@@ -283,6 +325,10 @@ static inline uint32_t rb_dls_plan(const struct rb_dls_in *in) {
     if (!in->vtableOk)                                  { return RB_DLS_V_VTABLE; }      /* P8 */
     if (in->idx >= in->linkCount)                       { return RB_DLS_V_LINK_IDX; }    /* P10 */
     if (!in->linkPtrOk)                                 { return RB_DLS_V_LINK_PTR; }    /* P11 */
+    if (in->op != RB_DLS_OP_LIST) {
+        const uint32_t sv = rb_dls_sig_verdict(in->linkSig);
+        if (sv != RB_DLS_V_UNSET)                       { return sv; }                       /* P15, P16 */
+    }
     if (in->op == RB_DLS_OP_SET) {
         if (!rb_dls_lanes_ok(in->lanes))                { return RB_DLS_V_LANES; }       /* P12 */
         if (!rb_dls_rate_ok(in->rate))                  { return RB_DLS_V_RATE; }        /* P13 */
