@@ -75821,3 +75821,7 @@ The trap: 0x57a5 is ALSO the 3.1.2 address of an allowed register (FORCE_DIG_DIS
 **Open decisions (user).**
 1. Wall VTG0 / OPP_PIPE0 / ODM0 (pipe-0 display blocks, unwalled, see above).
 2. The external-stream registers are already complete on the DIG2 route; a fresh armed boot should confirm the drop log is empty for DP2_/DIG2_ before a DIO table is added.
+
+## 3bnd-u: Steam hangs GFX through OpenGL (2026-12-17, boot 686)
+
+Steam opened normally: machine at about one frame a minute. 12 `.gpuRestart` reports in two minutes (23:34:53..23:36:56), GFX channel, DID 0x1681; `Steam Helper` crash `AMDRadeonX6000GLDriver gldClearFramebufferData -> glrATI_Hwl_SubmitPacketsWithToken -> gpusKillClientExt`. With `-cef-disable-gpu` the resets stopped but no window appeared. With `-cef-disable-gpu-compositing` Steam was smooth and no new reset (watched under a minute, plus the user). Reproducible GFX hang; not investigated. Reports in `/Library/Logs/DiagnosticReports/`.
