@@ -41,6 +41,7 @@
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
+#include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
@@ -9876,6 +9877,12 @@ static uint64_t g_pipe_pass   = 0;         // pipe-table writes passed or redire
 // and not -rbgpunodigen. Sets DIG_BE_EN_CNTL bit 0 only (rb_digen.h). Counters: diag.
 static bool     g_digen_on    = false;
 static rb_digen_t g_digen     = {};
+// 3bnd-aa: -rbgpudaltps3. Hides TPS4 from the DAL: bit 7 of the reply byte for
+// DP_MAX_DOWNSPREAD (0x003, 0x2203) is cleared in a native read reply. Needs -rbgpudaldig2
+// and rbgpudalenc=. Observes writes; never writes a register (rb_tps3.h).
+static bool     g_tps3_on    = false;
+static rb_tps3_t g_tps3      = {};
+static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
 // 3bnd-t: the AUX2 conversation, first and last runs (recording only).
 static rb_aux2_t g_aux2rec    = {};
 // 3bnd-w: the training log, fed only from the raw accessors (rb_trainlog.h).
@@ -10573,11 +10580,61 @@ static void rbgpu_digen_trigger(void *self, uint32_t dw, uint32_t enc) {
     rbgpu_digen_publish();
 }
 
+// 3bnd-aa: publish the TPS3 counters (rule 20: changed beside applied).
+static void rbgpu_tps3_publish(void) {
+    rbgpu_diag_set_num("tps3_armed",     g_tps3_on ? 1u : 0u);
+    rbgpu_diag_set_num("tps3_reads",     g_tps3.reads);
+    rbgpu_diag_set_num("tps3_done",      g_tps3.done_n);
+    rbgpu_diag_set_num("tps3_applied",   g_tps3.applied);
+    rbgpu_diag_set_num("tps3_changed",   g_tps3.changed);
+    rbgpu_diag_set_num("tps3_last_addr", g_tps3.last_addr);
+    rbgpu_diag_set_num("tps3_before",    g_tps3.before);
+    rbgpu_diag_set_num("tps3_after",     g_tps3.after);
+    g_tps3_pub = g_tps3;
+}
+
+static void rbgpu_tps3_publish_if_due(void) {
+    const bool ev = g_tps3.applied != g_tps3_pub.applied || g_tps3.changed != g_tps3_pub.changed;
+    const bool perReads = g_tps3.reads != g_tps3_pub.reads && (g_tps3.reads % RB_TPS3_PERIOD) == 0u;
+    const bool perDone  = g_tps3.done_n != g_tps3_pub.done_n && (g_tps3.done_n % RB_TPS3_PERIOD) == 0u;
+    if (ev || perReads || perDone)
+        rbgpu_tps3_publish();
+}
+
+// 3bnd-aa: a write the DAL makes to AUX2. Observed only; the value is never changed.
+static void rbgpu_tps3_write_feed(uint32_t reg, uint32_t val) {
+    if (!g_tps3_on || g_dal_enc == RB_DCN_ENC_NONE)
+        return;
+    if (g_dal_enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
+        return;
+    const uint32_t dw = (g_dal_enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
+    rb_tps3_write(&g_tps3, dw, RB_AUX2_OP_WRITE, val);
+    rbgpu_tps3_publish_if_due();
+}
+
+// 3bnd-aa: `out` is what the DAL receives. The state machine reads the WIRE value
+// (before any canary fix), and clears exactly the bits it changes (bit 15 only).
+static uint32_t rbgpu_tps3_out(uint32_t reg, uint32_t wire, uint32_t out) {
+    if (!g_tps3_on || g_dal_enc == RB_DCN_ENC_NONE)
+        return out;
+    if (g_dal_enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
+        return out;
+    const uint32_t dw = (g_dal_enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
+    const uint32_t appliedBefore = g_tps3.applied;
+    const uint32_t mod = rb_tps3_read(&g_tps3, dw, RB_AUX2_OP_READ, wire);
+    if (g_tps3.applied != appliedBefore && g_tps3.applied <= 16u)
+        rbgpu_log("3bnd-aa: TPS4 bit hidden at %#x: wire %#x, returned %#x",
+                  g_tps3.last_addr, wire, out & ~(wire ^ mod));
+    rbgpu_tps3_publish_if_due();
+    return out & ~(wire ^ mod);
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
     rbgpu_train_feed(RB_AUX2_OP_WRITE, reg, g_dal_enc, val, self);       /* 3bnd-w */
+    rbgpu_tps3_write_feed(reg, val);                                     /* 3bnd-aa */
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
         if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
@@ -11447,7 +11504,7 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     rbgpu_daw_note_rvr(reg, v);
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
-    return v;
+    return rbgpu_tps3_out(reg, v, v);                                    /* 3bnd-aa */
 }
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
@@ -11463,7 +11520,8 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     rbgpu_dal_trace('r', reg, v);
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
-    return rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
+    const uint32_t canOut = rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
+    return rbgpu_tps3_out(reg, v, canOut);                    /* 3bnd-aa */
 }
 static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {
     const uint32_t hwReg = rbgpu_dpg_remap_read(reg);
@@ -14991,6 +15049,10 @@ void RGPU::init() {
     rbgpu_diag_set_num("digen_armed", g_digen_on ? 1u : 0u);
     rbgpu_log("3bnd-y: DIG2 enable at DP2 trigger writes %s (sets DIG_BE_EN bit 0 "
               "only; -rbgpunodigen disarms)", g_digen_on ? "ARMED" : "off");
+    g_tps3_on = (g_dal_dig2 && g_dal_enc != 0 && checkKernelArgument("-rbgpudaltps3")) ? true : false;  /* 3bnd-aa */
+    rbgpu_tps3_publish();
+    rbgpu_log("3bnd-aa: TPS4 hidden from the DAL on DP_MAX_DOWNSPREAD (0x003, 0x2203) %s "
+              "(-rbgpudaltps3; needs -rbgpudaldig2 and rbgpudalenc=)", g_tps3_on ? "ARMED" : "off");
     g_dal_pipe = rb_pipe_arm_ok(g_dal_dig2 ? 1u : 0u, pipeWanted ? 1u : 0u, g_dal_enc) != 0u;  /* 3bnd-t */
     if (pipeWanted && !g_dal_pipe) {
         rbgpu_log("3bnd-t: -rbgpudalpipe REFUSED - it needs -rbgpudaldig2 armed and "

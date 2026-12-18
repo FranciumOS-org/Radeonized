@@ -71,6 +71,7 @@ int pipe_tests(void);         /* 3bnd-t */
 int aux2rec_tests(void);      /* 3bnd-t */
 int trainlog_tests(void);     /* 3bnd-w */
 int digen_tests(void);        /* 3bnd-y */
+int tps3_tests(void);         /* 3bnd-aa */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
 int retire_tests(void);
 int gpuname_tests(void);   /* 2C9 */
@@ -947,6 +948,7 @@ int main(int argc, char **argv)
     failures += aux2rec_tests();      /* 3bnd-t */
     failures += trainlog_tests();     /* 3bnd-w */
     failures += digen_tests();        /* 3bnd-y */
+    failures += tps3_tests();         /* 3bnd-aa */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */
     failures += retire_tests();
     failures += gpuname_tests();
