@@ -31,6 +31,7 @@
 #include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
 #include "rb_smufast.h"    /* 3smf: -rbgpudalsmufast, the SMU poll count in the framebuffer */
 #include "rb_nowait.h"     /* 3nwt: -rbgpudalnowait, two register waits made to return */
+#include "rb_dallink.h"    /* 3dlc: -rbgpudallinkcap, fail-safe link cap 1x6 -> 2x0a */
 #include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
@@ -13749,6 +13750,87 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
     rbgpu_diag_set_num("nwt_verdict", verdicts);
 }
 
+/* 3dlc: -rbgpudallinkcap, the fail-safe verified link cap in Apple's DC code.
+ * The dp_verify_link_cap fail paths write {lane_count 1, link_rate 6} with a
+ * movabsq at four sites. The patterns, the guards and the verdicts live in
+ * src/common/rb_dallink.h; this function scans the loaded kext and rewrites a
+ * site only when the scan finds EXACTLY four, under the same -rbgpudal gate as
+ * 3smf and 3nwt. Disarmed by -rbgpustock and -rbgpuoff (rbgpu_stock()). The scan
+ * runs whenever the OS is measured, armed or not, so a disarmed boot still
+ * publishes its match count (rule 14). The writes are the only kernel-only step:
+ * setKernelWriting, then a readback, then the changed bit (rule 20). */
+__attribute__((noinline))
+static void rbgpu_dlc_apply(mach_vm_address_t address, size_t size) {
+    const uint32_t armed = (checkKernelArgument("-rbgpudallinkcap") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+    const uint32_t textOk =
+        (address && size >= RB_DLC_PAT_LEN &&
+         rb_fbstubs_text_ok(address) &&
+         rb_fbstubs_text_ok(address + size - 1u)) ? 1u : 0u;
+
+    /* Seeded before anything can refuse, so every key exists on every path. */
+    rbgpu_diag_set_num("dlc_armed",   armed);
+    rbgpu_diag_set_num("dlc_matches", 0);
+    rbgpu_diag_set_num("dlc_applied", 0);
+    rbgpu_diag_set_num("dlc_changed", 0);
+    rbgpu_diag_set_num("dlc_verdict", 0);   /* RB_DLC_V_UNSET */
+
+    uint64_t offs[RB_DLC_SITES] = {0u, 0u, 0u, 0u};
+    uint32_t matches = 0u;
+    if (osOk && textOk) {
+        matches = rb_dlc_scan(reinterpret_cast<const uint8_t *>(address),
+                              static_cast<uint64_t>(size), offs);
+    }
+    uint32_t verdict = rb_dlc_plan(armed, osOk, textOk, matches);
+    uint32_t applied = 0u;
+    uint32_t changed = 0u;
+
+    if (verdict == RB_DLC_V_READY) {
+        uint8_t *live[RB_DLC_SITES];
+        uint8_t before[RB_DLC_SITES * RB_DLC_PAT_LEN];
+        uint8_t after[RB_DLC_SITES * RB_DLC_PAT_LEN];
+        uint32_t s, j;
+        for (s = 0u; s < RB_DLC_SITES; s++) {
+            live[s] = reinterpret_cast<uint8_t *>(address + offs[s]);
+            for (j = 0u; j < RB_DLC_PAT_LEN; j++) {
+                before[s * RB_DLC_PAT_LEN + j] = live[s][j];
+            }
+        }
+        uint32_t lockOk = 0u;
+        if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
+            for (s = 0u; s < RB_DLC_SITES; s++) {
+                for (j = 0u; j < RB_DLC_PAT_LEN; j++) { live[s][j] = rb_dlc_new[j]; }
+            }
+            MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+            lockOk = 1u;
+        }
+        uint32_t allNow = 1u;
+        for (s = 0u; s < RB_DLC_SITES; s++) {
+            for (j = 0u; j < RB_DLC_PAT_LEN; j++) {
+                after[s * RB_DLC_PAT_LEN + j] = live[s][j];
+            }
+            if (!rb_dlc_window_eq(live[s], 1u)) { allNow = 0u; }
+        }
+        verdict = rb_dlc_after(lockOk, allNow);
+        applied = (verdict == RB_DLC_V_PATCHED) ? RB_DLC_SITES : 0u;
+        changed = rb_dlc_changed(before, after, RB_DLC_SITES * RB_DLC_PAT_LEN);  /* rule 20 */
+    }
+
+    rbgpu_diag_set_num("dlc_matches", matches > 255u ? 255u : matches);
+    rbgpu_diag_set_num("dlc_applied", applied);
+    rbgpu_diag_set_num("dlc_changed", changed);
+    rbgpu_diag_set_num("dlc_verdict", verdict);
+    if (armed) {
+        if (applied) {
+            rbgpu_log("3dlc: %u sites patched to lane_count %u link_rate 0x%x (changed %u)",
+                      RB_DLC_SITES, RB_DLC_LANES_NEW, RB_DLC_RATE_NEW, changed);
+        } else {
+            rbgpu_log("3dlc: link cap left as Apple ships it (verdict %u osOk %u textOk %u "
+                      "matches %u)", verdict, osOk, textOk, matches);
+        }
+    }
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -13855,6 +13937,9 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     /* 3nwt: the register waits, after the 3smf patch and under the same
      * -rbgpudal gate. Independent of -rbgpudalsmufast. */
     rbgpu_nwt_apply(patcher, address, size);
+    /* 3dlc: the link cap, after the same -rbgpudal gate. Independent of 3smf and
+     * 3nwt; its own boot-arg (-rbgpudallinkcap) decides whether it writes. */
+    rbgpu_dlc_apply(address, size);
 
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
