@@ -126,4 +126,50 @@ static inline uint32_t rb_dmubwin_dw(uint32_t i)
     return (i < RB_DMUBWIN_COUNT) ? (uint32_t)t[i] : 0u;
 }
 
+/* 3bnd-bb: -rbgpudmubopt. DMCUB_SCRATCH14 (seg2 0x1f1) is the firmware "boot
+ * options" word. Linux and the pre-OS firmware write 0x480 there: bit 7
+ * enable_dpia, bit 10 sel_mux_phy_c_d_phy_f_g. Apple's DAL writes 0 (boot 191150,
+ * and the window log in logs/boot-digfe-peer.txt, entries 77-80). Effective only
+ * with -rbgpudmubwin. Tracking runs whether or not the token is armed; the token
+ * only changes the value sent. Break-it: dmubopt_test.c (rule 48). */
+#define RB_DMUBOPT_DW           (RB_DMUBWIN_SEG2 + 0x1f1u)   /* abs dword 0x36b1 */
+#define RB_DMUBOPT_OR           0x00000480u
+
+#define RB_DMUBOPT_NOT_TARGET   0u  /* not SCRATCH14: value unchanged, not counted */
+#define RB_DMUBOPT_OFF          1u  /* SCRATCH14, token not armed: unchanged */
+#define RB_DMUBOPT_SUB          2u  /* SCRATCH14, armed: sent = val | 0x480 */
+
+typedef struct {
+    uint32_t n;          /* SCRATCH14 writes that reached the hook */
+    uint32_t req_last;   /* last value the DAL asked for */
+    uint32_t req_or;     /* OR of every value the DAL asked for */
+    uint32_t sent_last;  /* last value put on the wire */
+    uint32_t subbed;     /* substitutions made (SUB only) */
+} rb_dmubopt_t;
+
+/* Decide and record one write. *out is ALWAYS written: the value to put on the
+ * wire, which is val unless the code is SUB. Pure: no allocation, no logging, so
+ * it is safe under the DAL hook's spin lock. */
+static inline uint32_t rb_dmubopt_apply(rb_dmubopt_t *o, uint32_t dw, uint32_t val,
+                                        int armed, uint32_t *out)
+{
+    uint32_t code;
+    *out = val;
+    if (dw != RB_DMUBOPT_DW)
+        return RB_DMUBOPT_NOT_TARGET;
+    if (!armed) {
+        code = RB_DMUBOPT_OFF;
+    } else {
+        code = RB_DMUBOPT_SUB;
+        *out = val | RB_DMUBOPT_OR;
+    }
+    o->n++;
+    o->req_last = val;
+    o->req_or |= val;
+    o->sent_last = *out;
+    if (code == RB_DMUBOPT_SUB)
+        o->subbed++;
+    return code;
+}
+
 #endif /* RB_DMUBWIN_H */

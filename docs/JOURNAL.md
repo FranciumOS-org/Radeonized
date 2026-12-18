@@ -76101,3 +76101,11 @@ logs/linux/dp_trace_normal_20261218-225300 (complete, 825591 lines). Monitor ENA
 
 ## 3bnd-ba: DMCUB 0x0400004a fails to load: boot unaccelerated, two earlier restarts (2026-12-18)
 Plugin 42197533. logs/boot-fw4a-peer.txt: psp_np_fw_load_ret 2, psp_hw_sub_ret 2, ttl_init_ret 0xe00002bc (good boot: 0/0/0). Only change was the image. That PSP rejects the image itself is inferred, not read per fw id; why is unknown. Restarts before this had no panic report. 1377b26 reverted; back on 0x04000045.
+
+## 3bnd-bb: macOS DAL writes 0 to DMCUB_SCRATCH14; -rbgpudmubopt ORs 0x480 (2026-12-18)
+- **Measured.** DMCUB_SCRATCH14 (seg2 0x1f1, abs 0x36b1) is the firmware boot-options word. Linux and pre-OS firmware use 0x480 (bit 7 enable_dpia, bit 10 sel_mux_phy_c_d_phy_f_g). logs/boot-digfe-peer.txt, RBDMUBWLog entries 77-80 (seq): writes of 0x0 to 0x36b1, routes 2, 6, 2, 6, not denied. The log is full in that boot (`dmub_wlog_n` 400, `dropped` 31, `seen` 1061), so a later SCRATCH14 write is not ruled out. Boot 191150 (3bnd-b) saw DAL write 0x480 there.
+- **Not known.** Effect on lane 1 (3bnd-ao/as/at: 0x202 = 01 00). Needs a measured boot.
+- **Change.** `-rbgpudmubopt` (needs `-rbgpudmubwin`): in `rbgpu_dmubw_pre`, every SCRATCH14 write is counted and sent as `val | 0x480` when armed (`rb_dmubopt_apply`, src/common/rb_dmubwin.h). No log or allocation on the hook path. Published from the live sampler: `dmub_opt_armed`, `dmub_opt_n`, `dmub_opt_req_last`, `dmub_opt_req_or`, `dmub_opt_sent_last`, `dmub_opt_subbed`, `dmub_live_scratch14` (read only, as SCRATCH7).
+- **Diag capacity.** Last capture diag_used 1345 of 1536; 7 keys added, worst case 1352.
+- **Checks.** `make hosttest` passed (`dmubopt: ok`, tools/hosttest/dmubopt_test.c; regDMCUB_SCRATCH14 checked against the upstream header). Break-it: arm guard removed, 6 FAIL lines. `make plugin` rc 0, 45 warnings (same count, none in the new code). `kmutil libraries -p` rc 0, no unresolved lines. Plugin UUID 980073C7-9EE4-3CFD-A1C7-66B380E31C09 (build/out, dev build: never hand out). Not loaded.
+- **Next.** Arm `-rbgpudmubwin -rbgpudmubopt` on a boot; read `dmub_opt_subbed`, `dmub_live_scratch14` and the lane 1 status (0x202) against 3bnd-as.
