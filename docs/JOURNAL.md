@@ -75475,3 +75475,80 @@ image claims DAL_FW + mailbox ready yet the read pointer has never moved.
 Settles 3bnd-k's open point (the capped samples were not stale). Cause unknown;
 candidates not tested: inbox1 base/window does not match where the DAL writes,
 a mailbox write still walled, or an image/driver handshake we skip. n=1.
+
+## 3bnd-n (2026-12-17) - instrument the DMCUB mailbox setup, and what Linux writes
+
+**Question.** 3bnd-m: after PSP loads the DMCUB image, SCRATCH0 reads 3 and
+INBOX1_WPTR advances, but INBOX1_RPTR stays 0. We did not know what Apple's DAL
+wrote to set the mailbox and memory windows up.
+
+**Built (no boot, no install).**
+- `src/common/rb_dmubwin.h`, pure logic. A bounded write log (400 entries)
+  of every DAL write inside the DMCUB wall window [0x3638..0x36ff], passed and
+  denied, in order: `seen == stored + elided + dropped` is an invariant. The
+  first 8 passed INBOX1_WPTR writes are kept; later ones are **elided**
+  (counted, not stored), so a per-command doorbell cannot fill the buffer.
+  Denied window writes are stored and marked. Return codes, not bools.
+- `tools/hosttest/dmubwin_test.c`. The 41-entry snapshot table is checked
+  entry by entry against `regDMCUB_*` in `third_party/linux-ref/
+  dcn_3_1_2_offset.h` (rule 26: the upstream header, not a transcription).
+- `src/plugin/kern_start.cpp`: `rbgpu_dmub_wlog_note` is called from every
+  route (W2, W4, ATOM, BIOS), passed from `rbgpu_dmub_after_write` (now taking
+  the redirected dword too) and denied from each hook's else branch. The live
+  sampler publishes the counts to the diag table and, as IORegistry properties,
+  `RBDMUBWLog` (the entries, 16 bytes each) and `RBDMUBWin` (41 (dword, value)
+  pairs, read only while live). Both are too large for the NVRAM diag table.
+- `src/plugin/RembrandtGPUPeer.cpp`: `rbgpu_publish_blob()` on the peer, with
+  `OSData::withBytes`; a false return is published as `dmub_win_ok` 0.
+- Armed only by `-rbgpudaldmub` (the same gate as the write hooks). No new
+  token, no default change.
+
+**Static: Linux v6.6** (`drivers/gpu/drm/amd/display/dmub/src/`, fetched into
+the scratchpad, not committed). `dmub_srv.c` `dmub_srv_hw_init`, then
+`dmub_dcn31.c`.
+- **The inbox is in CW4 (verified in source, not on hardware).**
+  `cw4.region.base = DMUB_CW4_BASE` (0x64000000); `inbox1.base = cw4.base`,
+  `inbox1.top = base + DMUB_RB_SIZE`; `outbox1` is `[inbox1.top, cw4.top)`.
+- Order in `hw_init`: `setup_windows` (CW3, CW4, CW5, REGION5, CW6),
+  `setup_outbox0`, `setup_mailbox` (INBOX1 BASE = cw4 base, SIZE =
+  DMUB_RB_SIZE), `setup_out_mailbox` (OUTBOX1 BASE/SIZE), then `reset_release`.
+- `dmub_dcn31_setup_windows` **does not write CW2** (its `cw2` argument is
+  unused). `dmub_dcn31.c` never writes REGION4. CW0/CW1 are written only by
+  `backdoor_load`, which runs only when the driver loads the image itself.
+- `dmub_dcn31_setup_mailbox` writes INBOX1 BASE **unconditionally** as the CW4
+  base. `dmub_dcn20_setup_mailbox` writes `0x80000000` on the path where
+  `use_cached_inbox` is false (fw 1.0.0 to 1.10.0). Our boot 271 read
+  INBOX1_BASE `0x80000000`, which matches the dcn20 path, not the dcn31 one.
+
+**Inference (not established, rule 17).**
+1. Our earlier observation list (CW2/CW3/CW5/REGION5/INBOX1/OUTBOX1) has **no
+   CW4**, and CW4 is where the inbox lives. If Apple never enables CW4, the
+   host writes WPTR into a window the DMCUB cannot map, and RPTR stays 0. That
+   fits 3bnd-m exactly. It is the leading candidate, not a finding.
+2. CW2 in that list has no dcn31 counterpart. It comes from dcn20 or from
+   Apple's own code, which is not dcn31's function.
+3. CW0/CW1 absent is consistent with Linux **if** PSP loads the image
+   (`backdoor_load` not called). Not a gap by itself.
+4. INBOX1_BASE `0x80000000` does not match dcn31's write of `0x64000000`. Either
+   Apple takes the dcn20 branch, or the read goes through an aperture. Open.
+
+**Checks.** `make hosttest` exit 0, 0 FAIL, 0 `error:`, new case
+`dmubwin: ok`. Break-it sweep on the header (scratch copy, one guard each,
+control unbroken = 0 FAIL): window check removed 9 FAIL, elision off 14,
+cap check removed 27 (writes past the array: the break is UB, the FAIL is
+real), denied bit lost 1, denied WPTR elided 1, byte alignment ignored 1,
+table entry swapped 1, keep count zero 1. `rm -rf build/plugin && make plugin`
+exit 0, no warnings on the new lines. `kmutil libraries -p`: 0 from
+`SystemKernelExtensions.kc` (371 from BootKernelExtensions, as before).
+`IOGraphicsFamily` in Info.plist: 0. Own undefined symbols (`nm -u`): 0.
+UUID **7CC018A4-3F2C-32C2-99D7-8DEFC3CE5AF3**.
+
+**Not verified.**
+- Nothing ran on hardware. The window, log and blob have not been read on a
+  boot. The next armed `-rbgpudaldmub` boot reads `RBDMUBWin` for CW4 BASE,
+  TOP/ENABLE and OFFSET, and `RBDMUBWLog` for every write since the load.
+- Whether Apple writes CW4 at all: the log answers it, the card does not.
+- Whether a window written via some path other than W2/W4/ATOM/BIOS is
+  invisible here. The log sees only the four DAL routes.
+- The cap-check break is UB (writes past the array). It was a control for
+  the FAIL, not a test of the code path in production.

@@ -6,6 +6,7 @@
 #include <mach/mach_time.h>
 #include <kern/clock.h>
 #include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSData.h>        /* 3bnd-n: rbgpu_publish_blob */
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSNumber.h>
@@ -1317,6 +1318,21 @@ void rbgpu_request_diag_refresh(void) {
     if (g_peer) {
         g_peer->kickRefreshDiag();
     }
+}
+
+/* 3bnd-n: publish a byte blob as an IORegistry property on the peer. Used for the
+ * DMCUB window log and snapshot, which do not fit the NVRAM diag table. Returns
+ * false when there is no peer, no bytes, or the allocation failed; the caller
+ * publishes that result as a diag key (rule 14). */
+bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len) {
+    if (!g_peer || !bytes || len == 0u || !key)
+        return false;
+    OSData *d = OSData::withBytes(bytes, len);
+    if (!d)
+        return false;
+    const bool ok = g_peer->setProperty(key, d);
+    d->release();
+    return ok;
 }
 
 /* 2D1: A DIAL'S WRITE MUST PUBLISH, AND `scheduleRefreshDiag()` CANNOT
