@@ -75552,3 +75552,61 @@ UUID **7CC018A4-3F2C-32C2-99D7-8DEFC3CE5AF3**.
   invisible here. The log sees only the four DAL routes.
 - The cap-check break is UB (writes past the array). It was a control for
   the FAIL, not a test of the code path in production.
+
+## 3bnd-o (2026-12-17) - -rbgpudmubwin: the OFFSET_HIGH substitution, dials, VRAM read
+
+**Evidence (boot 681, as reported by the user; read from the 3bnd-n window log, not re-measured here).**
+Apple's DAL wrote `REGION3_CW3/4/5/6_OFFSET_HIGH` and `REGION5_OFFSET_HIGH` = `0x00000001`, with low words
+`0x004a0000 / 0x004aae00 / 0x004aee00 / 0x004aee00 / 0x004bee00`. `FB_LOCATION_BASE` (GCMC `0x16fc`) reads `0xF400`,
+i.e. MC `0xF4_00000000`. `FB_OFFSET` `0x860`. Linux v6.6 `dmub_dcn31_setup_windows` writes these windows as raw
+MC gpu_addr. **Inference, not measured:** if the low words are VRAM offsets, the high word should be `0xF4`.
+Result that boot: `INBOX1_RPTR` stuck at 0, `WPTR` 8128. CW0/CW1 are PSP-set and are not touched.
+
+**Built.**
+- `src/common/rb_dmubwsub.h` (new). `rb_dmubwsub_decide()` returns a code and always writes `*out`. Codes:
+  OK_SUB 1 (`0xF4`), NOT_TARGET 2, OFF 3, VAL_OTHER 4, FB_UNREAD 5, FB_MISMATCH 6. Five targets, abs dwords
+  `0x367c / 0x367e / 0x3680 / 0x3682 / 0x3659` (seg2 base `0x34c0` + `0x1bc/0x1be/0x1c0/0x1c2/0x199`),
+  checked against `dcn_3_1_2_offset.h` in the hosttest.
+- `rb_dmubwsub_vram_read()`: 16 dwords at VRAM `0x4aae00` through MM_INDEX/MM_INDEX_HI/MM_DATA (bit 31 selects
+  memory), as `amdgpu_device_mm_access` and `rb_probe.c` do. The only writes are MM_INDEX and MM_INDEX_HI. Both
+  are restored and read back (`RB_DMUBWSUB_VR_RESTORE` on mismatch). No BAR0 mapping, so the first 16 MB of BAR0
+  is not touched. The read is sanctioned by the probe's write policy; it is not a BAR0 read.
+- `kern_start.cpp`: `-rbgpudmubwin` is `g_dal_dmub && checkKernelArgument(...)`. `rbgpu_dmubw_pre()` runs in all
+  four write routes (W2, W4, ATOM, BIOS) before the original call. The decision is taken only for the five
+  targets, and FB base is read live from `g_hw` only when the value is `0x1`. `rbgpu_dmubw_post()` reads the
+  value back through the captured DAL self, and only after a substitution. The write log records the value that
+  went on the wire.
+- Dials (setProperties, nothing written until a key arrives): `RBDMUBWHigh` (0..0xff, all five words),
+  `RBDMUBWLow0..4` (one word each), `RBDMUBWVram` (4-aligned, below 4 GB, 16 dwords published to `RBDMUBWVram`).
+  Each refuses with a code (`RB_DMUBWSUB_DIAL_*`), and each write readback is published (`RBDMUBWDial`,
+  `dmubw_dial_low_back`).
+- Sampler: `RBDMUBWSub` (21 words: FB base, then per target code, applied, orig, readback), `RBDMUBWVram`, and
+  diag `dmubw_applied`, `dmubw_vram_rc`, `dmub_cmd0_w0..w3` (UNREAD if the read was refused).
+- `tools/dmubwdial.m` + `make dmubwdial`: sends one dial as root, waits 2 s, prints the `dmub_live_*` and `dmubw_*`
+  state. CLAUDE.md has the opt-in line.
+
+**Not built, on purpose.** The DMCUB restart sequence (reset / reset_release / inbox pointer reset) is not
+derivable from source on this disk: `third_party/linux-ref` has the two DCN headers and the SMU interface only,
+and no `dmub_dcn31.c`. Shipped: the high-word dial, the low-word dial, the VRAM read. Not shipped: restart.
+
+**Checks.** `make hosttest`: 0 FAIL, 0 `error:`, `dmubwsub: ok`. Break-it sweep, one guard per run, scratch
+copy of the header (`/private/tmp/claude-501/s/344266463564/scratchpad/bw/sweep.py`): index window, value,
+FB unread, FB compare, substituted value, armed, VRAM restore (index half), VRAM restore skipped, VRAM upper size,
+VRAM window, high range, VRAM alignment. All 12 fire. Four compiled out first under `-Wextra -Werror` (unused
+parameter), which is the `-Werror` trap; reran with `-Wno-unused-parameter`. The VRAM restore break covers the
+index half only: the HI-half check is not broken separately.
+`rm -rf build/plugin && make plugin`: exit 0, no warnings in the new line ranges. `kmutil libraries -p`: 0 from
+`SystemKernelExtensions.kc`, 371 from `BootKernelExtensions.kc` (as in 3bnd-n). `IOGraphicsFamily` in Info.plist: 0.
+Own undefined symbols (`nm -u`): 0. Token prefix scan: `-rbgpudmubwin` collides with no existing token.
+Framebuffer UUID unchanged (not rebuilt). Plugin UUID **3A8B6FA2-065C-3705-AE45-A00B885514E7**.
+
+**Not verified.**
+- Nothing ran on hardware. The substitution, the readback, the dials and the VRAM read are all unobserved.
+- Whether the firmware executes display commands once the high word is `0xF4`. The next armed boot reads
+  `RBDMUBWSub` and `dmub_live_rptr`/`wptr`.
+- The `0xF4` inference (VRAM offsets vs MC addresses). The VRAM read at `0x4aae00` is what tests it.
+- MM_INDEX is shared state. The plugin has no other MM_INDEX user (grep), but the Apple DAL is not audited for one.
+- Whether `RB_DMUBWSUB_VR_RESTORE` ever fires on hardware: if MM_INDEX does not read back, every VRAM read reports it.
+- Dial writes go through the captured `writeReg32` (`orig_dal_w2_2ph`) from the setProperties thread, not the DAL
+  thread. Unproven safe.
+- Diag table occupancy: about 12 new keys. Check `diag_used` against `diag_max` before reading any absence.

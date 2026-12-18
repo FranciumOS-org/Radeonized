@@ -37,6 +37,7 @@
 #include "rb_dalphy.h"    /* 3dpg: RDPCS/DPCS wedge-band read guard */
 #include "rb_dalwrite.h"  /* 3daw: DAL write safety wall & scoped AUX2 pass-through */
 #include "rb_dmubwin.h"  /* 3bnd-n: DMCUB window write log and mailbox snapshot */
+#include "rb_dmubwsub.h" /* 3bnd-o: -rbgpudmubwin, the OFFSET_HIGH substitution, dials, VRAM read */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
 
 #ifndef RB_HWID_MP1
@@ -10314,13 +10315,60 @@ static void rbgpu_dmub_after_write(uint32_t reg, uint32_t wr, uint32_t val,
                                    uint32_t route, uint32_t enc);
 static void rbgpu_dmub_note_self(void *self);
 
+/* 3bnd-o: -rbgpudmubwin. Effective ONLY with -rbgpudaldmub (g_dmubw_on is set
+ * from g_dal_dmub). Substitutes 0x000000F4 for an OFFSET_HIGH write of 0x1 when
+ * FB_LOCATION_BASE (GCMC 0x16fc, live) reads 0xF400. Every other write passes. */
+static bool     g_dmubw_on    = false;
+static rb_dmubwsub_t g_dmubwsub;
+static uint32_t g_dmubw_logged = 0;
+static void rbgpu_dmubw_post(int ix);
+
+static int rbgpu_dmubw_fb_base(uint32_t *out) {
+    const uint32_t byteOff = (RB_DMUBWSUB_GC_SEG0 + RB_DMUBWSUB_FB_DW) * 4u;
+    if (!g_hw.ctx || !g_hw.rreg || byteOff >= g_hw.mmio_len)
+        return 0;
+    *out = g_hw.rreg(g_hw.ctx, byteOff);
+    return 1;
+}
+
+/* Returns the value to put on the wire. *ix_out is the target index ONLY when a
+ * substitution was made; -1 otherwise, so the readback runs only for it. */
+static uint32_t rbgpu_dmubw_pre(uint32_t use, uint32_t val, uint32_t enc, int *ix_out) {
+    uint32_t out = val, fb = RB_DMUBWSUB_UNREAD;
+    int fbOk = 0;
+    *ix_out = -1;
+    if (!g_dmubw_on)
+        return val;
+    const uint32_t dw = rb_dmubwlog_dw(use, enc);
+    const int ti = rb_dmubwsub_index(dw);
+    if (ti < 0)
+        return val;                       /* not one of the five: no decision */
+    if (val == RB_DMUBWSUB_VAL_WANT)
+        fbOk = rbgpu_dmubw_fb_base(&fb);
+    if (fbOk)
+        g_dmubwsub.fb_base = fb;
+    const uint32_t code = rb_dmubwsub_decide(dw, val, 1, fbOk, fb, &out);
+    rb_dmubwsub_note(&g_dmubwsub, (uint32_t)ti, code, val);
+    if (code == RB_DMUBWSUB_OK_SUB)
+        *ix_out = ti;
+    if (g_dmubw_logged < 16u) {
+        g_dmubw_logged++;
+        rbgpu_log("3bnd-o: dmubwin dw %#x val %#x -> %#x (code %u, fb %#x)",
+                  dw, val, out, code, fb);
+    }
+    return out;
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use)) {
-        orig_dal_w2_2ph(self, use, val);
-        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_W2, g_dal_enc);  /* 3bnd-d, 3bnd-n */
+        int ix = -1;
+        const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
+        orig_dal_w2_2ph(self, use, v2);
+        rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
+        rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W2, g_dal_enc);  /* 3bnd-d, 3bnd-n */
     } else {
         rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_W2, g_dal_enc, 1u); /* 3bnd-n */
     }
@@ -10332,8 +10380,11 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use)) {
-        orig_dal_w4_2ph(self, use, val, a, b);
-        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_W4, g_dal_enc);  /* 3bnd-d, 3bnd-n */
+        int ix = -1;
+        const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
+        orig_dal_w4_2ph(self, use, v2, a, b);
+        rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
+        rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W4, g_dal_enc);  /* 3bnd-d, 3bnd-n */
     } else {
         rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_W4, g_dal_enc, 1u); /* 3bnd-n */
     }
@@ -10605,6 +10656,110 @@ static void rbgpu_dmub_win_publish(uint32_t live) {
     }
 }
 
+/* 3bnd-o: the readback after a substituted write. Only for ix >= 0, which is
+ * only a substitution, so an unsubstituted write costs no extra read. */
+static void rbgpu_dmubw_post(int ix) {
+    uint32_t back = RB_DMUBWSUB_UNREAD;
+    if (ix < 0)
+        return;
+    if (rbgpu_dmub_self_live())
+        back = orig_dal_rvr(g_dmub_self, rb_dmub_arg(rb_dmubwsub_abs((uint32_t)ix), g_dal_enc));
+    rb_dmubwsub_note_back(&g_dmubwsub, (uint32_t)ix, back);
+    rbgpu_diag_set_num("dmubw_applied", rb_dmubwsub_applied_total(&g_dmubwsub));
+}
+
+/* 3bnd-o: the read-only VRAM check, through the MM_INDEX path in
+ * rb_dmubwsub.h. Every word stays UNREAD when the read is refused (rule 14). */
+static uint32_t rbgpu_dmubw_vram_publish(uint64_t pos) {
+    uint32_t vr[RB_DMUBWSUB_VRAM_DW];
+    uint32_t i;
+    for (i = 0; i < RB_DMUBWSUB_VRAM_DW; i++)
+        vr[i] = RB_DMUBWSUB_UNREAD;
+    const uint32_t rc = rb_dmubwsub_vram_read(&g_hw, pos, vr, RB_DMUBWSUB_VRAM_DW);
+    rbgpu_diag_set_num("dmubw_vram_rc", rc);
+    rbgpu_publish_blob("RBDMUBWVram", vr, sizeof(vr));
+    rbgpu_diag_set_num("dmub_cmd0_w0", vr[0]);
+    rbgpu_diag_set_num("dmub_cmd0_w1", vr[1]);
+    rbgpu_diag_set_num("dmub_cmd0_w2", vr[2]);
+    rbgpu_diag_set_num("dmub_cmd0_w3", vr[3]);
+    return rc;
+}
+
+/* 3bnd-o: sampler publish. The packed substitution table, and the VRAM read at
+ * the fixed offset. Both are read-only; the sampler never writes a DMCUB word. */
+static void rbgpu_dmubw_publish(void) {
+    if (!g_dmubw_on)
+        return;
+    uint32_t st[RB_DMUBWSUB_WORDS];
+    rb_dmubwsub_pack(&g_dmubwsub, st);
+    rbgpu_publish_blob("RBDMUBWSub", st, sizeof(st));
+    (void)rbgpu_dmubw_vram_publish(RB_DMUBWSUB_VRAM_POS);
+}
+
+/* 3bnd-o: runtime dials, called from RembrandtGPUPeer::setProperties. Nothing
+ * here runs unless a dial key arrives. Each returns a verdict code (rule 13:
+ * the caller reads the published diag, not this value, for the outcome). */
+static uint32_t g_dmubw_dial_n = 0;
+
+static int rbgpu_dmubw_write_live(void) {
+    return rbgpu_dmub_self_live() && orig_dal_w2_2ph != nullptr;
+}
+
+static void rbgpu_dmubw_dial_note(const char *key, uint32_t v) {
+    g_dmubw_dial_n++;
+    rbgpu_diag_set_num("dmubw_dial_n", g_dmubw_dial_n);
+    rbgpu_diag_set_num(key, v);
+}
+
+uint32_t rbgpu_dmubw_dial_high(uint32_t high) {
+    uint32_t back[RB_DMUBWSUB_N + 1];
+    uint32_t i;
+    const uint32_t v = rb_dmubwsub_dial_high(g_dmubw_on ? 1 : 0,
+                                             rbgpu_dmubw_write_live() ? 1 : 0, high);
+    rbgpu_dmubw_dial_note("dmubw_dial_high_v", v);
+    back[0] = v;
+    if (v != RB_DMUBWSUB_DIAL_OK) {
+        rbgpu_publish_blob("RBDMUBWDial", back, sizeof(uint32_t));
+        return v;
+    }
+    for (i = 0; i < RB_DMUBWSUB_N; i++) {
+        const uint32_t abs = rb_dmubwsub_abs(i);
+        if (!rb_daw_dmub_allowed(abs)) {
+            back[0] = RB_DMUBWSUB_DIAL_IDX_BAD;
+            rbgpu_publish_blob("RBDMUBWDial", back, sizeof(uint32_t));
+            return RB_DMUBWSUB_DIAL_IDX_BAD;
+        }
+        orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(abs, g_dal_enc), high);
+        back[1 + i] = orig_dal_rvr(g_dmub_self, rb_dmub_arg(abs, g_dal_enc));
+    }
+    rbgpu_publish_blob("RBDMUBWDial", back, sizeof(back));
+    return RB_DMUBWSUB_DIAL_OK;
+}
+
+uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low) {
+    const uint32_t v = rb_dmubwsub_dial_low(g_dmubw_on ? 1 : 0,
+                                            rbgpu_dmubw_write_live() ? 1 : 0, idx);
+    rbgpu_dmubw_dial_note("dmubw_dial_low_v", v);
+    if (v != RB_DMUBWSUB_DIAL_OK)
+        return v;
+    const uint32_t abs = rb_dmubwsub_abs(idx);
+    if (!rb_daw_dmub_allowed(abs))
+        return RB_DMUBWSUB_DIAL_IDX_BAD;
+    /* The low word of a target, in the DAL's register-argument units. */
+    orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(abs, g_dal_enc), low);
+    rbgpu_diag_set_num("dmubw_dial_low_back", orig_dal_rvr(g_dmub_self, rb_dmub_arg(abs, g_dal_enc)));
+    return RB_DMUBWSUB_DIAL_OK;
+}
+
+uint32_t rbgpu_dmubw_dial_vram(uint64_t pos) {
+    const uint32_t v = rb_dmubwsub_dial_vram(g_dmubw_on ? 1 : 0, pos);
+    rbgpu_dmubw_dial_note("dmubw_dial_vram_v", v);
+    if (v != RB_DMUBWSUB_DIAL_OK)
+        return v;
+    (void)rbgpu_dmubw_vram_publish(pos);
+    return RB_DMUBWSUB_DIAL_OK;
+}
+
 static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b) {
     (void)a; (void)b;
     g_dmub_live_n++;
@@ -10627,6 +10782,7 @@ static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b)
     }
     rbgpu_dmub_live_publish(live, sc, s7, rp, wp, cn, c2, adv);
     rbgpu_dmub_win_publish(live);                                  /* 3bnd-n */
+    rbgpu_dmubw_publish();                                         /* 3bnd-o */
     /* Publish now: the peer's refresh is otherwise only driven by log lines and
      * dials, so an idle machine would never show these values. */
     rbgpu_request_diag_refresh();
@@ -10974,8 +11130,11 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_record(reg, val, "A", __builtin_frame_address(0));
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, &use)) {
-        orig_dal_atomw_2pj(ctx, use, val);
-        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_ATOM, g_dal_enc);     /* 3bnd-d, 3bnd-n */
+        int ix = -1;
+        const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);           /* 3bnd-o */
+        orig_dal_atomw_2pj(ctx, use, v2);
+        rbgpu_dmubw_post(ix);                                                    /* 3bnd-o */
+        rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_ATOM, g_dal_enc);     /* 3bnd-d, 3bnd-n */
     } else {
         rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_ATOM, g_dal_enc, 1u); /* 3bnd-n */
     }
@@ -10992,8 +11151,11 @@ static void hooked_dal_biosw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     /* AmdBiosParserHelper::writeReg32 takes a byte offset before converting to dword. */
     if (rbgpu_dal_allow_enc(reg, RB_DCN_ENC_BYTE, &use)) {
-        orig_dal_biosw_2pj(ctx, use, val);
-        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_BIOS, RB_DCN_ENC_BYTE); /* 3bnd-d, 3bnd-n */
+        int ix = -1;
+        const uint32_t v2 = rbgpu_dmubw_pre(use, val, RB_DCN_ENC_BYTE, &ix);     /* 3bnd-o */
+        orig_dal_biosw_2pj(ctx, use, v2);
+        rbgpu_dmubw_post(ix);                                                    /* 3bnd-o */
+        rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_BIOS, RB_DCN_ENC_BYTE); /* 3bnd-d, 3bnd-n */
     } else {
         rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_BIOS, RB_DCN_ENC_BYTE, 1u); /* 3bnd-n */
     }
@@ -13148,6 +13310,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         g_dal_pass = false;
         g_dal_aux2 = false;
         g_dal_dmub = false;                                        /* 3bnd-d */
+        g_dmubw_on = false;                                        /* 3bnd-o */
         g_dal_remap = false;
         g_dalfb_real = false;
         g_dalbind_armed = false;
@@ -14417,6 +14580,14 @@ void RGPU::init() {
     g_dal_dmub = g_dal_on && checkKernelArgument("-rbgpudaldmub");   /* 3bnd-d */
     rbgpu_log("3bnd-d: DMCUB write pass-through %s (named DMCUB_* only; "
               "-rbgpudaldmub)", g_dal_dmub ? "requested" : "off");
+    /* 3bnd-o: only with -rbgpudaldmub. The hold (rbgpu_dmub_hold_wanted) needs
+     * g_dal_dmub, so the sentinel covers this token without its own gate. */
+    g_dmubw_on = g_dal_dmub && checkKernelArgument("-rbgpudmubwin");
+    rbgpu_log("3bnd-o: -rbgpudmubwin %s (OFFSET_HIGH 1 -> 0xF4 at FB 0xF400; "
+              "requires -rbgpudaldmub)", g_dmubw_on ? "ARMED" : "off");
+    if (g_dmubw_on)
+        rb_dmubwsub_init(&g_dmubwsub);
+    rbgpu_diag_set_num("dmubw_on", g_dmubw_on ? 1u : 0u);
     char encbuf[12] = {};
     if (PE_parse_boot_argn("rbgpudalenc", encbuf, sizeof(encbuf)) && encbuf[0]) {
         if (!strncmp(encbuf, "dword", 5)) g_dal_enc = 1;
@@ -14440,6 +14611,7 @@ void RGPU::init() {
                   "DMCUB writes stay DROPPED/WALLED.");
         rbgpu_diag_set_num("dal_dmub_refused", 1);
         g_dal_dmub = false;
+        g_dmubw_on = false;                                        /* 3bnd-o */
     }
     rbgpu_diag_set_num("dmub_armed", (g_dal_dmub && g_dal_enc) ? 1u : 0u);
     rbgpu_diag_set_num("dal_pass", (g_dal_pass && g_dal_enc) ? g_dal_enc : 0);

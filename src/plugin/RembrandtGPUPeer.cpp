@@ -146,6 +146,11 @@ extern uint32_t rbgpu_retire_drain_get_2C2(void);
 extern void rbgpu_tick_us_set_2C4(uint32_t want);
 extern uint32_t rbgpu_tick_us_get_2C4(void);
 extern uint64_t rbgpu_tick_sets_get_2C4(void);
+/* 3bnd-o: -rbgpudmubwin runtime dials (kern_start.cpp). Each returns a verdict
+ * code from src/common/rb_dmubwsub.h; the outcome is read from the diag table. */
+extern uint32_t rbgpu_dmubw_dial_high(uint32_t high);
+extern uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low);
+extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 /* 2CA: the chip's own name and carve-out size, read from the shader-array
  * config and RCC_CONFIG_MEMSIZE in kern_start.cpp (which owns the aperture).
  * The framebuffer cannot do these reads - it runs no discovery and its
@@ -4077,6 +4082,31 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
             rbgpu_diag_set_num("tick_us",   rbgpu_tick_us_get_2C4());
             rbgpu_diag_set_num("tick_sets", rbgpu_tick_sets_get_2C4());
         }
+    }
+
+    /* 3bnd-o: the -rbgpudmubwin dials. Nothing is written unless one of these
+     * keys arrives. Refusals are nonzero verdict codes, counted in the diag. */
+    OSNumber *dhi = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWHigh"));
+    if (dhi) {
+        handled++;
+        if (rbgpu_dmubw_dial_high(dhi->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    for (uint32_t li = 0; li < 5u; li++) {
+        char lkey[] = "RBDMUBWLow0";
+        lkey[10] = static_cast<char>('0' + li);
+        OSNumber *dlo = OSDynamicCast(OSNumber, dict->getObject(lkey));
+        if (dlo) {
+            handled++;
+            if (rbgpu_dmubw_dial_low(li, dlo->unsigned32BitValue()) != 0u)
+                rc = kIOReturnBadArgument;
+        }
+    }
+    OSNumber *dvr = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWVram"));
+    if (dvr) {
+        handled++;
+        if (rbgpu_dmubw_dial_vram(dvr->unsigned64BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
     }
 
     /* 2CF: occasions per vblank period, 1..8. Refused rather than clamped,
