@@ -505,33 +505,95 @@ int fwhdr_tests(void)
 
     /* The decision, one case per guard (rule 48). */
     {
+        /* 3bnd-j: the image goes in as set-entry 37 (PSP 35). Each case below
+         * changes ONE field of an admitting input, so each guard is the only
+         * thing being tested (rule 48). */
+        struct rb_dmubfw_in base = { 35u, 1, 1, RB_FWHDR_OK, 1, 3u, 0, 0 };
         uint32_t why = 0xabcdu;
-        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SWAP &&
-              why == RB_DMUBFW_R_SWAPPED, "dmubfw: armed id 35 with an image did not swap");
-        CHECK(rb_dmubfw_decide(34u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
-              why == RB_DMUBFW_R_NOT_ID, "dmubfw: id 34 was not refused by id");
-        CHECK(rb_dmubfw_decide(31u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
-              why == RB_DMUBFW_R_NOT_ID, "dmubfw: id 31 was not refused by id");
-        CHECK(rb_dmubfw_decide(36u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP,
+        struct rb_dmubfw_in t;
+
+        CHECK(rb_dmubfw_decide(&base, &why) == RB_DMUBFW_ADD && why == RB_DMUBFW_R_ADDED,
+              "dmubfw: armed id 35 with an image and room did not add");
+        t = base; t.id = 34u;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_NOT_ID,
+              "dmubfw: id 34 was not refused by id");
+        t = base; t.id = 37u;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_NOT_ID,
+              "dmubfw: id 37 (decided elsewhere) was not refused by id");
+        t = base; t.id = 31u;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_NOT_ID,
+              "dmubfw: id 31 was not refused by id");
+        t = base; t.id = 36u;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP,
               "dmubfw: id 36 (TOC) was not refused by id");
-        CHECK(rb_dmubfw_decide(35u, 0, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
-              why == RB_DMUBFW_R_NOT_ARMED, "dmubfw: unarmed id 35 was not skipped as NOT_ARMED");
-        CHECK(rb_dmubfw_decide(35u, 0, 1, RB_FWHDR_E_OVERRUN, &why) == RB_DMUBFW_SKIP &&
-              why == RB_DMUBFW_R_NOT_ARMED, "dmubfw: NOT_ARMED must outrank a slice refusal");
-        CHECK(rb_dmubfw_decide(35u, 1, 0, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
-              why == RB_DMUBFW_R_NO_IMAGE, "dmubfw: armed with no image was not NO_IMAGE");
-        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_E_OVERRUN, &why) == RB_DMUBFW_SKIP &&
+        t = base; t.armed = 0;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_NOT_ARMED,
+              "dmubfw: unarmed id 35 was not skipped as NOT_ARMED");
+        t = base; t.armed = 0; t.slice_rc = RB_FWHDR_E_OVERRUN;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_NOT_ARMED,
+              "dmubfw: NOT_ARMED must outrank a slice refusal");
+        t = base; t.have_image = 0;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_NO_IMAGE,
+              "dmubfw: armed with no image was not NO_IMAGE");
+        t = base; t.slice_rc = RB_FWHDR_E_OVERRUN;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP &&
               why == RB_DMUBFW_R_SLICE_BASE + RB_FWHDR_E_OVERRUN,
               "dmubfw: a slice refusal was not carried as 16 + its code");
-        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_E_DMCUB_IP, &why) == RB_DMUBFW_SKIP &&
+        t = base; t.slice_rc = RB_FWHDR_E_DMCUB_IP;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP &&
               why == RB_DMUBFW_R_SLICE_BASE + RB_FWHDR_E_DMCUB_IP,
               "dmubfw: DMCUB_IP slice refusal not carried");
-        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_OK, NULL) == RB_DMUBFW_SKIP,
-              "dmubfw: NULL why must skip, not swap");
-        /* No skip ever reports 0: 0 is the swap's reason and nothing else. */
-        CHECK(rb_dmubfw_decide(35u, 0, 0, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP && why != 0,
+        t = base; t.have_instance = 0;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_NO_INSTANCE,
+              "dmubfw: a NULL instance was not refused");
+        t = base; t.apple37_seen = 1;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_APPLE_37,
+              "dmubfw: Apple's own set-entry 37 did not stop our add (a second one)");
+        t = base; t.added_here = 1;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_DUPLICATE,
+              "dmubfw: a second add on the same instance was not refused");
+        t = base; t.count = RB_DMUBFW_IPI_CAPACITY - 1u;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_ADD,
+              "dmubfw: the 45th record (count 44) was refused - the array has room for it");
+        t = base; t.count = RB_DMUBFW_IPI_CAPACITY;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_CAPACITY,
+              "dmubfw: a full array (count 45) was not refused - the 46th write hits the count");
+        t = base; t.count = 0xffffffffu;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why == RB_DMUBFW_R_CAPACITY,
+              "dmubfw: a garbage count was not refused as CAPACITY");
+        CHECK(rb_dmubfw_decide(&base, NULL) == RB_DMUBFW_SKIP,
+              "dmubfw: NULL why must skip, not add");
+        CHECK(rb_dmubfw_decide(NULL, &why) == RB_DMUBFW_SKIP,
+              "dmubfw: NULL input must skip, not add");
+        /* No skip ever reports 0: 0 is the add's reason and nothing else. */
+        t = base; t.armed = 0;
+        CHECK(rb_dmubfw_decide(&t, &why) == RB_DMUBFW_SKIP && why != 0,
               "dmubfw: a skip reported reason 0");
-        CHECK(RB_DMUBFW_ID == 35u, "dmubfw: the swapped id is not 35");
+        CHECK(RB_DMUBFW_ID == 35u, "dmubfw: the skipped id is not 35");
+        CHECK(RB_DMUBFW_ADD_ID == 37u, "dmubfw: the added id is not 37");
+        CHECK(RB_DMUBFW_IPI_CAPACITY == 45u && RB_DMUBFW_IPI_COUNT_OFF == 0x7b0u,
+              "dmubfw: record array capacity or count offset drifted from the disassembly");
+
+        /* The record: a copy of Apple's 0x28-byte entry, every dword carried over,
+         * except id -> 37 and the DMCUB pointer and size. Apple's entry untouched. */
+        {
+            const uint32_t apple[RB_DMUBFW_REC_DWORDS] = {
+                35u, 0xaaaau, 0x11111111u, 0x22222222u, 0x333u,
+                0x5u, 6u, 7u, 8u, 9u };
+            uint32_t rec[RB_DMUBFW_REC_DWORDS];
+            uint32_t keep[RB_DMUBFW_REC_DWORDS];
+            memcpy(keep, apple, sizeof(apple));
+            rb_dmubfw_build_record(apple, rec, 0xffffff7fabcd1000ull, 0x39410u);
+            CHECK(memcmp(apple, keep, sizeof(apple)) == 0,
+                  "dmubfw record: Apple's entry was written");
+            CHECK(rec[0] == 37u, "dmubfw record: id is not 37");
+            CHECK(rec[1] == 0xaaaau && rec[5] == 0x5u && rec[6] == 6u &&
+                  rec[7] == 7u && rec[8] == 8u && rec[9] == 9u,
+                  "dmubfw record: a field other than id/ptr/size was not copied");
+            CHECK(rec[2] == 0xabcd1000u && rec[3] == 0xffffff7fu,
+                  "dmubfw record: the DMCUB pointer is not split low/high");
+            CHECK(rec[4] == 0x39410u, "dmubfw record: size is not the slice size");
+        }
 
         /* The SCRATCH7 read is the same window as SCRATCH0, one dword on. */
         CHECK(RB_DMUB_SCRATCH7_ABS == RB_DMUB_SCRATCH0_ABS + 7u,
