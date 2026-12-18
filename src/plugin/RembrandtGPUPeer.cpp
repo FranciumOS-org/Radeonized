@@ -16,6 +16,7 @@
 #include "rb_defaults.h"
 #include "rb_osver.h"
 #include "rb_retire.h"   /* 2C2: RB_RETIRE_DRAIN_MAX for the dial's bound */
+#include "rb_dplinkset.h" /* 3dls: the dial ops and the accepted verdicts */
 #include "rb_gpuname.h"  /* 2CA: RB_GPUNAME_MAX for the handover buffer */
 #include "rb_pend.h"     /* 3bnd-af: hook-safe diag and log staging */
 #include <libkern/OSAtomic.h>   /* 3bnd-af: OSBitOrAtomic, OSBitAndAtomic */
@@ -155,6 +156,7 @@ extern uint32_t rbgpu_dmubw_dial_high(uint32_t high);
 extern uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low);
 extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
+extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
 /* 2CA: the chip's own name and carve-out size, read from the shader-array
  * config and RCC_CONFIG_MEMSIZE in kern_start.cpp (which owns the aperture).
  * The framebuffer cannot do these reads - it runs no discovery and its
@@ -4306,6 +4308,27 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (dal) {
         handled++;
         if (rbgpu_dmubf_dial_allow(dal->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    /* 3dls: the link dial (-rbgpudallinkset). RBGPULinkList reads the links and
+     * forces nothing. RBGPULinkSet takes link | lanes << 8 | rate << 16. RBGPULinkClear
+     * takes the link index and asks for Apple's clear path. A refusal is counted as
+     * a bad argument; the verdict and the outcome are in the diag (rule 13). */
+    OSNumber *dls_l = OSDynamicCast(OSNumber, dict->getObject("RBGPULinkList"));
+    if (dls_l) {
+        handled++;
+        if (!rb_dls_accepted(rbgpu_dls_dial(RB_DLS_OP_LIST, 0u))) rc = kIOReturnBadArgument;
+    }
+    OSNumber *dls_s = OSDynamicCast(OSNumber, dict->getObject("RBGPULinkSet"));
+    if (dls_s) {
+        handled++;
+        if (!rb_dls_accepted(rbgpu_dls_dial(RB_DLS_OP_SET, dls_s->unsigned32BitValue())))
+            rc = kIOReturnBadArgument;
+    }
+    OSNumber *dls_c = OSDynamicCast(OSNumber, dict->getObject("RBGPULinkClear"));
+    if (dls_c) {
+        handled++;
+        if (!rb_dls_accepted(rbgpu_dls_dial(RB_DLS_OP_CLEAR, dls_c->unsigned32BitValue())))
             rc = kIOReturnBadArgument;
     }
     OSNumber *dvr = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWVram"));

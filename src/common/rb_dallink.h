@@ -8,7 +8,8 @@
  *     movabsq $0x600000001, %rax     48 b8 01 00 00 00 06 00 00 00
  * at exactly four sites (file offsets 0x6b173, 0x192a8d, 0x192d7c, 0x192fa3
  * in build/re/AMDRadeonX6000Framebuffer). The low dword is lane_count, the
- * high dword is link_rate (struct +0x70 and +0x78).
+ * high dword is link_rate: the qword store at +0x70 puts the rate at +0x74, and
+ * the dword at +0x78 is zeroed by its own store (3bnd-ai checked all four sites).
  *
  * WHAT. -rbgpudallinkcap rewrites those four immediates to
  *     {lane_count = 2, link_rate = 0x0a}   48 b8 02 00 00 00 0a 00 00 00
