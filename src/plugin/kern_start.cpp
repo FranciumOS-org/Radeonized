@@ -40,6 +40,7 @@
 #include "rb_dmubwsub.h" /* 3bnd-o: -rbgpudmubwin, the OFFSET_HIGH substitution, dials, VRAM read */
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
+#include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
@@ -9871,6 +9872,10 @@ static rb_dig2_t g_dig2       = {};        // readouts (RBDIG2Pass, RBDIG2Drop)
 // allowlist (rb_pipe_allow.h). Needs -rbgpudaldig2 (the same route) and rbgpudalenc=.
 static bool     g_dal_pipe    = false;     // -rbgpudalpipe
 static uint64_t g_pipe_pass   = 0;         // pipe-table writes passed or redirected
+// 3bnd-y: DIG2 enable at the trigger writes. Armed by -rbgpudaldig2 with rbgpudalenc=
+// and not -rbgpunodigen. Sets DIG_BE_EN_CNTL bit 0 only (rb_digen.h). Counters: diag.
+static bool     g_digen_on    = false;
+static rb_digen_t g_digen     = {};
 // 3bnd-t: the AUX2 conversation, first and last runs (recording only).
 static rb_aux2_t g_aux2rec    = {};
 // 3bnd-w: the training log, fed only from the raw accessors (rb_trainlog.h).
@@ -10512,6 +10517,62 @@ static uint32_t rbgpu_dmubw_pre(uint32_t use, uint32_t val, uint32_t enc, int *i
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self);
+// 3bnd-y: moved up from the DAL pointer block (declaration only, same definition).
+using t_rbDalHwR   = uint32_t (*)(void *, uint32_t);
+static t_rbDalHwR   orig_dal_hwr_2pj   = nullptr;
+// 3bnd-y: publish the DIG2 enable counters. Triggers are rare (a few per
+// training), so every event publishes.
+static void rbgpu_digen_publish(void) {
+    rbgpu_diag_set_num("digen_checks",   g_digen.checks);
+    rbgpu_diag_set_num("digen_already",  g_digen.already);
+    rbgpu_diag_set_num("digen_reads_bad", g_digen.reads_bad);
+    rbgpu_diag_set_num("digen_noself",   g_digen.noself);
+    rbgpu_diag_set_num("digen_sets",     g_digen.sets);
+    rbgpu_diag_set_num("digen_set_fail", g_digen.set_fail);
+    rbgpu_diag_set_num("digen_cleared_again", g_digen.cleared_again);
+    rbgpu_diag_set_num("digen_before",   g_digen.before);
+    rbgpu_diag_set_num("digen_after",    g_digen.after);
+    rbgpu_diag_set_num("digen_last_trig", g_digen.last_trig);
+    rbgpu_diag_set_num("digen_last_ms",  g_digen.last_ms);
+}
+
+// 3bnd-y: called from the w2 hook for an ALLOWED write, before that write reaches
+// the DAL. `dw` is the final destination dword. Reads DIG2 BE_EN with the DAL's
+// original read; sets bit 0 with the original write only if it is clear.
+static void rbgpu_digen_trigger(void *self, uint32_t dw, uint32_t enc) {
+    const uint32_t selfOk = (self != nullptr &&
+                             rb_vhs_self_ok((uint64_t)(uintptr_t)self)) ? 1u : 0u;
+    const uint32_t gate = rb_digen_gate(dw, (g_digen_on && g_dal_dig2) ? 1u : 0u,
+                                        enc, selfOk);
+    if (gate == RB_DIGEN_GATE_NO)
+        return;
+    if (gate == RB_DIGEN_GATE_NOSELF) {
+        rb_digen_note_noself(&g_digen);
+        rbgpu_digen_publish();
+        return;
+    }
+    if (orig_dal_hwr_2pj == nullptr || orig_dal_w2_2ph == nullptr)
+        return;
+    if (!rb_digen_target_ok(RB_DIGEN_BE_EN_DW))     /* DIG2 only, pinned in hosttest */
+        return;
+    const uint32_t arg = rb_dmub_arg(RB_DIGEN_BE_EN_DW, enc);
+    if (arg == RB_DMUB_ARG_BAD)
+        return;
+    const uint32_t ms  = rbgpu_uptime_ms32();
+    const uint32_t cur = orig_dal_hwr_2pj(self, arg);                   /* read, original path */
+    const uint32_t wr  = rb_digen_plan(&g_digen, dw, cur, ms);
+    if (wr != 0u) {
+        orig_dal_w2_2ph(self, arg, rb_digen_value(cur));                /* the one write */
+        const uint32_t back = orig_dal_hwr_2pj(self, arg);
+        rb_digen_note_set(&g_digen, back);
+        if (g_digen.sets <= 16u)
+            rbgpu_log("3bnd-y: DIG2 BE_EN bit0 was clear at trigger %#x (%u ms): "
+                      "read %#x, wrote %#x, read back %#x",
+                      dw, ms, cur, rb_digen_value(cur), back);
+    }
+    rbgpu_digen_publish();
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
@@ -10519,6 +10580,8 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     rbgpu_train_feed(RB_AUX2_OP_WRITE, reg, g_dal_enc, val, self);       /* 3bnd-w */
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
+        if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
+            rbgpu_digen_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-y */
         const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
         orig_dal_w2_2ph(self, use, v2);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
@@ -10575,13 +10638,11 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
 static uint64_t g_dal_r_hw = 0, g_dal_r_atom = 0, g_dal_r_bios = 0;
 static uint64_t g_dal_w_atom = 0, g_dal_w_bios = 0;
 
-using t_rbDalHwR   = uint32_t (*)(void *, uint32_t);
 using t_rbDalRvr   = uint32_t (*)(void *, uint32_t);
 using t_rbDalAtomR = uint32_t (*)(void *, uint32_t);
 using t_rbDalAtomW = void     (*)(void *, uint32_t, uint32_t);
 using t_rbDalBiosR = uint32_t (*)(void *, uint32_t);
 using t_rbDalBiosW = void     (*)(void *, uint32_t, uint32_t);
-static t_rbDalHwR   orig_dal_hwr_2pj   = nullptr;
 static t_rbDalRvr   orig_dal_rvr       = nullptr;
 static t_rbDalAtomR orig_dal_atomr_2pj = nullptr;
 static t_rbDalAtomW orig_dal_atomw_2pj = nullptr;
@@ -14926,6 +14987,10 @@ void RGPU::init() {
               "-rbgpudaldig2)",
               (g_dal_dig2 && g_dal_enc) ? "ARMED" : "off",
               (unsigned)RB_DIG2_ALLOW_COUNT);
+    g_digen_on = (g_dal_dig2 && g_dal_enc != 0 && !checkKernelArgument("-rbgpunodigen")) ? true : false;  /* 3bnd-y */
+    rbgpu_diag_set_num("digen_armed", g_digen_on ? 1u : 0u);
+    rbgpu_log("3bnd-y: DIG2 enable at DP2 trigger writes %s (sets DIG_BE_EN bit 0 "
+              "only; -rbgpunodigen disarms)", g_digen_on ? "ARMED" : "off");
     g_dal_pipe = rb_pipe_arm_ok(g_dal_dig2 ? 1u : 0u, pipeWanted ? 1u : 0u, g_dal_enc) != 0u;  /* 3bnd-t */
     if (pipeWanted && !g_dal_pipe) {
         rbgpu_log("3bnd-t: -rbgpudalpipe REFUSED - it needs -rbgpudaldig2 armed and "
