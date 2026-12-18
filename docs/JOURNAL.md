@@ -76082,3 +76082,7 @@ Next test: same build, USB-C plug flipped, reboot. If lane 1 gets CR and lane 0 
 
 ## 3bnd-at: same build, plug flipped: neither lane gets CR (2026-12-18)
 logs/boot-digfe-flip-peer.txt. x2 HBR written as before; 0x202 = 00 00 on all attempts, sink asks swing up to 3 on both lanes. Unflipped (3bnd-as): 01 00. The prediction "the dead lane swaps sides" failed. What fits, not proven: only one PHY2 pair transmits, and flipped, that pair is not one of the two the adapter listens to. Linux works x2 in both orientations (logs/linux/).
+
+## 3bnd-au: Linux sends transmitter INIT for every port; PHY2 never gets one from macOS (2026-12-18, static + live)
+Linux `dcn10_link_encoder_hw_init` (dcn10_link_encoder.c:832): TRANSMITTER_CONTROL_INIT (action 7), lanes FOUR, connector_obj_id, hpd_sel, per link encoder at driver start. `RBDMUBFCmds` + `RBDMUBFLast` (3bnd-at boot): PHY2 sees only actions 0, 1, 11, all lanenum 0 or 2. No INIT for any phy. Our filter would also refuse action 7 (`rb_dmubfilter.h`, listed as panel-specific, not true of INIT for PHY2).
+Untested idea: without INIT the firmware never sets PHY2 up for this connector, so only one pair transmits. Next: send INIT for phyid 2 (lanenum 4, the connobj our ENABLE_OUTPUT uses) before training.
