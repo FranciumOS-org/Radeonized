@@ -74983,3 +74983,174 @@ The first two attempts at the retry and vtable breaks did not compile, because t
 - The periodic sampler runs on the refresh thread and the release path on the DAL's hooks. Their flags are plain `uint32_t` with no lock, so a race could double one retry or sample. Not observed.
 
 **What the next boot must read.** `dmub_rel_first_route`, `dmub_enables`, `dmub_cntl2_read_ok`, `dmub_cntl2_before` (sentinel if unread), `dmub_self_why`, `dmub_rel_retries`, then the `dmub_cntl2_now` and `dmub_scratch0` series. Read `armed` and `arm_why` before concluding anything about the boot (rule 8, CLAUDE.md).
+
+## 3bnd-g (2026-12-17): static - how to load a fresh DMCUB image
+
+No builds, loads or installs. Upstream read from `torvalds/linux` master over
+WebFetch, Apple's `AMDRadeonX6800HWLibs` read with `objdump`/`nm` (static), our
+`_IpiSetFwEntry` hook read in `src/plugin/kern_start.cpp`, and the captured boot
+logs grepped. Nothing below is a boot result.
+
+### (a) Linux amdgpu: the PSP path for DMCUB
+
+- `amdgpu_psp.c`, `psp_get_fw_type()`: `case AMDGPU_UCODE_ID_DMCUB: *type =
+  GFX_FW_TYPE_DMUB; break;`
+- `psp_gfx_if.h`: `GFX_FW_TYPE_DMUB = 51, /* DMUB  RN */`. It is `enum
+  psp_gfx_fw_type`, and `GFX_CMD_ID_LOAD_IP_FW = 0x6` carries
+  `struct psp_gfx_cmd_load_ip_fw { fw_phy_addr, fw_size, fw_type }`.
+- `amdgpu_ucode.c`, `amdgpu_ucode_init_single_fw()`: under
+  `adev->firmware.load_type == AMDGPU_FW_LOAD_PSP`, DMCUB takes
+  `ucode_size = inst_const_bytes` and `ucode_addr = fw->data +
+  ucode_array_offset_bytes`. `amdgpu_ucode_get_load_type()` has no DMCUB case,
+  so DMCUB follows the PSP default. No driver backdoor copy is named for it.
+- `psp_v13_0.c` mentions no DMUB at all. The PSP's DMUB load is therefore
+  generic (`psp_np` loop), not a yellow_carp-specific command.
+- File layout, measured on our own `firmware/linux/yellow_carp_dmcub.bin`
+  (234 768 B, parsed with `python3 -I`, read only): common header
+  `size 0x39510`, `header_size 0x28`, `ucode_version 0x04000045`,
+  `ucode_size 0x39410`, **`ucode_array_offset 0x100`**, and
+  `inst_const_bytes` 0x39410 at word 8. `0x100 + 0x39410 = 0x39510`, so the
+  inst_const runs to EOF with no bss and no PSP footer.
+- `dmub_dcn31.c` (upstream), in the order the driver issues it:
+  - `dmub_dcn31_reset`: if `DMCUB_CNTL2.SOFT_RESET` is 0, send STOP_FW and poll
+    `is_gpint_acked`, `DMCUB_SCRATCH7 == STOP_FW_RESPONSE` and
+    `DMCUB_CNTL.PWAIT_MODE_STATUS`. Then, if `DMCUB_ENABLE` is set, set
+    `CNTL2.SOFT_RESET = 1`, `MMHUBBUB_SOFT_RESET.DMUIF_SOFT_RESET = 1` and
+    `CNTL.ENABLE = 0`. Then zero INBOX1 RPTR/WPTR, OUTBOX1 RPTR/WPTR, OUTBOX0
+    RPTR/WPTR and SCRATCH0.
+  - `dmub_dcn31_backdoor_load`: `DMCUB_SEC_CNTL.SEC_RESET = 1`; CW0 OFFSET,
+    OFFSET_HIGH, BASE, then TOP with enable; the same for CW1; then
+    `SEC_CNTL` with `SEC_RESET = 0` and `MEM_UNIT_ID = 0x20`.
+  - `dmub_dcn31_setup_windows`: CW3..CW6 the same pattern, then REGION5.
+  - `dmub_dcn31_reset_release`: `MMHUBBUB_SOFT_RESET.DMUIF_SOFT_RESET = 0`;
+    SCRATCH15 = `psp_version & 0x001100FF`; `CNTL.ENABLE = 1` and
+    `TRACEPORT_EN = 1`; then `CNTL2.SOFT_RESET = 0`. No poll.
+  - `dmub_srv.c`, `dmub_srv_hw_init()`: reset, then `backdoor_load` **only if
+    `params->load_inst_const`**, then `setup_windows`,
+    `enable_dmub_boot_options`, and `reset_release` unless virtual.
+    `dmub_srv_hw_reset()` does reset only.
+- **NOT VERIFIED:** `dm_dmub_hw_init()` in `amdgpu_dm.c`, which decides whether
+  `load_inst_const` is set under PSP. Three WebFetch chunks (0-100k, 100-200k,
+  200k+) did not reach its body. Whether Linux backdoor-loads DMCUB when PSP
+  loads it is therefore open. The expected answer is no, but it is a guess
+  from the `load_inst_const` gate, not a read.
+
+### (b) Apple's HWLibs: the PSP id for DMUB is 35
+
+- The loader is `_psp_np_fw_load` (0x125a6578). It walks a descriptor array of
+  stride 0x28 and takes the fw id from `-0x14(%r12)` into `%r15d`. It runs
+  `_psp_np_fw_load_capability_check(id)` (0x125a5d3e) and then
+  `_psp_cmd_km_submit`. On failure it calls `_psp_print_fw_load_failure_msg`
+  (0x125a5d85) with `%esi = id`.
+- That printer's case table decodes, from the `__cstring` literals:
+  `0x1e` Global Tap Delays, `0x1f`-`0x22` SE0-SE3 Tap Delays, **`0x23` "DMUB FW
+  failed to load"**, `0x24`-`0x29` SDMA2-7, `0x2a` VCN1 FW, `0x2d` Driver Cap.
+- The fw-id to PSP-type map is `_psp_cmd_km_fw_id_map` (0x125a5750,
+  `index = id - 1`, table at VA `0x12772354`). Entry **35 -> 51**, which equals
+  upstream `GFX_FW_TYPE_DMUB`. Entries 33 -> 65 and 34 -> 66 are the RS64 MES
+  pair, so the table is not a shifted copy of the Linux enum.
+- **The sibling's "fw type 35" is Apple's fw id, not the PSP type.** The PSP
+  type is 51. `firmware.cpp:280` in 660m-Metal is the same id, read as a type.
+- `_ipiPspCgsFwToPspFw` (0x1259a8b1) is a second, CGS-keyed table at
+  `_FW_LOOKUP+0x1590` (VA 0x12765bec, 45 entries, default `0x37`). Its entry 35
+  is 34. Its three callers are `_ipi_psp_hw_init`, `_ipi_psp_query_fw_loading_status`
+  and `_ipi_psp_load_fw`. Which of the two tables the DMUB load uses is not
+  settled. The km path is the one `_psp_np_fw_load` reaches.
+- **OUR HOOK SKIPS DMUB.** `kern_start.cpp`, the `2al` block:
+  `if (d[0] >= 31 && d[0] <= 35) { TAP-SKIP }`. By the printer table the Tap
+  Delays are 30-34 and DMUB is 35, so the range is off by one at the top. Id 30
+  (Global) is not skipped at all. The captured boots confirm the skip happens:
+  `_IpiSetFwEntry TAP-SKIP id=35 (not registered)` with `ret=1` in
+  `logs/20261006-124336-plugin/peer.plist` and `logs/20261012-165018-plugin/peer.plist`,
+  and `tap_skipped 5` in 2ag-2bb. Five skips is 31-35. So in every armed boot
+  since 2al, Apple's DMUB entry reports success without reaching the PSP. That
+  would explain why the running image is still the pre-OS `0x04001547`.
+- The id-35 descriptor's size field is **0x380**, the same as id 34 (`pre :
+  ... id=35 dwords: 00000023 ... 00000380`). Size does not separate DMUB from
+  the Tap Delays. Identity rests on the printer string and the km map, not on
+  the size.
+- The capability check for id 35 is gated by a byte at `this+0x38d0`: for
+  values 0x27-0x2f only ids 0x2a and 0x0e pass. Whether this chip reads a value
+  that denies id 35 is **not measured**. A denial would stop the load whatever
+  is registered.
+- Our YC-SWAP block has no `case 35`. Adding one needs a container slice from
+  `rb_fwhdr_payload()` (off 0x100, size 0x39410 for this file), and the
+  hosttest should pin its SHA-256 the way the other slices are pinned. It also
+  means shipping AMD's DMCUB image inside the plugin, which `LICENSE.amdgpu`
+  does not cover. The same objection already applies to the other yellow_carp
+  containers in `fw_blobs.S`, and it stays a release blocker, as in 3dmc-b.
+
+### (c) Which windows Apple writes, and which a fresh load needs
+
+Apple's DAL write trace (boot 191150, 3bnd-b, named against
+`third_party/linux-ref/dcn_3_1_2_offset.h`):
+
+- `DMCUB_GPINT_DATAIN1` `0x10020000` (STOP_FW), `DMCUB_CNTL` `0x1b00c6` then
+  `0x1800c6` (ENABLE cleared), REGION3 **CW2, CW3, CW5**, REGION5, INBOX1_SIZE,
+  OUTBOX1, SCRATCH14 `0x480`, INBOX1_WPTR `0xc0/0x100/0x140`.
+- **No CW0 or CW1 write.** No `CNTL2` write in the trace, and 3bnd-f read
+  `dmub_rel_status` 4 (NOROUTE) so release never ran.
+
+A fresh backdoor load needs, from the upstream order above, all of:
+`SEC_CNTL` (0x01ce), CW0 BASE (0x01a5), CW0 TOP (0x01ad), CW0 OFFSET (0x01b5)
+plus OFFSET_HIGH, the same set for CW1 (BASE 0x01a6, TOP 0x01ae, OFFSET 0x01b7),
+then the reset sequence (CNTL2 0x0200, CNTL 0x01f6,
+SCRATCH15 0x01f2, MMHUBBUB_SOFT_RESET 0x0342 and INBOX1 BASE/SIZE 0x01d4/0x01d5.
+The names and offsets are in `third_party/linux-ref/dcn_3_1_2_offset.h`. The
+`_BASE_IDX` of each register used was not checked against that header here;
+treat the `BASE_IDX 2` reading in the 3bnd-g text as unverified for the CW and
+CNTL2 entries.
+
+Reading this together: Apple's DAL restarts DMCUB without rewriting CW0/CW1.
+So whatever sits in the CW0/CW1 window when ENABLE comes back is what DMCUB
+runs. That is the one thing a PSP-side image could change, and the trace is
+consistent with either a PSP-loaded image surviving Apple's restart or the
+pre-OS image surviving it. The trace cannot separate them.
+
+### Smallest experiment, in order
+
+1. **Zero boots, code and hosttest only (static, next step).** Narrow the
+   TAP-SKIP to 31-34 so 35 reaches the PSP. Add `case 35` with the inst_const
+   slice, behind a new opt-in token. Choose a name that is not a prefix of an
+   existing one (rule 30). `-rbgpudmub` is already a prefix of `-rbgpudmubpsp`,
+   so use something like `-rbgpupspdmcub`. Hosttest the slice SHA, and a break
+   of the range check that must fire.
+2. **One boot, with the kext change approved (memory: "Kext change needs
+   approval").** Arm the token and read, in this order: whether
+   `YC-SWAP id=35` logged; whether `DMUB FW failed` appears (by timestamp and
+   pid, rule 28); then **the DMCUB version word** from SCRATCH7 after the
+   DAL restart. `0x04000045` means the PSP image took. `0x04001547` means the
+   pre-OS image is running. The version is the attestation of which image runs
+   (rule 17), so it is the verdict, not the consumption test. Then INBOX1 RPTR
+   movement, which is the consumption test.
+3. **If the PSP image is loaded but the version word does not move after
+   Apple's restart,** the DAL restart path is reverting CW0/CW1. The next step is
+   then our own backdoor write of CW0/CW1 and the release order from (a), done
+   after DAL's restart.
+
+### Risks
+
+- The TOS can reject a type. Tap Delays were rejected with `0xffff0006` (2al),
+  and DMUB may be rejected the same way.
+- The capability byte above may deny id 35 on this chip, which the check
+  cannot show statically.
+- Releasing DMCUB while the built-in panel is lit can blank it until reboot
+  (3bnd-d). Run with the sentinel held (3bnd-e). A boot that dies inside 60 s
+  leaves the next boot stock, so read `armed` and `arm_why` first.
+- The image is AMD's and the plugin would embed it, which blocks release as
+  in 3dmc-b.
+
+### Unverified
+
+- Whether `dm_dmub_hw_init` sets `load_inst_const` under PSP (the Linux
+  backdoor question).
+- Whether a PSP-loaded DMUB writes its own CW0/CW1.
+- Whether the id-35 capability byte denies the load on this chip.
+- That the id-35 slot holds DMUB at runtime. The identity rests on the printer
+  case string and the km map (35 -> 51). The descriptor size (0x380) matches
+  id 34 and does not confirm it.
+- That `_IpiSetFwEntry`'s `d[0]` and the km loop's `r15d` are the same id
+  space. The printer's SE1 failure in 2al and the TAP-SKIP lines are consistent
+  with it, but no boot has logged a DMUB failure from the km path.
+- The `dm_dmub_hw_init` branch and the `atidmcub_0.dat` contents inside
+  Apple's kext, which were not read.
