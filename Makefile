@@ -479,6 +479,20 @@ PLUGIN_FW_DEFS += -DRB_VBIOS_BAKED=0
 else
 PLUGIN_FW_DEFS += -DRB_VBIOS_BAKED=1
 endif
+# 3bnd-h: the DMCUB image is OPTIONAL. It is NOT fetched by tools/fetch_amd_fw.sh:
+# tools/fetch_dmcub.sh pins it by linux-firmware TAG and digest and puts it in
+# the gitignored firmware/linux/, because it is needed only by -rbgpudmubfw.
+# Present: RB_FW_DMCUB=1 and fw_blobs.S embeds it. Absent, or NOFW=1: RB_FW_DMCUB=0,
+# the kext refuses the swap by name (reason 2) and id 35 is skipped as before.
+DMCUB_FW_BIN := firmware/linux/yellow_carp_dmcub.bin
+ifeq ($(NOFW),1)
+PLUGIN_FW_DEFS += -DRB_FW_DMCUB=0
+else ifneq ($(wildcard $(DMCUB_FW_BIN)),)
+PLUGIN_FW_DEFS += -DRB_FW_DMCUB=1
+PLUGIN_DMCUB_DEP := $(DMCUB_FW_BIN)
+else
+PLUGIN_FW_DEFS += -DRB_FW_DMCUB=0
+endif
 PLUGIN_DEFS := -DPRODUCT_NAME=RembrandtGPU -DMODULE_VERSION=$(PLUGIN_VER) -DPLUGIN_VERSION='"$(PLUGIN_VER)"' $(PLUGIN_FW_DEFS)
 PLUGIN_OBJS := $(BUILD_DIR)/plugin/kern_start.o $(BUILD_DIR)/plugin/RembrandtGPUPeer.o \
                $(BUILD_DIR)/plugin/rbgpu_agdc.o $(BUILD_DIR)/plugin/rbgpu_agdc_otg.o \
@@ -502,15 +516,15 @@ $(BUILD_DIR)/plugin/%.o: $(PLUGIN_SRC)/%.cpp
 # error, with the one command that fixes it.
 AMD_FW_BINS := $(addprefix $(AMD_FW)/yellow_carp_,ce.bin pfp.bin me.bin mec.bin rlc.bin sdma.bin toc.bin)
 
-$(BUILD_DIR)/plugin/fw_blobs.o: $(PLUGIN_SRC)/fw_blobs.S $(AMD_FW_BINS)
+$(BUILD_DIR)/plugin/fw_blobs.o: $(PLUGIN_SRC)/fw_blobs.S $(AMD_FW_BINS) $(PLUGIN_DMCUB_DEP)
 	@mkdir -p $(dir $@)
 	@for f in $(AMD_FW_BINS); do \
 	    if [ ! -f "$$f" ]; then \
 	        echo "missing $$f: run 'sh tools/fetch_amd_fw.sh'" >&2; exit 1; \
 	    fi; \
 	done
-	@echo "  ASM  plugin/fw_blobs.S (7 AMD containers, whole)"
-	@$(CC) $(ARCH) $(MINOS) -isysroot $(SDK) -x assembler-with-cpp $(PLUGIN_FW_DEFS) -I$(AMD_FW) -c $< -o $@
+	@echo "  ASM  plugin/fw_blobs.S (7 AMD containers, whole$(if $(PLUGIN_DMCUB_DEP), + DMCUB))"
+	@$(CC) $(ARCH) $(MINOS) -isysroot $(SDK) -x assembler-with-cpp $(PLUGIN_FW_DEFS) -I$(AMD_FW) $(if $(PLUGIN_DMCUB_DEP),-Ifirmware/linux) -c $< -o $@
 
 # The VBIOS (B0) goes in as a generated header; firmware/ and build/ are not committed.
 $(VBIOS_HDR): $(VBIOS_ROM) tools/vbios_header.py

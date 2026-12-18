@@ -19,6 +19,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include "rb_fwhdr.h"
+#include "rb_dmubfw.h"   /* 3bnd-h */
+#include "rb_dmub.h"     /* 3bnd-h: DMUB_SCRATCH7 dword and segment base */
+#include "rb_dalwrite.h" /* 3bnd-h: DMUB_SCRATCH7 ABS */
 
 int fwhdr_tests(void);
 
@@ -263,6 +266,9 @@ int fwhdr_tests(void)
     /* --------------------------------------------------- the real containers
      *
      * The point of the file. RB_FWHDR_DIR is passed by the Makefile. */
+#ifndef RB_DMCUB_FILE
+#define RB_DMCUB_FILE "firmware/linux/yellow_carp_dmcub.bin"
+#endif
 #ifndef RB_FWHDR_DIR
 #define RB_FWHDR_DIR "third_party/amd-fw"
 #endif
@@ -383,6 +389,156 @@ int fwhdr_tests(void)
     CHECK(kFiles[6].ttl_id == 36u, "toc is TTL id 36");
     CHECK(kSubs[RB_FWHDR_RLC_SRLIST_CNTL].ttl_id == 26u, "srlist_cntl is id 26");
     CHECK(kSubs[RB_FWHDR_RLC_LX6_DRAM].ttl_id   == 30u, "lx6_dram is id 30");
+
+    /* ------------------------------------------------ 3bnd-h: the DMCUB image
+     *
+     * -rbgpudmubfw hands PSP id 35 the yellow_carp DMCUB image. Linux takes it
+     * under the PSP path as inst_const_bytes at data + ucode_array_offset
+     * (3bnd-g (a)); the fields are at 0x20 and 0x18 of the common header.
+     *
+     * The real file is pinned when present. It is NOT required: tools/fetch_dmcub.sh
+     * is a separate fetch, and a clean clone must still pass make hosttest, so
+     * an absent file is a NOTE here, never a FAIL. The synthetic cases run
+     * always and carry the weight, because they are the only ones in which
+     * ucode_size_bytes and inst_const_bytes DIFFER - in the shipped file they
+     * are equal (0x39410), so a guard that reads the wrong one fires nothing
+     * on the real file. That is rule 48's inert break, recorded by the case. */
+    {
+        size_t dlen = 0;
+        uint8_t *dm = slurp(RB_DMCUB_FILE, &dlen);
+        if (!dm) {
+            printf("NOTE fwhdr dmcub: %s absent - real-file pin not checked "
+                   "(sh tools/fetch_dmcub.sh); synthetic cases still run\n",
+                   RB_DMCUB_FILE);
+        } else {
+            sha256(dm, dlen, got);
+            CHECK(strcmp(got, "e758135298cc2652403f3ddd7f5b99463a34036aac406fc93e21bdaa3d54be3f") == 0,
+                  "dmcub file sha256 is not the tag 20250917 digest");
+            uint32_t doff = 0, dsize = 0;
+            int drc = rb_fwhdr_dmcub(dm, (uint32_t)dlen, &doff, &dsize);
+            CHECK(drc == RB_FWHDR_OK, "dmcub real file refused");
+            CHECK(doff == 0x100u && dsize == 0x39410u,
+                  "dmcub real file: expected offset 0x100, inst_const 0x39410");
+            if (drc == RB_FWHDR_OK && doff + dsize <= dlen) {
+                sha256(dm + doff, dsize, got);
+                CHECK(strcmp(got, "d9b455a3c59b0f470aec9ab53170d90b0193efa502cf0179e1123493099aa3ac") == 0,
+                      "dmcub payload sha256 is not the pinned slice");
+            }
+            free(dm);
+        }
+    }
+
+    {
+        /* Synthetic container: header 0x28, ucode_size 0x80, inst_const 0x40,
+         * array at 0x100, file 0x200. The two sizes differ on purpose. */
+        uint8_t b[0x200];
+        uint32_t off = 0xdeadu, size = 0xbeefu;
+        memset(b, 0, sizeof(b));
+        PUT32(b, 0x00, 0x200u);
+        PUT32(b, 0x04, 0x28u);
+        b[0x08] = 1; b[0x09] = 0;  b[0x0a] = 0; b[0x0b] = 0;   /* header v1.0 */
+        b[0x0c] = 3; b[0x0d] = 0;  b[0x0e] = 1; b[0x0f] = 0;   /* ip 3.1 */
+        PUT32(b, 0x10, 0x04000045u);
+        PUT32(b, 0x14, 0x80u);
+        PUT32(b, 0x18, 0x100u);
+        PUT32(b, 0x20, 0x40u);
+        PUT32(b, 0x24, 0x00u);
+
+        int rc = rb_fwhdr_dmcub(b, sizeof(b), &off, &size);
+        CHECK(rc == RB_FWHDR_OK, "dmcub synthetic: refused a well-formed container");
+        CHECK(off == 0x100u, "dmcub synthetic: offset is not ucode_array_offset");
+        CHECK(size == 0x40u, "dmcub synthetic: size is not inst_const_bytes (0x40), "
+                             "it read ucode_size_bytes (0x80) instead");
+
+        /* Refusals leave the outputs alone. */
+        off = 0xdeadu; size = 0xbeefu;
+        PUT32(b, 0x20, 0x00u);
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_ZEROSIZE,
+              "dmcub synthetic: zero inst_const not refused as ZEROSIZE");
+        CHECK(off == 0xdeadu && size == 0xbeefu, "dmcub: refusal wrote an output");
+        PUT32(b, 0x20, 0x40u);
+
+        PUT32(b, 0x18, 0x10u);                       /* inside the header */
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_OFF_IN_HDR,
+              "dmcub synthetic: payload inside header not refused");
+        PUT32(b, 0x18, 0x100u);
+
+        PUT32(b, 0x18, 0x1d0u);                      /* 0x1d0 + 0x40 > 0x200 */
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_OVERRUN,
+              "dmcub synthetic: overrun not refused");
+        PUT32(b, 0x18, 0xffffffe0u);                 /* 0xffffffe0 + 0x40 wraps */
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_OVERFLOW,
+              "dmcub synthetic: wrap not refused as OVERFLOW");
+        PUT32(b, 0x18, 0x100u);
+
+        b[0x08] = 2;                                 /* header v2.0 */
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_DMCUB_VER,
+              "dmcub synthetic: header v2 not refused as DMCUB_VER");
+        b[0x08] = 1;
+        b[0x0e] = 0;                                 /* ip 3.0 */
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_DMCUB_IP,
+              "dmcub synthetic: ip 3.0 not refused as DMCUB_IP");
+        b[0x0e] = 1;
+        b[0x0c] = 10;                                /* RLC-style ip 10.3 */
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_DMCUB_IP,
+              "dmcub synthetic: ip 10.3 not refused as DMCUB_IP");
+        b[0x0c] = 3;
+
+        PUT32(b, 0x04, 0x20u);                       /* header shorter than the field */
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_E_HDRSIZE,
+              "dmcub synthetic: header 0x20 not refused as HDRSIZE");
+        PUT32(b, 0x04, 0x28u);
+
+        CHECK(rb_fwhdr_dmcub(b, 0x27u, &off, &size) == RB_FWHDR_E_SHORT,
+              "dmcub synthetic: 0x27-byte file not refused as SHORT");
+        CHECK(rb_fwhdr_dmcub(NULL, sizeof(b), &off, &size) == RB_FWHDR_E_NULL,
+              "dmcub synthetic: NULL buffer not refused");
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), NULL, &size) == RB_FWHDR_E_NO_OUT,
+              "dmcub synthetic: NULL out not refused");
+
+        /* Restored: the same container is accepted again, so the refusals
+         * above were each caused by the one field changed, not by the rest. */
+        PUT32(b, 0x18, 0x100u);
+        CHECK(rb_fwhdr_dmcub(b, sizeof(b), &off, &size) == RB_FWHDR_OK,
+              "dmcub synthetic: container not accepted after restore");
+    }
+
+    /* The decision, one case per guard (rule 48). */
+    {
+        uint32_t why = 0xabcdu;
+        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SWAP &&
+              why == RB_DMUBFW_R_SWAPPED, "dmubfw: armed id 35 with an image did not swap");
+        CHECK(rb_dmubfw_decide(34u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
+              why == RB_DMUBFW_R_NOT_ID, "dmubfw: id 34 was not refused by id");
+        CHECK(rb_dmubfw_decide(31u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
+              why == RB_DMUBFW_R_NOT_ID, "dmubfw: id 31 was not refused by id");
+        CHECK(rb_dmubfw_decide(36u, 1, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP,
+              "dmubfw: id 36 (TOC) was not refused by id");
+        CHECK(rb_dmubfw_decide(35u, 0, 1, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
+              why == RB_DMUBFW_R_NOT_ARMED, "dmubfw: unarmed id 35 was not skipped as NOT_ARMED");
+        CHECK(rb_dmubfw_decide(35u, 0, 1, RB_FWHDR_E_OVERRUN, &why) == RB_DMUBFW_SKIP &&
+              why == RB_DMUBFW_R_NOT_ARMED, "dmubfw: NOT_ARMED must outrank a slice refusal");
+        CHECK(rb_dmubfw_decide(35u, 1, 0, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP &&
+              why == RB_DMUBFW_R_NO_IMAGE, "dmubfw: armed with no image was not NO_IMAGE");
+        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_E_OVERRUN, &why) == RB_DMUBFW_SKIP &&
+              why == RB_DMUBFW_R_SLICE_BASE + RB_FWHDR_E_OVERRUN,
+              "dmubfw: a slice refusal was not carried as 16 + its code");
+        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_E_DMCUB_IP, &why) == RB_DMUBFW_SKIP &&
+              why == RB_DMUBFW_R_SLICE_BASE + RB_FWHDR_E_DMCUB_IP,
+              "dmubfw: DMCUB_IP slice refusal not carried");
+        CHECK(rb_dmubfw_decide(35u, 1, 1, RB_FWHDR_OK, NULL) == RB_DMUBFW_SKIP,
+              "dmubfw: NULL why must skip, not swap");
+        /* No skip ever reports 0: 0 is the swap's reason and nothing else. */
+        CHECK(rb_dmubfw_decide(35u, 0, 0, RB_FWHDR_OK, &why) == RB_DMUBFW_SKIP && why != 0,
+              "dmubfw: a skip reported reason 0");
+        CHECK(RB_DMUBFW_ID == 35u, "dmubfw: the swapped id is not 35");
+
+        /* The SCRATCH7 read is the same window as SCRATCH0, one dword on. */
+        CHECK(RB_DMUB_SCRATCH7_ABS == RB_DMUB_SCRATCH0_ABS + 7u,
+              "dmub scratch7 ABS is not SCRATCH0 + 7");
+        CHECK(RB_DMUB_SCRATCH7_ABS == RB_DMUB_SEG2_BASE + RB_DMUB_DW_SCRATCH7,
+              "dmub scratch7 ABS is not segment2 base + DW_SCRATCH7 (0x1ea)");
+    }
 
 #undef PUT32
 #undef CHECK

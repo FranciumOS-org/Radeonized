@@ -735,6 +735,15 @@ bool RembrandtGPUPeer::start(IOService *provider) {
         rbgpu_sentinel_hold("the DMCUB write pass-through (-rbgpudaldmub)");
     }
 
+    // 3bnd-h: -rbgpudmubfw replaces PSP id 35 and the PSP may reject the image,
+    // which can leave a boot with no acceleration or a black screen. Held the
+    // same way as -rbgpudaldmub: a boot that stays alive past 60 s still
+    // leaves the NEXT boot stock. Held whenever the token is armed, whether or
+    // not the swap then succeeds, because a refused swap is still an experiment.
+    if (rbgpu_dmubfw_hold_wanted()) {
+        rbgpu_sentinel_hold("the DMCUB firmware swap for PSP id 35 (-rbgpudmubfw)");
+    }
+
     // 2xw: publish the verdict for the OTHER kext to read.
     //
     // `RBAMDFramebuffer` has to answer the same question at probe time - is
