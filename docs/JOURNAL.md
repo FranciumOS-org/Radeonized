@@ -74887,3 +74887,29 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 **Inferred, not measured.** Getting a picture needs (1) a DMCUB image the PSP loads (or proof the running pre-OS image survives Apple's restart, since CW0/CW1 are left pointing at it), (2) the CNTL2 release, (3) DMCUB and PHY writes passed. This replaces the card's "do not start the image replacement" premise, which assumed Apple's sequence alone would be enough. Failure mode: the built-in screen can go black until reboot; volatile, the sentinel brings the next boot up stock.
 
 **Cheapest first experiment (not built).** Opt-in: pass Apple's DMCUB writes with no new image, add the CNTL2 release, keep PHY/panel walls; read whether DMCUB comes back (SCRATCH0, INBOX1_RPTR) and whether the panel survives.
+
+## 3bnd-d (2026-12-17): -rbgpudaldmub built (not yet loaded)
+
+**Built, no boot.** `-rbgpudaldmub` (exact token, default off, needs `rbgpudalenc=`, refused and disarmed like `-rbgpudalaux2`, and cleared on the stock-boot path). It opens the DMCUB wall window `[0x3638..0x36ff]` (DMU segment 2 base `0x34c0` + BASE_IDX 2 offsets `0x178..0x23f`) for **named `regDMCUB_*` registers only**. Allowlist is 110 dwords: `0x17a`, `0x18e..0x193`, `0x196..0x1f2`, `0x1f6..0x1fd`, `0x1ff`, `0x200`. Cross-checked against `third_party/linux-ref/dcn_3_1_2_offset.h` in both directions (script, not reasoning): equal sets.
+
+**Denied inside the window, on purpose.** `RBBMIF_*` (`0x17f..0x185`, not `DMCUB_`), the holes (`0x186..0x18d`, `0x194..0x195`, `0x1f3..0x1f5`, `0x1fe`), and `0x201..0x23f`. Note `0x36d4` is `regDP_DPHY_SYM320_DP_DPHY_SYM32_SAT_VC_STATUS3`, a DP_DPHY register that shares the window. The PHY, SMU, panel walls and the default drop of everything else are unchanged.
+
+**The DMCUB arm alone keeps today's labels.** With no pass arm on, a non-allowed write drops whatever wall it sits behind (`rb_daw_decide_dmub`). Only with `-rbgpudalpass` or `-rbgpudalaux2` also on does an in-window non-allowed write become a WALL, as before. The first draft got this wrong: a PHY write under the DMCUB arm alone returned WALL instead of DROP. Found by reading the decide code while writing the test, before any run; the dmub-only test rows now pin it.
+
+**Release.** After a PASSED write to `DMCUB_CNTL` (`0x36b6`, `0x1f6`) with bit 16 `DMCUB_ENABLE` set: read `DMCUB_CNTL2` (`0x36c0`, `0x200`), clear bit 0 (`regDMCUB_CNTL2` `DMCUB_SOFT_RESET`, `sh_mask` `0x1`), write only if set, once per such write, read back. Bit positions from `docs/linux-ref/dcn_3_1_2_sh_mask.h` in worktree `rembrandt-gpu-memory-reporting-06d7ad` (`DMCUB_CNTL` ENABLE `0x10000`, CNTL2 SOFT_RESET `0x1`). Upstream `dmub_dcn31.c` is **absent** from this tree and every worktree.
+
+**Telemetry** (`dmub_armed`, `dmub_passed`, `dmub_denied_nondmcub`, `dmub_cntl_last`, `dmub_cntl2_before`, `dmub_cntl2_after`, `dmub_release_count`, plus `dmub_rel_status` (0 never reached, 1 cleared, 2 already clear, 3 no register-access self, 4 non-writeReg32 route, 5 still set after clear), `dmub_samples`, `dmub_scratch0`, `dmub_inbox1_wptr`, `dmub_inbox1_rptr`). Samples publish from `rbgpu_daw_publish_all`, the controller stage flush, and only after an enable write has captured a `self`.
+
+**Hosttest.** `case_dmub_allowlist`, `case_dmub_decide`, `case_dmub_release`, `case_dmub_counters`: 110-register count, every boundary, the DP_DPHY and RBBMIF denials, the dmub-only label matrix, the combined-arm matrix, the release decision and readback, publish cadence. `make hosttest`: all passed, `dalwrite: ok`, 0 FAIL, 0 `error:`.
+
+**Break-it, one per guard, header restored after each (rule 48).** Thirteen mutations plus one added (G14). G3 and G9 first failed the build (`-Werror`, unused variable), so the first pass said nothing; re-run with the variable kept used, both fired. G12 (the `pass_aux2` term in the aux2-only branch) fired nothing: it was always true there, so I reverted that line to the original and re-checked the reverted line with a mutation, which fires 8. Kext-only guards (`enc` refusal, stock-boot disarm, route/self handling) have no hosttest and are checked by reading only.
+
+**Build.** `make plugin` ok, 45 warnings (same as 3bnd-c, none new). `kmutil libraries -p`: 0 from `SystemKernelExtensions.kc`. `grep -c IOGraphicsFamily src/plugin/Info.plist`: 0. `nm -u`: 0 own symbols. **UUID 4C2F43C9-F159-39A7-8B9A-9B67206DA5DA** (was 83F994AB). Not installed, not loaded.
+
+**Unverified.**
+- Nothing on hardware. Whether a DMCUB release drops the built-in panel, and whether the running pre-OS image survives Apple's stop/restart, is exactly what a boot must answer. The journal's 3bnd-c "sentinel brings the next boot up stock" applies only if the boot dies inside 60 s.
+- `DMCUB_CNTL2` clearing is the 3.1 semantics read from our own headers and the 660m sibling's claim (3bnd-c), not from DCN 3.1 driver source here.
+- Writes route through `writeReg32` 2-arg and 4-arg overloads. The release clears CNTL2 through the 2-arg writer for both; the 4-arg overload's extra args are not known to be inert for a plain write. Atom and BIOS routes pass DMCUB writes but cannot do the release (no register-access `self`): an enable write there publishes `dmub_rel_status` 4.
+- `rb_daw_should_wait` is unchanged: a `DMCUB_*` wait under `-rbgpudalnowait` still short-circuits. Under the arm, DAL's DMCUB waits may return early.
+- `writeRegList` stays unrouted (3dr known gap), so DMCUB writes through it are not seen by any of this.
+- Every `DMCUB_*` write is allowed, including `DMCUB_GPINT_DATAIN1` (`STOP_FW`, the first thing 3bnd-c saw Apple send).
