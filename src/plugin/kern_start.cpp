@@ -12634,10 +12634,10 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
     const uint8_t *const kPats[RB_NWT_PAT_COUNT] = { kS1, kS2, kS3, kS4, kS5, kS6, kS7 };
 
     const uint32_t armed = checkKernelArgument("-rbgpudalnowait") ? 1u : 0u;
-    // 3bnd-d: the DMCUB arm needs the route on site A, and its other sites
-    // (B, C, D1, D2 and the three leaves) are not applied under it: nothing
-    // here shows which of them poll a DMCUB register, so each one that could
-    // short-circuit a DMCUB poll is left stock rather than guessed at.
+    // 3bnd-d: the DMCUB arm needs the route on site A only. Sites B, C, D1, D2
+    // and the three leaves are untouched by it: they are patched exactly as
+    // they are without the DMCUB arm (they are what keeps powerUp from hanging,
+    // journal 3ext-o/q and 3nwt).
     const uint32_t dmubArmed = (g_dal_dmub && g_dal_enc != 0) ? 1u : 0u;
     const uint32_t waitRouteWant = static_cast<uint32_t>(rb_daw_need_wait_route_dmub(
         armed, g_dal_pass ? 1u : 0u, g_dal_aux2 ? 1u : 0u, dmubArmed, g_dal_enc));
@@ -12670,7 +12670,7 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
         rbgpu_nwt_site_t r = {};
         const uint32_t siteArmed = (s == RB_NWT_SITE_A)
                                        ? ((armed || dmubArmed) ? 1u : 0u)
-                                       : ((armed && !dmubArmed) ? 1u : 0u);
+                                       : armed;
         rbgpu_nwt_one(patcher, address, size, s, kPats[rb_nwt_pat(s)],
                       siteArmed, waitRouteWant, osOk, textOk, armed, &r);
         matches  = rb_nwt_pack_count(matches, s, r.matches);
