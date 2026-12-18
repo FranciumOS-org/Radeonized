@@ -76117,3 +76117,6 @@ No picture yet: DAL powers the sink down at t=27.9 s and 45.7 s. Apple fb1 (ATY,
 
 ## 3bnd-bd: WindowServer sets a mode on the MSI, then it is not online (2026-12-18, same boot)
 displayID 0x1a502bf8 "MSI MP2412C", fb regID 0x1000005d0: IOFBSetDisplayModeAndDepth 0x80001001 (depth 1 and 2), "Mode has dimensions 720x576", "woke on GPU: AMD"; "Unable to find display pipe for IOFB service" for all five Apple framebuffers. CGGetOnlineDisplayList lists only the panel. Earlier attempts with mode 0x0 fail in IOFBGetDisplayModeInformation. pmset sleep/wake produced no new AUX traffic. Which of these causes the drop is not established.
+
+## 3bnd-be: hotplug is not seen after boot (2026-12-18, same boot)
+Unplug/replug: no new AUX traffic (train_events 19565 unchanged). IOServiceRequestProbe on ATY,Belknap@1: one PHY_REPEATER_MODE write (#40, t=228 s), no training. So a runtime retest is not available; the boot is the only attempt. MirrorDisplays (Apple's agent, xpc event) ran 18:21:07-08, about when the DAL powered the sink down; no link between them is shown.
