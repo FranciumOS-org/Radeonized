@@ -1,7 +1,7 @@
 /* 3dls: the runtime link dial's pure logic (src/common/rb_dplinkset.h).
  *
  * Guards, each with a case that only passes when that guard is present (rule 48):
- *   P1..P14  the plan refuses in priority order, one case per refusal
+ *   P1..P16  the plan refuses in priority order, one case per refusal
  *   U1       the packed argument unpacks exactly, bits above 23 refuse
  *   C1       the cfg bytes: rate LE at +4, lanes at +0xc, flags at +0x28 zero
  *   A1       anchor + delta is the verified setPreferred VA
@@ -33,7 +33,7 @@ static struct rb_dls_in base_in(void) {
     in.armed = 1; in.osOk = 1; in.ctrlOk = 1; in.chainOk = 1; in.dcOk = 1;
     in.fnTextOk = 1; in.prologueOk = 1; in.vtableOk = 1;
     in.linkCount = 4; in.idx = 1; in.linkPtrOk = 1;
-    in.lanes = 2; in.rate = 0x0au;
+    in.lanes = 2; in.rate = 0x0au; in.linkSig = RB_DLS_SIG_DP;
     return in;
 }
 
@@ -97,6 +97,21 @@ static void case_plan(void) {
     in = base_in(); in.op = RB_DLS_OP_CLEAR; in.lanes = 0; in.rate = 0;
     ck(rb_dls_plan(&in) == RB_DLS_V_READY, "CLEAR ignores lanes and rate");
 
+    in = base_in(); in.linkSig = RB_DLS_SIG_EDP;
+    ck(rb_dls_plan(&in) == RB_DLS_V_PANEL, "P15 SET on eDP refuses");
+    in.op = RB_DLS_OP_CLEAR;
+    ck(rb_dls_plan(&in) == RB_DLS_V_PANEL, "P15 CLEAR on eDP refuses");
+    in = base_in(); in.linkSig = RB_DLS_SIG_LVDS;
+    ck(rb_dls_plan(&in) == RB_DLS_V_PANEL, "P15 SET on LVDS refuses");
+    in = base_in(); in.linkSig = 0;
+    ck(rb_dls_plan(&in) == RB_DLS_V_NOT_DP, "P16 an unknown signal refuses");
+    in = base_in(); in.linkSig = 0x04u;
+    ck(rb_dls_plan(&in) == RB_DLS_V_NOT_DP, "P16 HDMI refuses");
+    in = base_in(); in.linkSig = RB_DLS_SIG_DP_MST;
+    ck(rb_dls_plan(&in) == RB_DLS_V_READY, "P16 DP MST passes");
+    in = base_in(); in.op = RB_DLS_OP_LIST; in.linkSig = RB_DLS_SIG_EDP;
+    ck(rb_dls_plan(&in) == RB_DLS_V_LISTED, "P15 LIST still reads the panel link");
+
     ck(rb_dls_accepted(RB_DLS_V_LISTED) && rb_dls_accepted(RB_DLS_V_CALLED) &&
        rb_dls_accepted(RB_DLS_V_CLEARED), "accepted codes are the three successes");
     ck(!rb_dls_accepted(RB_DLS_V_READY) && !rb_dls_accepted(RB_DLS_V_LANES),
@@ -155,7 +170,8 @@ static void case_ptr(void) {
     ck(rb_dls_ptr_ok(0) == 0u, "K1 null refuses");
     ck(rb_dls_ptr_ok(0xffffff8000001004ULL) == 0u, "K1 unaligned refuses");
     ck(rb_dls_ptr_ok(0xffffff7f80001000ULL) == 0u, "K1 kext text band refuses");
-    ck(rb_dls_ptr_ok(0xffffffc000000000ULL) == 0u, "K1 past the heap band refuses");
+    ck(rb_dls_ptr_ok(0xffffffc8089f1000ULL) == 1u, "K1 a high heap object passes (journal 3ext-f)");
+    ck(rb_dls_ptr_ok(0xfffffff000000000ULL) == 0u, "K1 past the heap band refuses");
     ck(rb_dls_ptr_ok(0x1000ULL) == 0u, "K1 low user address refuses");
     ck(rb_dls_vt_ok(0xffffff7fb9594810ULL) == 1u, "K1 a kext vtable passes the vtable band");
     ck(rb_dls_vt_ok(0xffffff8000001000ULL) == 0u, "K1 a heap pointer is not a vtable");
@@ -190,6 +206,8 @@ static void case_capture(void) {
     ck(rb_dls_offer(&c, RB_DLS_SRC_FM, 0xffffff7f80001000ULL) == 0u && c.mask == 0u,
        "CAP kext-band pointer refuses (not an object)");
     ck(rb_dls_offer(&c, RB_DLS_SRC_FM, A + 4) == 0u && c.offers == 0u, "CAP unaligned pointer refuses");
+    ck(c.rej_n == 2u && c.rej_src == RB_DLS_SRC_FM && c.rej_ptr == A + 4,
+       "CAP a refused nonzero pointer is kept raw, null is not counted");
     ck(rb_dls_offer(&c, RB_DLS_SRC_FM, A) == 1u, "CAP first sane offer is taken");
     ck(c.ctrl == A && c.src == RB_DLS_SRC_FM && c.offers == 1u, "CAP ctrl and src from the first offer");
     ck(rb_dls_offer(&c, RB_DLS_SRC_INITWITH, A) == 1u && c.src == RB_DLS_SRC_FM,

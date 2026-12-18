@@ -210,16 +210,18 @@ static void initDiagLock() {
  * called from pluginStart() and RembrandtGPUPeer::init(), never from a hook.
  * Queue full: the push is refused and counted (pend_drop); a line or value cut to
  * fit is counted (pend_trunc). Both are published only when nonzero.
+ * 3bnd-ak: captured AMD lines may not use the last RBGPU_PEND_RESERVE slots, so
+ * pend_drop counts mostly them; pend_drop_own counts our lines and strings lost,
+ * num_drop our numbers. Those two are always published: 0 means nothing lost.
  *
  * Blob publishers (setProperty, OSData) follow the same rule: a hook requests one
  * with rbgpu_pub_request(), and rbgpu_pub_run() runs it on the refresh thread. */
-#define RBGPU_PEND_N     192
+#define RBGPU_PEND_N     384
+#define RBGPU_PEND_RESERVE 128   /* 3bnd-ak: slots captured AMD lines may not use */
 #define RBGPU_PEND_TEXT  512
 
 enum PendKind : uint8_t {
-    PEND_NUM = 1,
-    PEND_STR,
-    PEND_INC,
+    PEND_STR = 1,
     PEND_LOG,      /* rbgpu_log: formatted text, IOLog + log ring */
     PEND_LOGTAG,   /* captured AMD line: tag in key, log ring only */
 };
@@ -227,14 +229,22 @@ enum PendKind : uint8_t {
 struct PendOp {
     uint8_t  kind;
     char     key[32];          /* diag key, or the capture tag for PEND_LOGTAG */
-    uint64_t num;
     uint64_t when;             /* mach_absolute_time() at the producer */
     char     text[RBGPU_PEND_TEXT];
 };
 
+/* 3bnd-ak: numbers do not share the line queue. Bursts of captured AMD lines
+ * ("AMD ERROR! Failed to allocate size", one distinct line per failure) filled it
+ * and dropped the one-off keys behind them. A number is held per key in its own
+ * table (rb_numtab, src/common/rb_pend.h), sized like the diag table. */
+#define RBGPU_NUMTAB_N   RBGPU_MAX_DIAGS
+
 static IOSimpleLock *g_pendLock = nullptr;      /* leaf lock: never held across anything else */
 static rb_pend_t     g_pendQ;                   /* guarded by g_pendLock */
 static PendOp        g_pend[RBGPU_PEND_N];      /* guarded by g_pendLock */
+static rb_numtab_t   g_numTab;                  /* guarded by g_pendLock */
+static rb_numslot_t  g_numSlots[RBGPU_NUMTAB_N];/* guarded by g_pendLock */
+static uint32_t      g_pendOwnDrop;             /* guarded by g_pendLock: our own ops refused */
 
 // 2qw: slots 0 and 1, reserved. Seeded before any real key so that the two
 // numbers which say whether the table is trustworthy are the two that can
@@ -304,14 +314,14 @@ static void rbgpu_diag_set_str_locked(const char *key, const char *val) {
 }
 
 // Caller holds g_diagLock.
-static void rbgpu_diag_inc_locked(const char *key) {
+static void rbgpu_diag_add_locked(const char *key, uint64_t n) {
     for (size_t i = 0; i < g_diagCount; i++) {
         if (strncmp(g_diags[i].key, key, sizeof(g_diags[i].key)) == 0) {
             if (g_diags[i].type == DIAG_TYPE_NUM) {
-                g_diags[i].numVal++;
+                g_diags[i].numVal += n;
             } else {
                 g_diags[i].type   = DIAG_TYPE_NUM;
-                g_diags[i].numVal = 1;
+                g_diags[i].numVal = n;
             }
             return;
         }
@@ -321,7 +331,7 @@ static void rbgpu_diag_inc_locked(const char *key) {
         strncpy(g_diags[g_diagCount].key, key, sizeof(g_diags[g_diagCount].key) - 1);
         g_diags[g_diagCount].key[sizeof(g_diags[g_diagCount].key) - 1] = '\0';
         g_diags[g_diagCount].type   = DIAG_TYPE_NUM;
-        g_diags[g_diagCount].numVal = 1;
+        g_diags[g_diagCount].numVal = n;
         g_diagCount++;
         g_diags[RBGPU_DIAG_SLOT_USED].numVal = g_diagCount;   // 2qw
     } else {
@@ -399,14 +409,24 @@ void rbgpu_pend_init(void) {
         if (g_pendQ.cap == 0u) {
             rb_pend_init(&g_pendQ, RBGPU_PEND_N);
         }
+        if (g_numTab.cap == 0u) {                    /* 3bnd-ak */
+            rb_numtab_init(&g_numTab, g_numSlots, RBGPU_NUMTAB_N);
+        }
         IOSimpleLockUnlock(g_pendLock);
     }
 }
 
 // Caller holds g_pendLock. Returns the claimed op, or nullptr when full (counted).
-static PendOp *rbgpu_pend_claim_locked(void) {
-    const int32_t i = rb_pend_push(&g_pendQ);
-    return i < 0 ? nullptr : &g_pend[i];
+static PendOp *rbgpu_pend_claim_locked(uint8_t kind) {
+    const uint32_t reserve = (kind == PEND_LOGTAG) ? RBGPU_PEND_RESERVE : 0u;
+    const int32_t i = rb_pend_push_reserve(&g_pendQ, reserve);
+    if (i < 0) {
+        if (kind != PEND_LOGTAG) {
+            g_pendOwnDrop++;
+        }
+        return nullptr;
+    }
+    return &g_pend[i];
 }
 
 static void rbgpu_pend_put_key(PendOp *op, const char *key) {
@@ -414,18 +434,15 @@ static void rbgpu_pend_put_key(PendOp *op, const char *key) {
     op->key[sizeof(op->key) - 1] = '\0';
 }
 
-static void rbgpu_pend_num(uint8_t kind, const char *key, uint64_t val) {
+static void rbgpu_pend_num(const char *key, uint64_t val, bool inc) {
     if (!g_pendLock) {
         return;
     }
-    const uint64_t when = mach_absolute_time();
     IOSimpleLockLock(g_pendLock);
-    if (PendOp *op = rbgpu_pend_claim_locked()) {
-        op->kind = kind;
-        rbgpu_pend_put_key(op, key);
-        op->num = val;
-        op->when = when;
-        op->text[0] = '\0';
+    if (inc) {
+        rb_numtab_inc(&g_numTab, key ? key : "");
+    } else {
+        rb_numtab_put(&g_numTab, key ? key : "", val);
     }
     IOSimpleLockUnlock(g_pendLock);
 }
@@ -438,10 +455,9 @@ static void rbgpu_pend_text(uint8_t kind, const char *key, const char *text, boo
     const char *src = text ? text : "";
     const uint64_t when = mach_absolute_time();
     IOSimpleLockLock(g_pendLock);
-    if (PendOp *op = rbgpu_pend_claim_locked()) {
+    if (PendOp *op = rbgpu_pend_claim_locked(kind)) {
         op->kind = kind;
         rbgpu_pend_put_key(op, key);
-        op->num = 0;
         op->when = when;
         strncpy(op->text, src, sizeof(op->text) - 1);
         op->text[sizeof(op->text) - 1] = '\0';
@@ -458,10 +474,9 @@ static void rbgpu_pend_logv(uint8_t kind, const char *tag, const char *fmt, va_l
     }
     const uint64_t when = mach_absolute_time();
     IOSimpleLockLock(g_pendLock);
-    if (PendOp *op = rbgpu_pend_claim_locked()) {
+    if (PendOp *op = rbgpu_pend_claim_locked(kind)) {
         op->kind = kind;
         rbgpu_pend_put_key(op, tag);
-        op->num = 0;
         op->when = when;
         const int n = vsnprintf(op->text, sizeof(op->text), fmt, va);
         if (n < 0) {
@@ -502,7 +517,7 @@ void rbgpu_log_captured_va(const char *tag, const char *fmt, va_list va, void (*
 }
 
 void rbgpu_diag_set_num(const char *key, uint64_t val) {
-    rbgpu_pend_num(PEND_NUM, key, val);
+    rbgpu_pend_num(key, val, false);
     if (g_peer) {
         g_peer->scheduleRefreshDiag();
     }
@@ -516,7 +531,7 @@ void rbgpu_diag_set_str(const char *key, const char *val) {
 }
 
 void rbgpu_diag_inc(const char *key) {
-    rbgpu_pend_num(PEND_INC, key, 0u);
+    rbgpu_pend_num(key, 0u, true);
     if (g_peer) {
         g_peer->scheduleRefreshDiag();
     }
@@ -526,27 +541,7 @@ void rbgpu_diag_inc(const char *key) {
 
 // Caller holds g_diagLock. The DIAG TABLE FULL line is queued, not logged here,
 // so applying one op never produces another while the mutex is held.
-static void rbgpu_pend_apply_locked(PendOp *op) {
-    switch (op->kind) {
-    case PEND_NUM:
-        rbgpu_diag_set_num_locked(op->key, op->num);
-        break;
-    case PEND_STR:
-        rbgpu_diag_set_str_locked(op->key, op->text);
-        break;
-    case PEND_INC:
-        rbgpu_diag_inc_locked(op->key);
-        break;
-    case PEND_LOG:
-        IOLog("Radeonized: %s\n", op->text);
-        rbgpu_process_multiline_locked(nullptr, op->text, op->when);
-        break;
-    case PEND_LOGTAG:
-        rbgpu_process_multiline_locked(op->key, op->text, op->when);
-        break;
-    default:
-        break;
-    }
+static void rbgpu_diag_note_full(void) {
     if (g_diagFullPending) {
         g_diagFullPending = false;
         char msg[200];
@@ -558,6 +553,25 @@ static void rbgpu_pend_apply_locked(PendOp *op) {
     }
 }
 
+// Caller holds g_diagLock.
+static void rbgpu_pend_apply_locked(PendOp *op) {
+    switch (op->kind) {
+    case PEND_STR:
+        rbgpu_diag_set_str_locked(op->key, op->text);
+        break;
+    case PEND_LOG:
+        IOLog("Radeonized: %s\n", op->text);
+        rbgpu_process_multiline_locked(nullptr, op->text, op->when);
+        break;
+    case PEND_LOGTAG:
+        rbgpu_process_multiline_locked(op->key, op->text, op->when);
+        break;
+    default:
+        break;
+    }
+    rbgpu_diag_note_full();
+}
+
 // Refresh thread only (it takes g_diagLock, and IOLog may run here). Applies every
 // queued op in order, including ops queued by the ops it applies.
 static void rbgpu_pend_drain(void) {
@@ -565,6 +579,23 @@ static void rbgpu_pend_drain(void) {
         return;
     }
     IOLockLock(g_diagLock);
+    /* 3bnd-ak: the held numbers first. One pass over the table: each changed key is
+     * taken under the spin lock and applied outside it. */
+    for (uint32_t cursor = 0;;) {
+        rb_numslot_t num;
+        IOSimpleLockLock(g_pendLock);
+        const int32_t ns = rb_numtab_take(&g_numTab, &cursor, &num);
+        IOSimpleLockUnlock(g_pendLock);
+        if (ns < 0) {
+            break;
+        }
+        if (num.set) {
+            rbgpu_diag_set_num_locked(num.key, num.val + num.delta);
+        } else {
+            rbgpu_diag_add_locked(num.key, num.delta);
+        }
+        rbgpu_diag_note_full();
+    }
     PendOp cur;
     for (;;) {
         int32_t slot = -1;
@@ -583,10 +614,14 @@ static void rbgpu_pend_drain(void) {
     IOSimpleLockLock(g_pendLock);
     const uint32_t dropped = g_pendQ.dropped;
     const uint32_t trunc   = g_pendQ.trunc;
+    const uint32_t ownDrop = g_pendOwnDrop;         /* 3bnd-ak */
+    const uint32_t numDrop = g_numTab.dropped;
     IOSimpleLockUnlock(g_pendLock);
     if (dropped) {
         rbgpu_diag_set_num_locked("pend_drop", dropped);
     }
+    rbgpu_diag_set_num_locked("pend_drop_own", ownDrop);
+    rbgpu_diag_set_num_locked("num_drop", numDrop);
     if (trunc) {
         rbgpu_diag_set_num_locked("pend_trunc", trunc);
     }

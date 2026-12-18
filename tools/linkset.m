@@ -16,8 +16,8 @@
  *
  * Needs root for IORegistryEntrySetCFProperties. The plugin must be armed with
  * -rbgpudal -rbgpudallinkset, and a link index must come from `list` first.
- * The eDP (internal panel) link is not refused by the plugin: check the list output
- * before you set any index (journal 3bnd-ai).
+ * The plugin refuses set and clear on any link whose signal is not DP, so the
+ * internal panel (sig 0x80) is refused: dls_verdict 25 = panel, 26 = not DP.
  */
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
@@ -49,7 +49,8 @@ static void printState(io_service_t peer)
                        @"dls_src", @"dls_src_mask", @"dls_src_conflict", @"dls_ctrl_n",
                        @"dls_cs", @"dls_dc_ok", @"dls_count", @"dls_op",
                        @"dls_idx", @"dls_lanes", @"dls_rate", @"dls_calls",
-                       @"dls_verdict", @"dls_rc" ];
+                       @"dls_verdict", @"dls_rc", @"dls_svc", @"dls_rej_n", @"dls_rej_src",
+                       @"dls_raw_ptr", @"pend_drop_own", @"num_drop" ];
     for (NSString *k in head) { printKey(dg, k); }
     /* 3bnd-aj: name the chain stage reached, so the readout says where it stopped. */
     static const char *stageNames[] = { "ok (chain good)", "ctrl vtable outside kext band",
@@ -63,7 +64,7 @@ static void printState(io_service_t peer)
         printf("  chain stage:     ABSENT or unknown\n");
     }
     for (unsigned i = 0; i < 8; i++) {
-        NSArray *per = @[ @"ptr", @"lanes", @"rate", @"plane", @"prate" ];
+        NSArray *per = @[ @"ptr", @"sig", @"type", @"lanes", @"rate", @"plane", @"prate" ];
         for (NSString *s in per) {
             printKey(dg, [NSString stringWithFormat:@"dls_l%u_%@", i, s]);
         }

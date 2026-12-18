@@ -80,6 +80,100 @@ static void case_trunc(void) {
     ck(p.trunc == 0u, "G5 init clears the counters");
 }
 
+/* 3bnd-ak: the number table. One slot per key, newest value wins, increments add
+ * up, and a flood of other keys cannot evict a held one. */
+static void case_numtab_coalesce(void) {
+    rb_numslot_t slots[8], o;
+    rb_numtab_t t;
+    uint32_t i, cur = 0;
+    rb_numtab_init(&t, slots, 8u);
+    for (i = 1u; i <= 1000u; i++) {
+        ck(rb_numtab_put(&t, "dal_writes", i) == 1, "N1 a repeated key is held");
+    }
+    ck(t.used == 1u, "N1 1000 sets of one key take one slot");
+    ck(t.coalesced == 999u, "N1 every set after the first coalesces");
+    ck(t.dropped == 0u, "N1 nothing dropped");
+    ck(rb_numtab_take(&t, &cur, &o) >= 0 && o.set == 1u && o.val == 1000u && o.delta == 0u,
+       "N1 the applied value is the newest");
+    ck(rb_numtab_take(&t, &cur, &o) == -1, "N1 one dirty slot, applied once");
+    cur = 0;
+    ck(rb_numtab_take(&t, &cur, &o) == -1, "N1 a second pass does not apply it again");
+}
+
+static void case_numtab_inc(void) {
+    rb_numslot_t slots[4], o;
+    rb_numtab_t t;
+    uint32_t cur = 0;
+    rb_numtab_init(&t, slots, 4u);
+    (void)rb_numtab_inc(&t, "n");
+    (void)rb_numtab_inc(&t, "n");
+    (void)rb_numtab_inc(&t, "n");
+    ck(rb_numtab_take(&t, &cur, &o) >= 0 && o.set == 0u && o.delta == 3u, "N6 increments add up");
+    (void)rb_numtab_inc(&t, "n");
+    cur = 0;
+    ck(rb_numtab_take(&t, &cur, &o) >= 0 && o.delta == 1u, "N6 a taken delta is not applied twice");
+    (void)rb_numtab_put(&t, "n", 10);
+    (void)rb_numtab_inc(&t, "n");
+    cur = 0;
+    ck(rb_numtab_take(&t, &cur, &o) >= 0 && o.set == 1u && o.val == 10u && o.delta == 1u,
+       "N6 set then inc keeps both");
+    (void)rb_numtab_inc(&t, "n");
+    (void)rb_numtab_put(&t, "n", 5);
+    cur = 0;
+    ck(rb_numtab_take(&t, &cur, &o) >= 0 && o.val == 5u && o.delta == 0u, "N6 a set discards older increments");
+}
+
+static void case_numtab_full(void) {
+    rb_numslot_t slots[3];
+    rb_numtab_t t;
+    rb_numtab_init(&t, slots, 3u);
+    ck(rb_numtab_put(&t, "a", 1) == 1, "N2 first key held");
+    ck(rb_numtab_put(&t, "b", 2) == 1, "N2 second key held");
+    ck(rb_numtab_put(&t, "c", 3) == 1, "N2 third key held");
+    ck(rb_numtab_put(&t, "d", 4) == 0, "N2 a fourth key is refused when full");
+    ck(t.dropped == 1u, "N2 the refusal is counted");
+    ck(rb_numtab_put(&t, "b", 9) == 1, "N2 a held key still updates when full");
+    ck(t.dropped == 1u && t.coalesced == 1u, "N2 the update coalesces and drops nothing");
+}
+
+static void case_numtab_pass_ends(void) {
+    rb_numslot_t slots[4], o;
+    rb_numtab_t t;
+    uint32_t cur = 0, n = 0;
+    rb_numtab_init(&t, slots, 4u);
+    (void)rb_numtab_put(&t, "x", 1);
+    (void)rb_numtab_put(&t, "y", 2);
+    while (n < 16u && rb_numtab_take(&t, &cur, &o) >= 0) {
+        (void)rb_numtab_put(&t, o.key, 7);      /* a producer that never stops */
+        n++;
+    }
+    ck(n == 2u, "N4 one pass takes each key once even while producers write");
+    cur = 0;
+    ck(rb_numtab_take(&t, &cur, &o) >= 0 && o.val == 7u, "N4 the later set is there for the next pass");
+}
+
+static void case_numtab_zero(void) {
+    rb_numslot_t slots[1], o;
+    rb_numtab_t t;
+    uint32_t cur = 0;
+    rb_numtab_init(&t, slots, 0u);
+    ck(rb_numtab_put(&t, "z", 1) == 0 && t.dropped == 1u, "N5 a zero-cap table refuses and counts");
+    ck(rb_numtab_take(&t, &cur, &o) == -1, "N5 a zero-cap table has nothing to take");
+}
+
+/* 3bnd-ak: the reserve. A flooding producer stops short of the queue's end. */
+static void case_reserve(void) {
+    rb_pend_t p;
+    uint32_t i;
+    rb_pend_init(&p, 8u);
+    for (i = 0; i < 100u; i++) { (void)rb_pend_push_reserve(&p, 3u); }
+    ck(p.count == 5u, "R1 the flood leaves the reserved slots free");
+    ck(p.dropped == 95u, "R1 the refused pushes are counted");
+    ck(rb_pend_push(&p) >= 0, "R1 an unreserved push still fits");
+    rb_pend_init(&p, 2u);
+    ck(rb_pend_push_reserve(&p, 3u) == -1, "R2 a reserve above the cap refuses, no underflow");
+}
+
 int pend_tests(void) {
     fails = 0;
     case_zero_cap();
@@ -87,6 +181,12 @@ int pend_tests(void) {
     case_order();
     case_wrap();
     case_trunc();
+    case_numtab_coalesce();
+    case_numtab_inc();
+    case_numtab_full();
+    case_numtab_pass_ends();
+    case_numtab_zero();
+    case_reserve();
     if (fails == 0) printf("pend_test: all passed\n");
     return fails;
 }
