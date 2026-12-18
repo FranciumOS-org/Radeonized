@@ -75401,3 +75401,16 @@ No boot, load or install. Built and checked. Not loaded. Commit and push only.
 ### Boot to do (user)
 
 Not run. Arm `-rbgpudmubfw` through `tools/efi.sh bootarg add`, read `armed` / `arm_why` first (rule 8), then `dmubfw_added`, `dmubfw_add_ret`, `dmubfw_count` (the count before the add), and `dmesg` for the PSP 35 submit. The token holds the sentinel, so the next boot after it is stock.
+
+## 3bnd-k (2026-12-17) - boot 679: PSP accepts the DMCUB image, display firmware comes up
+
+Plugin E7109C83, `-rbgpudaldmub -rbgpudmubfw`, armed 1 / arm_why 0.
+`dmubfw_added` 1, `dmubfw_add_ret` 1, `psp_np_fw_load_ret` 0, `psp_hw_sub_ret`
+0; boot is accelerated. `dmub_scratch0` 3 (was 0 on every earlier restart):
+read as DAL_FW + MAILBOX_RDY. The set-entry 37 route of 3bnd-j is confirmed.
+External: ATY,Belknap@1 has AppleDisplay with the monitor's EDID,
+IOFBCurrentPixelCount 540000, but System Profiler lists only the panel and
+WindowServer still logs "Unable to find display pipe" for that framebuffer.
+Not established: `dmub_inbox1_rptr` 0 against wptr 5568 in our samples (capped
+at 32, so possibly stale) - whether DMCUB consumes commands is unmeasured.
+`dal_wall_phy` 15: PHY writes are still blocked. n=1 boot.
