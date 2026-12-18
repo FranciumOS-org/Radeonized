@@ -454,6 +454,14 @@ static void case_dmub_route_self(void) {
        "sample: inside the budget");
     ck(rb_dmub_sample_due(RB_DMUB_SAMPLE_MAX) == 0, "sample: budget is a hard stop");
 
+    /* 3bnd-l: the live sampler's inbox verdict. Three guards, one break each:
+     * no previous sample -> not advanced (have_prev), equal -> not advanced
+     * (changed, not merely read), different -> advanced. */
+    ck(rb_dmub_live_advanced(0, 0x10u, 0x20u) == 0u, "live: no previous sample is not advanced");
+    ck(rb_dmub_live_advanced(1, 0x10u, 0x10u) == 0u, "live: unchanged pointer is not advanced");
+    ck(rb_dmub_live_advanced(1, 0x10u, 0x20u) == 1u, "live: moved pointer is advanced");
+    ck(RB_DMUB_LIVE_MS == 2000u, "live: 2 s cadence");
+
     /* Route numbers are distinct, nonzero, and not the NONE sentinel. */
     ck(RB_DMUB_ROUTE_W2 != RB_DMUB_ROUTE_W4 && RB_DMUB_ROUTE_W4 != RB_DMUB_ROUTE_ATOM &&
        RB_DMUB_ROUTE_ATOM != RB_DMUB_ROUTE_BIOS && RB_DMUB_ROUTE_BIOS != RB_DMUB_ROUTE_W2,

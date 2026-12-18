@@ -75414,3 +75414,54 @@ WindowServer still logs "Unable to find display pipe" for that framebuffer.
 Not established: `dmub_inbox1_rptr` 0 against wptr 5568 in our samples (capped
 at 32, so possibly stale) - whether DMCUB consumes commands is unmeasured.
 `dal_wall_phy` 15: PHY writes are still blocked. n=1 boot.
+
+## 3bnd-l (2026-12-17) - live DMCUB sampler: periodic, uncapped, read-only
+
+Not booted. Plugin **7568D33A** (3bnd-k was E7109C83, so it moved).
+
+**What changed.** The capped sampler (`rbgpu_dmub_publish_sample`, 32 sets,
+driven only by DAL writes and the 250 ms refresh) cannot say whether DMCUB
+consumes its inbox after boot. 3bnd-l adds `rbgpu_dmub_live_action`: its own
+thread_call every `RB_DMUB_LIVE_MS` (2000), armed lazily from the first
+`rbgpu_dmub_refresh()` when `-rbgpudaldmub` is on with `rbgpudalenc=` set. It
+reads only the registers the capped sampler already reads (SCRATCH0, SCRATCH7,
+INBOX1 RPTR/WPTR, CNTL, CNTL2) and writes nothing. Keys: `dmub_live_n`,
+`dmub_live_self`, `dmub_live_adv`, `dmub_live_rptr`, `dmub_live_wptr`,
+`dmub_live_scratch0`, `dmub_live_scratch7`, `dmub_live_cntl`,
+`dmub_live_cntl2`, `dmub_live_armed` (10 new keys; the table was 1011 of 1536
+worst case before this, so room is ample). The capped samples are unchanged.
+
+**Why it calls `kickRefreshDiag()`.** `scheduleRefreshDiag()` drops a request
+inside 250 ms, and on an idle machine nothing else publishes `RBGPUDiag`, so the
+values would wait for an unrelated log line. The new method enters
+`refreshDiagCall` directly. Publishing happens in `performRefreshDiag`, which is
+the existing path to `RBGPUDiag`.
+
+**Gate.** The sampler needs the DAL `self` pointer, which only the
+`-rbgpudaldmub` write hook captures. `-rbgpudmubfw` alone therefore publishes
+`dmub_live_self 0`, not a reading.
+
+**bind_why 5** is `RB_DALBIND_W_NOT_IDX1`: the framebuffer index is not 1, so
+there is nothing to bind (not a refusal).
+
+**Pure logic.** `rb_dmub_live_advanced(have_prev, prev, now)` in `rb_dalwrite.h`
+(1 only when a previous sample exists and the RPTR changed). Three hosttest
+guards in `dalwrite_test.c`, each broken alone: forcing 1 fails "no previous"
+and "unchanged"; dropping the change term fails "unchanged"; dropping
+`have_prev` fails "no previous". Each break gave FAIL lines, no `error:`. The
+unbroken build gives 0 FAIL.
+
+**Checks.** `make hosttest`: exit 0, 0 FAIL, 0 `error:`. `rm -rf build/plugin
+&& make plugin`: exit 0, no warnings in the new lines. `kmutil libraries -p`:
+0 from `SystemKernelExtensions.kc`. `IOGraphicsFamily` in Info.plist: 0. `nm -u`:
+0 own symbols.
+
+**Not verified.**
+- Whether any live sample reads on hardware (no boot run).
+- The outbox RPTR/WPTR was not added: the capped sampler never read it, and
+  the brief limited reads to what already exists.
+- `kickRefreshDiag()` bypasses the throttle, so a refresh can now run at the
+  2 s tick plus any other trigger. Not measured under load.
+- Key names: `dmub_live_cntl` is a textual prefix of `dmub_live_cntl2`. The
+  diag table matches exactly, but any grep over these keys must be anchored
+  (rule 26).

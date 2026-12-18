@@ -10520,9 +10520,88 @@ static void rbgpu_dmub_publish_sample(void) {
     rbgpu_diag_set_num("dmub_samples",     g_dmub_samples);
 }
 
+/* 3bnd-l: LIVE DMCUB SAMPLER. The capped sampler above stops after 32 sets and
+ * only runs after DMCUB writes, so after boot nothing says whether DMCUB
+ * consumes its inbox. This one is periodic (RB_DMUB_LIVE_MS, its own thread_call),
+ * uncapped, and reads ONLY the registers the capped sampler already reads, with
+ * no writes. It needs the DAL self pointer, which only the -rbgpudaldmub write
+ * hook captures, so it is armed by -rbgpudaldmub with rbgpudalenc= set. A
+ * -rbgpudmubfw boot alone has no self and publishes dmub_live_self 0. */
+static thread_call_t g_dmub_live_call   = nullptr;
+static uint32_t      g_dmub_live_n      = 0;
+static uint32_t      g_dmub_live_prev   = 0;
+static uint32_t      g_dmub_live_have   = 0;
+static uint32_t      g_dmub_live_armed  = 0;   /* 0 never, 1 armed, 2 alloc failed */
+
+void rbgpu_request_diag_refresh(void);          /* RembrandtGPUPeer.cpp, 3bnd-l */
+
+static void rbgpu_dmub_live_publish(uint32_t live, uint32_t sc, uint32_t s7,
+                                    uint32_t rp, uint32_t wp, uint32_t cn,
+                                    uint32_t c2, uint32_t adv) {
+    rbgpu_diag_set_num("dmub_live_n",       g_dmub_live_n);
+    rbgpu_diag_set_num("dmub_live_self",    live);
+    rbgpu_diag_set_num("dmub_live_adv",     adv);
+    rbgpu_diag_set_num("dmub_live_rptr",    rp);
+    rbgpu_diag_set_num("dmub_live_wptr",    wp);
+    rbgpu_diag_set_num("dmub_live_scratch0", sc);
+    rbgpu_diag_set_num("dmub_live_scratch7", s7);
+    rbgpu_diag_set_num("dmub_live_cntl",    cn);
+    rbgpu_diag_set_num("dmub_live_cntl2",   c2);
+}
+
+static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b) {
+    (void)a; (void)b;
+    g_dmub_live_n++;
+    uint32_t live = 0;
+    uint32_t sc = RB_DMUB_UNREAD, s7 = RB_DMUB_UNREAD, rp = RB_DMUB_UNREAD;
+    uint32_t wp = RB_DMUB_UNREAD, cn = RB_DMUB_UNREAD, c2 = RB_DMUB_UNREAD;
+    if (g_dal_dmub && rbgpu_dmub_self_live()) {
+        live = 1u;
+        sc = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_SCRATCH0_ABS,  g_dal_enc));
+        s7 = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_SCRATCH7_ABS,  g_dal_enc));
+        rp = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_INBOX1_RPTR_ABS, g_dal_enc));
+        wp = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_INBOX1_WPTR_ABS, g_dal_enc));
+        cn = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL_ABS,        g_dal_enc));
+        c2 = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL2_ABS,       g_dal_enc));
+    }
+    const uint32_t adv = live ? rb_dmub_live_advanced(g_dmub_live_have, g_dmub_live_prev, rp) : 0u;
+    if (live) {
+        g_dmub_live_prev = rp;
+        g_dmub_live_have = 1u;
+    }
+    rbgpu_dmub_live_publish(live, sc, s7, rp, wp, cn, c2, adv);
+    /* Publish now: the peer's refresh is otherwise only driven by log lines and
+     * dials, so an idle machine would never show these values. */
+    rbgpu_request_diag_refresh();
+    if (g_dmub_live_call) {
+        uint64_t deadline = 0;
+        clock_interval_to_deadline(RB_DMUB_LIVE_MS, kMillisecondScale, &deadline);
+        thread_call_enter_delayed(g_dmub_live_call, deadline);
+    }
+}
+
+static void rbgpu_dmub_live_arm(void) {
+    if (g_dmub_live_armed != 0u || !g_dal_dmub || g_dal_enc == 0)
+        return;
+    g_dmub_live_call = thread_call_allocate(rbgpu_dmub_live_action, nullptr);
+    if (!g_dmub_live_call) {
+        g_dmub_live_armed = 2u;
+        rbgpu_diag_set_num("dmub_live_armed", 2u);
+        rbgpu_log("3bnd-l: thread_call_allocate FAILED - no live DMCUB sampler this boot");
+        return;
+    }
+    g_dmub_live_armed = 1u;
+    rbgpu_diag_set_num("dmub_live_armed", 1u);
+    rbgpu_diag_set_num("dmub_live_self", 0u);
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(RB_DMUB_LIVE_MS, kMillisecondScale, &deadline);
+    thread_call_enter_delayed(g_dmub_live_call, deadline);
+}
+
 /* 3bnd-f: the peer's periodic refresh calls this, before its own lock. Bounded
  * by RB_DMUB_SAMPLE_MAX and by the gate, so it costs nothing when the arm is off. */
 void rbgpu_dmub_refresh(void) {
+    rbgpu_dmub_live_arm();
     rbgpu_dmub_publish_sample();
 }
 

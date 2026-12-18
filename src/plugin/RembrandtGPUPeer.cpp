@@ -1301,6 +1301,24 @@ void RembrandtGPUPeer::scheduleRefreshDiag() {
     thread_call_enter(refreshDiagCall);
 }
 
+/* 3bnd-l: the live DMCUB sampler ticks every 2 s. scheduleRefreshDiag() drops a
+ * request inside the 250 ms window, and a dropped request on an idle machine
+ * would leave the values unpublished until an unrelated log line. This enters
+ * the refresh call directly; it is only ever driven at the tick rate. */
+void RembrandtGPUPeer::kickRefreshDiag() {
+    if (!refreshDiagCall) {
+        return;
+    }
+    g_lastRefreshAt = mach_absolute_time();
+    thread_call_enter(refreshDiagCall);
+}
+
+void rbgpu_request_diag_refresh(void) {
+    if (g_peer) {
+        g_peer->kickRefreshDiag();
+    }
+}
+
 /* 2D1: A DIAL'S WRITE MUST PUBLISH, AND `scheduleRefreshDiag()` CANNOT
  * PROMISE THAT.
  *
