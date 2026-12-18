@@ -5,6 +5,9 @@
  *   dmubwdial high <0..0xff>        set the five OFFSET_HIGH words (CW3..6, REGION5)
  *   dmubwdial low <0..4> <value>    set one target's LOW word
  *   dmubwdial vram <offset>         read 16 dwords of VRAM at a 4-aligned offset
+ *   dmubwdial allow <mask>          3bnd-p: RBDMUBWAllow, the INBOX1 class mask
+ *                                   (bit 0 xmit, 1 enc, 2 pixclk, 3 query, 4 aux;
+ *                                   default 0x1f). Bits above 4 are refused.
  *
  * Every set is followed by a two-second wait and then the state, so the reader
  * sees what the firmware did after the write, not what the call returned.
@@ -46,14 +49,15 @@ static void printState(io_service_t peer)
                        @"dmubw_applied", @"dmubw_vram_rc", @"dmub_cmd0_w0",
                        @"dmub_cmd0_w1", @"dmub_cmd0_w2", @"dmub_cmd0_w3",
                        @"dmubw_dial_n", @"dmubw_dial_high_v", @"dmubw_dial_low_v",
-                       @"dmubw_dial_low_back", @"dmubw_dial_vram_v" ];
+                       @"dmubw_dial_low_back", @"dmubw_dial_vram_v",
+                       @"dmubf_code", @"dmubf_n", @"dmubf_dial_v" ];
     for (NSString *k in keys) { printKey(dg, k); }
 }
 
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: dmubwdial state | high <0..0xff> | low <0..4> <value> | vram <offset>\n");
+        fprintf(stderr, "usage: dmubwdial state | high <0..0xff> | low <0..4> <value> | vram <offset> | allow <mask>\n");
         return 2;
     }
     io_service_t peer = IOServiceGetMatchingService(
@@ -73,6 +77,8 @@ int main(int argc, char **argv)
         set = @{ key: @(strtoul(argv[3], NULL, 0)) };
     } else if ([verb isEqualToString:@"vram"] && argc == 3) {
         set = @{ @"RBDMUBWVram": @(strtoull(argv[2], NULL, 0)) };
+    } else if ([verb isEqualToString:@"allow"] && argc == 3) {
+        set = @{ @"RBDMUBWAllow": @(strtoul(argv[2], NULL, 0)) };
     } else if (![verb isEqualToString:@"state"]) {
         fprintf(stderr, "bad arguments\n");
         IOObjectRelease(peer);

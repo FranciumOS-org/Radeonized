@@ -38,6 +38,8 @@
 #include "rb_dalwrite.h"  /* 3daw: DAL write safety wall & scoped AUX2 pass-through */
 #include "rb_dmubwin.h"  /* 3bnd-n: DMCUB window write log and mailbox snapshot */
 #include "rb_dmubwsub.h" /* 3bnd-o: -rbgpudmubwin, the OFFSET_HIGH substitution, dials, VRAM read */
+#include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
+#include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
 
 #ifndef RB_HWID_MP1
@@ -10315,6 +10317,32 @@ static void rbgpu_dmub_after_write(uint32_t reg, uint32_t wr, uint32_t val,
                                    uint32_t route, uint32_t enc);
 static void rbgpu_dmub_note_self(void *self);
 
+/* 3bnd-p: the INBOX1 command filter (src/common/rb_dmubfilter.h). Under
+ * -rbgpudmubwin every INBOX1_WPTR write is walked before it reaches the
+ * firmware: each new command is classified, a refused one is rewritten to
+ * DMUB_CMD__NULL and read back, and the pointer passed on stops before the
+ * first slot that cannot be verified.
+ *
+ * The MM_INDEX pair is shared by this walk, the sampler's VRAM read and the
+ * dials, so every VRAM access in this kext takes g_mmidx_lock. Apple's DAL is
+ * not audited for MM_INDEX use; that is the residual gap. */
+bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
+static rb_dmubf_t      g_dmubf;
+static IOSimpleLock   *g_mmidx_lock = nullptr;
+static uint32_t        g_dmubf_code = 0xffffffffu;   /* UNREAD until a walk runs */
+static uint32_t rbgpu_dmubf_wptr(uint32_t val);   /* defined below, after the DAL self */
+
+static uint32_t rbgpu_dmubf_io_read(void *ctx, uint32_t off, uint32_t *w) {
+    (void)ctx;
+    return rb_dmubwsub_vram_read(&g_hw, RB_DMUBF_RING_VRAM + off, w, RB_DMUBF_SLOT_DW)
+               == RB_DMUBWSUB_VR_OK ? 0u : 1u;
+}
+
+static uint32_t rbgpu_dmubf_io_write(void *ctx, uint32_t off, uint32_t v) {
+    (void)ctx;
+    return rb_dmubf_vram_write_dw(&g_hw, RB_DMUBF_RING_VRAM + off, v) == RB_DMUBF_WR_OK ? 0u : 1u;
+}
+
 /* 3bnd-o: -rbgpudmubwin. Effective ONLY with -rbgpudaldmub (g_dmubw_on is set
  * from g_dal_dmub). Substitutes 0x000000F4 for an OFFSET_HIGH write of 0x1 when
  * FB_LOCATION_BASE (GCMC 0x16fc, live) reads 0xF400. Every other write passes. */
@@ -10340,6 +10368,8 @@ static uint32_t rbgpu_dmubw_pre(uint32_t use, uint32_t val, uint32_t enc, int *i
     if (!g_dmubw_on)
         return val;
     const uint32_t dw = rb_dmubwlog_dw(use, enc);
+    if (dw == RB_DMUBWIN_WPTR)
+        return rbgpu_dmubf_wptr(val);     /* 3bnd-p: the filter decides the pointer */
     const int ti = rb_dmubwsub_index(dw);
     if (ti < 0)
         return val;                       /* not one of the five: no decision */
@@ -10658,6 +10688,38 @@ static void rbgpu_dmub_win_publish(uint32_t live) {
 
 /* 3bnd-o: the readback after a substituted write. Only for ix >= 0, which is
  * only a substitution, so an unsubstituted write costs no extra read. */
+/* Returns the WPTR value to put on the wire. Without the lock the walk cannot
+ * run safely, so the pointer is held where the firmware already is. */
+static uint32_t rbgpu_dmubf_wptr(uint32_t val) {
+    rb_dmubf_io_t io;
+    uint32_t out = val, live = 0u, src = 0u, code;
+    io.ctx = nullptr;
+    io.read_slot = rbgpu_dmubf_io_read;
+    io.write_dw0 = rbgpu_dmubf_io_write;
+    if (g_mmidx_lock == nullptr) {
+        g_dmubf_code = RB_DMUBF_W_NOLOCK;
+        rbgpu_diag_set_num("dmubf_code", g_dmubf_code);
+        return g_dmubf.passed_wp;
+    }
+    /* Baseline: the live INBOX1_WPTR through the DAL, read BEFORE the lock
+     * (the DAL read path must not run under our lock). A value that is not a
+     * ring offset is not a baseline: base_src 0 says so. */
+    if (!g_dmubf.inited && rbgpu_dmub_self_live()) {
+        live = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_INBOX1_WPTR_ABS, g_dal_enc));
+        if (rb_dmubf_ptr_ok(live))
+            src = 1u;
+        else
+            live = 0u;
+    }
+    IOSimpleLockLock(g_mmidx_lock);
+    rb_dmubf_set_base(&g_dmubf, live, src);
+    code = rb_dmubf_walk(&g_dmubf, &io, val, &out);
+    IOSimpleLockUnlock(g_mmidx_lock);
+    g_dmubf_code = code;
+    rbgpu_diag_set_num("dmubf_code", code);
+    return out;
+}
+
 static void rbgpu_dmubw_post(int ix) {
     uint32_t back = RB_DMUBWSUB_UNREAD;
     if (ix < 0)
@@ -10675,7 +10737,9 @@ static uint32_t rbgpu_dmubw_vram_publish(uint64_t pos) {
     uint32_t i;
     for (i = 0; i < RB_DMUBWSUB_VRAM_DW; i++)
         vr[i] = RB_DMUBWSUB_UNREAD;
+    if (g_mmidx_lock) IOSimpleLockLock(g_mmidx_lock);      /* 3bnd-p: shared MM_INDEX */
     const uint32_t rc = rb_dmubwsub_vram_read(&g_hw, pos, vr, RB_DMUBWSUB_VRAM_DW);
+    if (g_mmidx_lock) IOSimpleLockUnlock(g_mmidx_lock);
     rbgpu_diag_set_num("dmubw_vram_rc", rc);
     rbgpu_publish_blob("RBDMUBWVram", vr, sizeof(vr));
     rbgpu_diag_set_num("dmub_cmd0_w0", vr[0]);
@@ -10687,6 +10751,28 @@ static uint32_t rbgpu_dmubw_vram_publish(uint64_t pos) {
 
 /* 3bnd-o: sampler publish. The packed substitution table, and the VRAM read at
  * the fixed offset. Both are read-only; the sampler never writes a DMCUB word. */
+/* 3bnd-p: the per-class counters (RBDMUBFCls) and the recorded commands with
+ * their verdicts (RBDMUBFCmds, full 64-byte slots as read). */
+static void rbgpu_dmubf_publish(void) {
+    static uint32_t pk[RB_DMUBF_PACK_DW];
+    static uint32_t recs[RB_DMUBF_REC_CAP * RB_DMUBF_REC_DW];
+    uint32_t i, n;
+    if (!g_dmubw_on || g_mmidx_lock == nullptr)
+        return;
+    IOSimpleLockLock(g_mmidx_lock);
+    rb_dmubf_pack(&g_dmubf, g_dmubf_code, pk);
+    n = g_dmubf.n;
+    {
+        const uint32_t *flat = &g_dmubf.rec[0][0];
+        for (i = 0u; i < n * RB_DMUBF_REC_DW; i++)
+            recs[i] = flat[i];
+    }
+    IOSimpleLockUnlock(g_mmidx_lock);
+    rbgpu_publish_blob("RBDMUBFCls", pk, sizeof(pk));
+    rbgpu_publish_blob("RBDMUBFCmds", recs, sizeof(recs));
+    rbgpu_diag_set_num("dmubf_n", n);
+}
+
 static void rbgpu_dmubw_publish(void) {
     if (!g_dmubw_on)
         return;
@@ -10694,6 +10780,7 @@ static void rbgpu_dmubw_publish(void) {
     rb_dmubwsub_pack(&g_dmubwsub, st);
     rbgpu_publish_blob("RBDMUBWSub", st, sizeof(st));
     (void)rbgpu_dmubw_vram_publish(RB_DMUBWSUB_VRAM_POS);
+    rbgpu_dmubf_publish();                                        /* 3bnd-p */
 }
 
 /* 3bnd-o: runtime dials, called from RembrandtGPUPeer::setProperties. Nothing
@@ -10758,6 +10845,25 @@ uint32_t rbgpu_dmubw_dial_vram(uint64_t pos) {
         return v;
     (void)rbgpu_dmubw_vram_publish(pos);
     return RB_DMUBWSUB_DIAL_OK;
+}
+
+/* 3bnd-p: RBDMUBWAllow, the class mask. Reached only through setProperties, which
+ * the root tool (tools/dmubwdial.m) uses for every dial. Bits above the five
+ * maskable classes are refused. The mask swaps under the lock the walk holds. */
+uint32_t rbgpu_dmubf_dial_allow(uint32_t mask) {
+    uint32_t out = 0u;
+    uint32_t v = rb_dmubf_dial_allow(g_dmubw_on ? 1 : 0, mask, &out);
+    if (v == RB_DMUBF_DIAL_OK) {
+        if (g_mmidx_lock == nullptr) {
+            v = RB_DMUBF_DIAL_NOLOCK;
+        } else {
+            IOSimpleLockLock(g_mmidx_lock);
+            g_dmubf.mask = out;
+            IOSimpleLockUnlock(g_mmidx_lock);
+        }
+    }
+    rbgpu_diag_set_num("dmubf_dial_v", v);
+    return v;
 }
 
 static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b) {
@@ -14587,6 +14693,12 @@ void RGPU::init() {
               "requires -rbgpudaldmub)", g_dmubw_on ? "ARMED" : "off");
     if (g_dmubw_on)
         rb_dmubwsub_init(&g_dmubwsub);
+    if (g_dmubw_on) {                                  /* 3bnd-p */
+        rb_dmubf_init(&g_dmubf, RB_DMUBF_MASK_DEFAULT);
+        g_mmidx_lock = IOSimpleLockAlloc();
+        rbgpu_log("3bnd-p: INBOX1 filter %s, mask %#x (classes: xmit enc pixclk query aux)",
+                  g_mmidx_lock ? "ARMED" : "HOLDING (no lock)", RB_DMUBF_MASK_DEFAULT);
+    }
     rbgpu_diag_set_num("dmubw_on", g_dmubw_on ? 1u : 0u);
     char encbuf[12] = {};
     if (PE_parse_boot_argn("rbgpudalenc", encbuf, sizeof(encbuf)) && encbuf[0]) {
