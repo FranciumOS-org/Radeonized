@@ -76120,3 +76120,6 @@ displayID 0x1a502bf8 "MSI MP2412C", fb regID 0x1000005d0: IOFBSetDisplayModeAndD
 
 ## 3bnd-be: hotplug is not seen after boot (2026-12-18, same boot)
 Unplug/replug: no new AUX traffic (train_events 19565 unchanged). IOServiceRequestProbe on ATY,Belknap@1: one PHY_REPEATER_MODE write (#40, t=228 s), no training. So a runtime retest is not available; the boot is the only attempt. MirrorDisplays (Apple's agent, xpc event) ran 18:21:07-08, about when the DAL powered the sink down; no link between them is shown.
+
+## 3bnd-bf: static read after the drop (2026-12-18, same boot)
+ATY,Belknap@1 has no IOFBConfig property (Belknap@0 has one with IOFBModes); it has IOFBCurrentPixelClock 27000000, pixel count 540000 (720x576, about 27 MHz), IOAccelIndex 2. One IOAccelDisplayPipeUserClient2 exists (panel); IOAccelDisplayPipeCapabilities is on the accelerator (global). Saved WindowServer display sets name only the panel. Inferred: the only mode set was a 27 MHz fallback; why DAL offers no real mode is the next question. Link powered down 3 s after training, cause unknown.
