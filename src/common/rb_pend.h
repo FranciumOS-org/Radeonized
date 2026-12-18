@@ -64,6 +64,12 @@ static inline int32_t rb_pend_pop(rb_pend_t *p) {
     return (int32_t)slot;
 }
 
+/* 3bnd-al: the slot of the i-th queued op, oldest first. The caller keeps
+ * i < p->count, under the lock that guards push and pop. */
+static inline uint32_t rb_pend_at(const rb_pend_t *p, uint32_t i) {
+    return (p->tail + i) % p->cap;
+}
+
 static inline void rb_pend_note_trunc(rb_pend_t *p) {
     p->trunc++;
 }

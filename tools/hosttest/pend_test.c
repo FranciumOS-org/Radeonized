@@ -174,6 +174,17 @@ static void case_reserve(void) {
     ck(rb_pend_push_reserve(&p, 3u) == -1, "R2 a reserve above the cap refuses, no underflow");
 }
 
+/* 3bnd-al: the queued-slot walk used to coalesce strings, across the wrap. */
+static void case_at(void) {
+    rb_pend_t p;
+    rb_pend_init(&p, 4u);
+    (void)rb_pend_push(&p); (void)rb_pend_push(&p); (void)rb_pend_push(&p);
+    (void)rb_pend_pop(&p);  (void)rb_pend_pop(&p);
+    (void)rb_pend_push(&p); (void)rb_pend_push(&p);      /* slots 2, 3, 0 queued */
+    ck(p.count == 3u && rb_pend_at(&p, 0u) == 2u && rb_pend_at(&p, 1u) == 3u &&
+       rb_pend_at(&p, 2u) == 0u, "A1 the walk is oldest first and wraps");
+}
+
 int pend_tests(void) {
     fails = 0;
     case_zero_cap();
@@ -187,6 +198,7 @@ int pend_tests(void) {
     case_numtab_pass_ends();
     case_numtab_zero();
     case_reserve();
+    case_at();
     if (fails == 0) printf("pend_test: all passed\n");
     return fails;
 }

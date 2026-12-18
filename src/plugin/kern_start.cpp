@@ -13897,6 +13897,16 @@ static bool hooked_dls_init(void *parser, void *ctrl) {
     return ok;
 }
 
+/* 3bnd-al: the raw value each stage of the chain read, refused or not. 0 means the
+ * stage was not reached by the last dial. */
+static void rbgpu_dls_zero_raw(void) {
+    static const char *const keys[] = { "dls_ctrl", "dls_vt1", "dls_f1", "dls_x",
+        "dls_vt2", "dls_f2", "dls_srv", "dls_svt", "dls_slot", "dls_dc" };
+    for (uint32_t i = 0u; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        rbgpu_diag_set_num(keys[i], 0u);
+    }
+}
+
 /* 3bnd-ak: the controller from the registry, for a boot where no creator offered
  * it. Returns a retained object (the caller releases it) or null. Never called
  * from a hook: matching takes locks and allocates. */
@@ -13929,16 +13939,22 @@ static uint32_t rbgpu_dls_chain(void *ctrl, void **outSrv, uint32_t *stage) {
     *stage  = RB_DLS_CS_OK;
     if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(ctrl))) { *stage = RB_DLS_CS_CTRL_VT; return 0u; }
     const uint64_t vt1 = *reinterpret_cast<const uint64_t *>(ctrl);
+    rbgpu_diag_set_num("dls_vt1", vt1);
     if (!rb_dls_vt_ok(vt1)) { *stage = RB_DLS_CS_CTRL_VT; return 0u; }
     const uint64_t f1 = *reinterpret_cast<const uint64_t *>(vt1 + RB_DLS_VT_CTRL);
+    rbgpu_diag_set_num("dls_f1", f1);
     if (!rb_dls_text_ok(f1)) { *stage = RB_DLS_CS_CTRL_SLOT; return 0u; }
     void *x = reinterpret_cast<void *(*)(void *)>(f1)(ctrl);
+    rbgpu_diag_set_num("dls_x", reinterpret_cast<uint64_t>(x));
     if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(x))) { *stage = RB_DLS_CS_X_PTR; return 0u; }
     const uint64_t vt2 = *reinterpret_cast<const uint64_t *>(x);
+    rbgpu_diag_set_num("dls_vt2", vt2);
     if (!rb_dls_vt_ok(vt2)) { *stage = RB_DLS_CS_X_VT; return 0u; }
     const uint64_t f2 = *reinterpret_cast<const uint64_t *>(vt2 + RB_DLS_VT_DALSRV);
+    rbgpu_diag_set_num("dls_f2", f2);
     if (!rb_dls_text_ok(f2)) { *stage = RB_DLS_CS_X_SLOT; return 0u; }
     void *srv = reinterpret_cast<void *(*)(void *)>(f2)(x);
+    rbgpu_diag_set_num("dls_srv", reinterpret_cast<uint64_t>(srv));
     if (!rb_dls_ptr_ok(reinterpret_cast<uint64_t>(srv))) { *stage = RB_DLS_CS_SRV_PTR; return 0u; }
     *outSrv = srv;
     return 1u;
@@ -13947,8 +13963,10 @@ static uint32_t rbgpu_dls_chain(void *ctrl, void **outSrv, uint32_t *stage) {
 /* The slot that srv's vtable holds at 0xb8 must be the computed function. */
 static uint32_t rbgpu_dls_slot_is_fn(void *srv) {
     const uint64_t vt = *reinterpret_cast<const uint64_t *>(srv);
+    rbgpu_diag_set_num("dls_svt", vt);
     if (!rb_dls_vt_ok(vt)) { return 0u; }
     const uint64_t slot = *reinterpret_cast<const uint64_t *>(vt + RB_DLS_VT_SETPREF);
+    rbgpu_diag_set_num("dls_slot", slot);
     return (g_dls_fn != 0u && slot == g_dls_fn) ? 1u : 0u;
 }
 
@@ -13958,8 +13976,10 @@ static void rbgpu_dls_publish_links(uint64_t dc, uint32_t dcOk, uint32_t count) 
     char k[40];
     for (uint32_t i = 0u; i < RB_DLS_MAX_LINKS_PUB; i++) {
         uint32_t ok = 0u, lanes = 0u, rate = 0u, plane = 0u, prate = 0u, type = 0u, sig = 0u;
+        uint64_t raw = 0u;
         if (dcOk && i < count) {
             const uint64_t lp = *reinterpret_cast<const uint64_t *>(dc + RB_DLS_DC_LINKS_OFF + 8u * i);
+            raw = lp;
             if (rb_dls_ptr_ok(lp)) {
                 ok = 1u;
                 lanes = *reinterpret_cast<const uint32_t *>(lp + RB_DLS_LINK_CAP_LANES);
@@ -13977,6 +13997,7 @@ static void rbgpu_dls_publish_links(uint64_t dc, uint32_t dcOk, uint32_t count) 
         snprintf(k, sizeof(k), "dls_l%u_prate", i); rbgpu_diag_set_num(k, prate);
         snprintf(k, sizeof(k), "dls_l%u_type", i);  rbgpu_diag_set_num(k, type);
         snprintf(k, sizeof(k), "dls_l%u_sig", i);   rbgpu_diag_set_num(k, sig);
+        snprintf(k, sizeof(k), "dls_l%u_raw", i);   rbgpu_diag_set_num(k, raw);
     }
     rbgpu_diag_set_num("dls_dc_ok", dcOk);
     rbgpu_diag_set_num("dls_count", (dcOk && count < 255u) ? count : 0u);
@@ -14002,6 +14023,7 @@ static void rbgpu_dls_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("dls_src_conflict", 0);
     rbgpu_diag_set_num("dls_svc",     0);
     rbgpu_dls_publish_rej();
+    rbgpu_dls_zero_raw();
     rbgpu_diag_set_num("dls_cs",      RB_DLS_CS_NONE); /* chain stage reached; 0 = chain good */
     rbgpu_diag_set_num("dls_calls",   0);
     rbgpu_diag_set_num("dls_verdict", RB_DLS_V_UNSET);
@@ -14081,6 +14103,8 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
         }
     }
     rbgpu_dls_publish_rej();
+    rbgpu_dls_zero_raw();
+    rbgpu_diag_set_num("dls_ctrl", ctrl);
     in.ctrlOk = rb_dls_ptr_ok(ctrl) ? 1u : 0u;
 
     void *srv = nullptr;
@@ -14092,6 +14116,7 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
     uint32_t count = 0u;
     if (in.chainOk) {
         dc = *reinterpret_cast<const uint64_t *>(reinterpret_cast<const uint8_t *>(srv) + RB_DLS_SRV_DC_OFF);
+        rbgpu_diag_set_num("dls_dc", dc);
         in.dcOk = rb_dls_ptr_ok(dc) ? 1u : 0u;
     }
     if (in.dcOk) {

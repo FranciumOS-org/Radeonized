@@ -455,7 +455,21 @@ static void rbgpu_pend_text(uint8_t kind, const char *key, const char *text, boo
     const char *src = text ? text : "";
     const uint64_t when = mach_absolute_time();
     IOSimpleLockLock(g_pendLock);
-    if (PendOp *op = rbgpu_pend_claim_locked(kind)) {
+    /* 3bnd-al: a string still queued under this key takes the new value in place.
+     * The DAL ring republishes eight strings every 256th register op, which
+     * filled the queue between two drains (pend_drop_own). */
+    PendOp *op = nullptr;
+    for (uint32_t i = 0; kind == PEND_STR && key && i < g_pendQ.count; i++) {
+        PendOp *q = &g_pend[rb_pend_at(&g_pendQ, i)];
+        if (q->kind == PEND_STR && strncmp(q->key, key, sizeof(q->key) - 1) == 0) {
+            op = q;
+            break;
+        }
+    }
+    if (!op) {
+        op = rbgpu_pend_claim_locked(kind);
+    }
+    if (op) {
         op->kind = kind;
         rbgpu_pend_put_key(op, key);
         op->when = when;
