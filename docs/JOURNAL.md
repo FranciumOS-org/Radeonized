@@ -76079,3 +76079,6 @@ Correction to 3bnd-aq: by the v6.6 field layout 0x200 already selects source DIG
 ## 3bnd-as: boot with -rbgpudigfe: encoder connected and clocked during training, lane 1 still no CR (2026-12-18)
 Plugin D4EA5F88, logs/boot-digfe-peer.txt. SYMCLKC 0x221 (1 set, 54 already, 0 fail); DIG2_BE_CNTL 0x20000400 (15 sets, 0 fail), seen in the first training snapshot. x2 HBR as before. 0x202 = 01 00 on every read: lane 0 CR, lane 1 none. Not the cause.
 Next test: same build, USB-C plug flipped, reboot. If lane 1 gets CR and lane 0 does not, one physical PHY2 pair is silent (3bnd-ae: flipped x1 lost CR, which fits).
+
+## 3bnd-at: same build, plug flipped: neither lane gets CR (2026-12-18)
+logs/boot-digfe-flip-peer.txt. x2 HBR written as before; 0x202 = 00 00 on all attempts, sink asks swing up to 3 on both lanes. Unflipped (3bnd-as): 01 00. The prediction "the dead lane swaps sides" failed. What fits, not proven: only one PHY2 pair transmits, and flipped, that pair is not one of the two the adapter listens to. Linux works x2 in both orientations (logs/linux/).
