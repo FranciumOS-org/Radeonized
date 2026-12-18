@@ -72,6 +72,7 @@ int aux2rec_tests(void);      /* 3bnd-t */
 int trainlog_tests(void);     /* 3bnd-w */
 int digen_tests(void);        /* 3bnd-y */
 int tps3_tests(void);         /* 3bnd-aa */
+int digfe_tests(void);        /* 3bnd-ae */
 int physnap_tests(void);      /* 3bnd-ac */
 int pend_tests(void);         /* 3bnd-af */
 int dallink_tests(void);      /* 3dlc */
@@ -954,6 +955,7 @@ int main(int argc, char **argv)
     failures += trainlog_tests();     /* 3bnd-w */
     failures += digen_tests();        /* 3bnd-y */
     failures += tps3_tests();         /* 3bnd-aa */
+    failures += digfe_tests();        /* 3bnd-ae */
     failures += physnap_tests();      /* 3bnd-ac */
     failures += pend_tests();         /* 3bnd-af */
     failures += dallink_tests();      /* 3dlc */
