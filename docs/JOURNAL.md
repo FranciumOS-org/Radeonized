@@ -75776,3 +75776,48 @@ The trap: 0x57a5 is ALSO the 3.1.2 address of an allowed register (FORCE_DIG_DIS
 4. The pipe update locks (VUPDATE_LOCK_SET) are not in the list. Likely needed before the pipe is programmed; a follow-up generator family, the user's decision.
 
 **Next (user).** An armed boot is the external-display set from CLAUDE.md with `-rbgpudalpipe`, cable at boot, `-rbgpudalpass` still off. Read `pipe_armed`, `pipe_pass`, `dal_pipe_refused`, `aux2rec_events`, `RBDIG2Drop`, and `tools/re/aux_decode.py` on the ioreg dump. No sentinel hold is added (same decision as 3bnd-r); the pipe arm writes only pipes 1..3 and DOMAIN1..3, so the panel is not in the write path. Decide the wall (finding 1) before expecting an OTG1 raster.
+
+## 3bnd-u: PANEL wall OTG range fixed, OTG1 H/V and pipe update locks in the pipe arm (2026-12-17)
+
+**Build.** Plugin UUID `EE1E339B-DB34-38E0-B642-E3BF3C7E58BF` (build/out, dev build). `make hosttest`: all passed, 0 FAIL. `make plugin`: rc 0, 45 warnings (same count, none in the patched ranges). `kmutil libraries`: rc 0, 0 from SystemKernelExtensions.kc. Own undefined symbols 0. IOGraphicsFamily 0.
+
+**1. PANEL wall OTG range (src/common/rb_dalwrite.h, generator WALLS).**
+- Header (`third_party/linux-ref/dcn_3_1_2_offset.h`), BASE_IDX 2, OTG0 block: 0x4fea (OTG0_OTG_H_TOTAL) .. 0x5062 (OTG0_OTG_SPARE_REGISTER). OTG1 starts at 0x506a (stride 0x80).
+- Old wall `0x5000..0x506f` covered OTG0 0x5001..0x5062 and OTG1 H/V 0x506a..0x506f. It left the 22 OTG0 registers 0x4fea..0x4fff open.
+- What else was in 0x5000..0x506f: nothing outside OTG0/OTG1. Every named register there is OTG0_ or OTG1_. No pipe-0 protection is dropped by the change.
+- New wall: `0x4fea..0x5062`. Plus `0x3616` (OTG0_INTERRUPT_DEST, the one OTG0 register outside the block).
+- OTG1 H/V (0x506a..0x506f) is no longer a source wall. It is pipe-only: `rb_daw_pipe_only` in `rb_daw_decide_ext` returns WALL(RB_DAW_WALL_PIPE=5, "pipe") unless the pipe arm is on (pipe = dig2 && pass_pipe). Without this, `-rbgpudalpass` alone would pass OTG1 timing once it is unwalled.
+- **Not covered, your decision:** OTG0-named registers are covered. Other pipe-0 blocks are not walled: VTG0_CONTROL (0x39ed), OPP_PIPE0_OPP_PIPE_CONTROL (0x4d4c), ODM0_OPTC_* (0x4f8a..0x4f91). They are instance-0 display registers with no source wall, so `-rbgpudalpass` (OFF) can reach them. This was already true before this change: a gap, not a regression.
+
+**2. Pipe table (2125 entries, was 2104).**
+- +6 OTG1 H/V (0x506a..0x506f), now in the OTG family and selected automatically.
+- +15 per-pipe update locks: `ADR_CFG_CUR_VUPDATE_LOCK_SET{1,2,3}`, `ADR_CFG_VUPDATE_LOCK_SET{n}`, `ADR_VUPDATE_LOCK_SET{n}`, `CFG_VUPDATE_LOCK_SET{n}`, `CUR_VUPDATE_LOCK_SET{n}` (BASE_IDX 3, base 0x9000; SET0 excluded). Stride checked uniform (5) by the generator.
+- Walled excluded: 0 (was 6).
+- DP stream encoder / DIO for the external stream: **none added.** Checked `logs/dig.txt` drops (the 256-record 3bnd-s capture): no DP2_ / DIG2_ / DP_SEC / VID / MSA / MSE / STEER drop. The DP2 stream registers already pass the DIG2 route (P lines). The only DIO drop is `DIO_MEM_PWR_CTRL` (0x539e), a global, excluded. Note: that capture predates the 1024 cap; a fresh armed boot is needed for a current drop list.
+- Also in the drop log, OTG1_OTG_DOUBLE_BUFFER_CONTROL (0x509b), MPC1..3_MPCC_UPDATE_LOCK_SEL and MPCC_TOP/BOT/OPP_ID are already in the table under the existing families; they were dropped only because the pipe arm was off in that boot.
+
+**Generator (tools/re/pipe_allow_gen.py).** `verify_wall`: every named OTG0_ register must be walled; OTG1 H/V must not be walled and must be in the table. Lock stride check added. Regenerated `src/common/rb_pipe_allow.h`, `--check` ok.
+
+**Tests (hosttest).**
+- `dalwrite_test.c`: wall boundaries for 0x4fe9 (open), 0x4fea, 0x4fff, 0x5062 (walled), 0x5063 (open), 0x3615 (open), 0x3616 (walled), OTG1 H/V (not source-walled).
+- `pipe_test.c`: count 2125; OTG1 H/V in; OTG0 H_TOTAL out of the table; locks SET1/SET3 in, SET0 out; decisions with the pipe arm (PASS, DROP without it, SET0 DROP); `case_otg_wall`: for every OTG0 dword 0x4fea..0x5062 and 0x3616, all 64 arm combinations are WALL(panel) when any of all/aux2/dig2 is on and DROP otherwise. OTG1 H/V pass only when dig2 and pipe are both on.
+- Previous expectation "OTG0_OTG_H_TOTAL is DROP" was wrong (the wall was open there). Corrected to WALL.
+
+**Break-it (scratch copies, `scratchpad/breakit2.py`).**
+- W1 OTG0 wall reverted to 0x5000..0x506f: FIRES (1290 lines).
+- W2 OTG0 block not walled: FIRES.
+- W3 0x3616 point removed: FIRES (32).
+- W4 pipe-only gate removed: FIRES (145).
+- W5 pipe-only gate keyed on pass_pipe without dig2: FIRES (48).
+- W6 lock row 0x9514 removed from the table: FIRES (HI is last).
+- W7 lock row duplicated (sort/unique): FIRES.
+- W8 OTG1 H_TOTAL row replaced: FIRES (sort/unique).
+- G1 generator WALLS back to 0x5000..0x506f: rc 1, refused (OTG0_OTG_H_TOTAL not walled).
+- G2 OTG1 H/V added to WALLS: rc 1, refused (source-walled, must be pipe-only).
+- G3 lock families include instance 0: rc 1, refused by name.
+- G4 lock template dropped: `--report` silent (report does not compare), **`--check` against the committed header: rc 1.**
+- Note: the "W6" label in the scratch log was miswritten; it removes a lock row.
+
+**Open decisions (user).**
+1. Wall VTG0 / OPP_PIPE0 / ODM0 (pipe-0 display blocks, unwalled, see above).
+2. The external-stream registers are already complete on the DIG2 route; a fresh armed boot should confirm the drop log is empty for DP2_/DIG2_ before a DIO table is added.

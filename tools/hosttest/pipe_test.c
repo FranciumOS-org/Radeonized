@@ -13,7 +13,9 @@
  *   0x0134 DCCG_GATE_DISABLE_CNTL                 (shared: never)
  *   0x3935 DCN_VM_FB_LOCATION_BASE                (global: never)
  *   0x3aa5 HUBP0_DCSURF_SURFACE_CONFIG, 0x5001 OTG0_OTG_CONTROL (instance 0; walled)
- *   0x506a OTG1_OTG_H_TOTAL                       (PANEL wall range: excluded)
+ *   0x506a OTG1_OTG_H_TOTAL                       (pipe-only: in the table, pipe arm)
+ *   0x9514 ADR_CFG_CUR_VUPDATE_LOCK_SET1          (pipe 1 update lock: allowed)
+ *   0x950f ADR_CFG_CUR_VUPDATE_LOCK_SET0          (instance 0 lock: never)
  *   0x574b DIG2_DIG_FE_CNTL                       (the DIG2 arm still passes it)
  */
 #include <stdio.h>
@@ -32,7 +34,7 @@ static void case_table(void) {
     uint32_t i;
     static const uint32_t unsorted[4] = { 0x0144u, 0x0146u, 0x0145u, 0x0147u };
     static const uint32_t dup[3]      = { 0x0144u, 0x0144u, 0x0145u };
-    ck(RB_PIPE_ALLOW_COUNT == 2104u, "pipe allowlist count is 2104");
+    ck(RB_PIPE_ALLOW_COUNT == 2125u, "pipe allowlist count is 2125 (2104 + OTG1 H/V + 15 update locks)");
     ck(rb_pipe_allow_tbl[0] == RB_PIPE_ALLOW_LO, "LO is the first entry");
     ck(rb_pipe_allow_tbl[RB_PIPE_ALLOW_COUNT - 1u] == RB_PIPE_ALLOW_HI, "HI is the last entry");
     ck(rb_pipe_allow_sorted(rb_pipe_allow_tbl, RB_PIPE_ALLOW_COUNT) == 1,
@@ -75,9 +77,15 @@ static void case_membership(void) {
     ck(rb_pipe_allowed(0x39bcu) == 0, "DCHUBBUB_ARB_DRAM_STATE_CNTL is out (global)");
     /* The DIG2 allowlist is separate; the pipe table does not hold it. */
     ck(rb_pipe_allowed(0x574bu) == 0, "DIG2_DIG_FE_CNTL is not a pipe entry");
-    /* OTG1 timing that the PANEL wall covers is excluded, not passed. */
-    ck(rb_pipe_allowed(0x506au) == 0, "OTG1_OTG_H_TOTAL is out (walled)");
-    ck(rb_pipe_allowed(0x506fu) == 0, "OTG1_OTG_V_TOTAL is out (walled)");
+    /* 3bnd-u: OTG1 H/V totals are in the table (pipe-only, not source-walled). */
+    ck(rb_pipe_allowed(0x506au) == 1, "OTG1_OTG_H_TOTAL is in (pipe-only)");
+    ck(rb_pipe_allowed(0x506fu) == 1, "OTG1_OTG_V_TOTAL is in (pipe-only)");
+    ck(rb_pipe_allowed(0x4feau) == 0, "OTG0_OTG_H_TOTAL is out (instance 0)");
+    /* 3bnd-u: per-pipe update locks, instances 1..3 only. */
+    ck(rb_pipe_allowed(0x9514u) == 1, "ADR_CFG_CUR_VUPDATE_LOCK_SET1 is in");
+    ck(rb_pipe_allowed(0x9522u) == 1, "CUR_VUPDATE_LOCK_SET3 is in");
+    ck(rb_pipe_allowed(0x950fu) == 0, "ADR_CFG_CUR_VUPDATE_LOCK_SET0 is out (instance 0)");
+    ck(rb_pipe_allowed(0x9510u) == 0, "CFG_VUPDATE_LOCK_SET0 is out (instance 0)");
 }
 
 /* ---- decisions with the pipe arm --------------------------------------- */
@@ -126,13 +134,23 @@ static void case_decisions(void) {
     ck(wr == RB_DAW_WALL_PANEL, "pipe: OTG0_OTG_CONTROL wall reason PANEL");
     ck(dec(0x3aa5u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_WALL,
        "pipe: HUBP0 is WALL");
-    /* OTG0_OTG_H_TOTAL is not walled by the source walls, and not in the pipe
-     * table, so it is DROP. The pipe arm cannot reach it either way. */
-    ck(dec(0x4feau, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
-       "pipe: OTG0_OTG_H_TOTAL is DROP (instance 0)");
-    /* OTG1 timing the PANEL wall covers: WALL wins over the pipe arm. */
-    ck(dec(0x506au, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_WALL,
-       "pipe: OTG1_OTG_H_TOTAL is WALL (existing wall still wins)");
+    /* 3bnd-u: OTG0_OTG_H_TOTAL (0x4fea) is walled; it was open before the fix. */
+    ck(dec(0x4feau, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_WALL,
+       "pipe: OTG0_OTG_H_TOTAL is WALL (instance 0)");
+    ck(wr == RB_DAW_WALL_PANEL, "pipe: OTG0_OTG_H_TOTAL wall reason PANEL");
+    /* OTG1 H/V: pipe-only. The pipe arm passes it; other arms see WALL pipe. */
+    ck(dec(0x506au, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_PASS,
+       "pipe: OTG1_OTG_H_TOTAL PASS with dig2 + pipe");
+    ck(dec(0x506au, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 0, 0, &out, &wr) == RB_DAW_DEC_WALL
+       && wr == RB_DAW_WALL_PIPE, "pipe: OTG1_OTG_H_TOTAL is WALL(pipe) without the pipe arm");
+
+    /* 3bnd-u: the pipe-1 update lock passes only with the pipe arm; SET0 never. */
+    ck(dec(0x9514u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_PASS,
+       "pipe: ADR_CFG_CUR_VUPDATE_LOCK_SET1 PASS with dig2 + pipe");
+    ck(dec(0x9514u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 0, 0, &out, &wr) == RB_DAW_DEC_DROP,
+       "pipe: ADR_CFG_CUR_VUPDATE_LOCK_SET1 DROP without the pipe arm");
+    ck(dec(0x950fu, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
+       "pipe: ADR_CFG_CUR_VUPDATE_LOCK_SET0 is DROP (instance 0)");
 
     /* Shared and global: DROP. */
     ck(dec(0x0134u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
@@ -194,6 +212,50 @@ static void case_deny_overlap(void) {
 }
 
 /* ---- the arm: DIG2 route open and units declared ------------------------ */
+/* 3bnd-u: every OTG0 register is walled under every arm combination that reaches
+ * the wall check; OTG1 H/V totals pass only with the pipe arm (and dig2). Every
+ * combination is run, so a missing arm guard shows up here. */
+static void case_otg_wall(void) {
+    uint32_t x, m, out = 0, wr = 0, d;
+    uint32_t all, aux2, dmub, dig2, pipe, remap;
+    for (x = 0x4feau; x <= 0x5062u; x++) {
+        for (m = 0u; m < 64u; m++) {
+            all = m & 1u; aux2 = (m >> 1) & 1u; dmub = (m >> 2) & 1u;
+            dig2 = (m >> 3) & 1u; pipe = (m >> 4) & 1u; remap = (m >> 5) & 1u;
+            d = dec(x, RB_DCN_ENC_DWORD, all, aux2, dmub, dig2, pipe, remap, &out, &wr);
+            if (all || aux2 || dig2) {
+                ck(d == RB_DAW_DEC_WALL && wr == RB_DAW_WALL_PANEL,
+                   "otg0: an OTG0 register is WALL(panel) under every arm");
+            } else {
+                ck(d == RB_DAW_DEC_DROP, "otg0: dmub or pipe alone DROP an OTG0 register");
+            }
+        }
+    }
+    /* 0x3616 is OTG0_INTERRUPT_DEST (the same rule). */
+    for (m = 0u; m < 64u; m++) {
+        all = m & 1u; aux2 = (m >> 1) & 1u; dmub = (m >> 2) & 1u;
+        dig2 = (m >> 3) & 1u; pipe = (m >> 4) & 1u; remap = (m >> 5) & 1u;
+        d = dec(0x3616u, RB_DCN_ENC_DWORD, all, aux2, dmub, dig2, pipe, remap, &out, &wr);
+        ck(d != RB_DAW_DEC_PASS && d != RB_DAW_DEC_REDIRECT && d != RB_DAW_DEC_BLOCK,
+           "otg0: OTG0_INTERRUPT_DEST never passes");
+    }
+    /* OTG1 H/V: pass only with dig2 + pipe; every other combination is not a PASS. */
+    for (x = 0x506au; x <= 0x506fu; x++) {
+        for (m = 0u; m < 64u; m++) {
+            all = m & 1u; aux2 = (m >> 1) & 1u; dmub = (m >> 2) & 1u;
+            dig2 = (m >> 3) & 1u; pipe = (m >> 4) & 1u; remap = (m >> 5) & 1u;
+            d = dec(x, RB_DCN_ENC_DWORD, all, aux2, dmub, dig2, pipe, remap, &out, &wr);
+            if (pipe == 0u || dig2 == 0u) {
+                ck(d != RB_DAW_DEC_PASS && d != RB_DAW_DEC_REDIRECT && d != RB_DAW_DEC_BLOCK,
+                   "otg1 timing passes only under the pipe arm (no pipe arm: not PASS)");
+            }
+            if (pipe == 1u && dig2 == 1u && remap == 0u) {
+                ck(d == RB_DAW_DEC_PASS, "otg1 timing PASS under the pipe arm");
+            }
+        }
+    }
+}
+
 static void case_arm(void) {
     ck(rb_pipe_arm_ok(1u, 1u, RB_DCN_ENC_DWORD) == 1u, "arm: DIG2 route + wanted + dword units is armed");
     ck(rb_pipe_arm_ok(1u, 1u, RB_DCN_ENC_BYTE) == 1u, "arm: DIG2 route + wanted + byte units is armed");
@@ -228,6 +290,7 @@ int pipe_tests(void) {
     case_decisions();
     case_deny_overlap();
     case_arm();
+    case_otg_wall();
     case_waits();
     printf("pipe: %s (%d failures)\n", fails == before ? "ok" : "FAILED", fails - before);
     return fails - before;

@@ -9923,6 +9923,7 @@ static const char *rbgpu_daw_wall_name(uint32_t reason) {
     case RB_DAW_WALL_DMCUB: return "dmcub";
     case RB_DAW_WALL_SMU:   return "smu";
     case RB_DAW_WALL_PANEL: return "panel";
+    case RB_DAW_WALL_PIPE:  return "pipe";
     default:                return "none";
     }
 }

@@ -17,6 +17,7 @@
 #define RB_DAW_WALL_DMCUB 2u  /* Pre-OS DMCUB [0x3638..0x36ff]                 */
 #define RB_DAW_WALL_SMU   3u  /* Navi21 SMU11 mailbox (0x16273/0x16274/0x1628a)*/
 #define RB_DAW_WALL_PANEL 4u  /* Pipe 0 / eDP panel owned by RBAMDFramebuffer  */
+#define RB_DAW_WALL_PIPE  5u  /* 3bnd-u: OTG1 H/V totals, the pipe arm only    */
 
 /* Unified write gate outcomes. */
 #define RB_DAW_DEC_DROP           0u
@@ -43,7 +44,8 @@ static inline uint32_t rb_daw_wall_reason(uint32_t abs_dw)
 
     /* 4. Pipe 0 / internal eDP panel owned by RBAMDFramebuffer. */
     if ((abs_dw >= 0x5410u && abs_dw <= 0x542bu) || /* DP_AUX0              */
-        (abs_dw >= 0x5000u && abs_dw <= 0x506fu) || /* OTG0 (BASE_IDX 2)    */
+        (abs_dw >= 0x4feau && abs_dw <= 0x5062u) || /* OTG0 (BASE_IDX 2): 0x4fea..0x5062 (3bnd-u; was 0x5000..0x506f, which walled OTG1 H/V and left 0x4fea..0x4fff open) */
+        abs_dw == 0x3616u ||                        /* OTG0_INTERRUPT_DEST (3bnd-u) */
         (abs_dw >= 0x0140u && abs_dw <= 0x0143u) || /* OTG0 pixel rate (b1) */
         (abs_dw >= 0x3aa0u && abs_dw <= 0x3b3fu) || /* HUBP0/HUBPREQ0/RET0  */
         (abs_dw >= 0x5540u && abs_dw <= 0x563fu) || /* DIG0 + DP0           */
@@ -387,6 +389,14 @@ static inline uint32_t rb_daw_dig2_route(uint32_t arg, uint32_t enc, uint32_t dw
  * 3bnd-r: `pass_dig2` opens the DIG2/DP2 allowlist on the pass_all==0 path. */
 /* 3bnd-t: the pipe arm is honoured only with the DIG2 route open (it is the
  * same machinery), so pass_pipe on its own answers exactly as before. */
+/* 3bnd-u: OTG1 H/V totals (0x506a..0x506f, BASE_IDX 2). Not a source wall any
+ * more, but only the pipe arm may write them: every other arm keeps the WALL it
+ * had before, so -rbgpudalpass alone cannot move OTG1 timing. */
+static inline int rb_daw_pipe_only(uint32_t abs_dw)
+{
+    return (abs_dw >= 0x506au && abs_dw <= 0x506fu) ? 1 : 0;
+}
+
 static inline uint32_t rb_daw_decide_ext(uint32_t arg, uint32_t enc,
                                          uint32_t pass_all, uint32_t pass_aux2,
                                          uint32_t pass_dmub, uint32_t pass_dig2,
@@ -437,6 +447,11 @@ static inline uint32_t rb_daw_decide_ext(uint32_t arg, uint32_t enc,
 
     if (wr != RB_DAW_WALL_NONE) {
         if (wall_reason) { *wall_reason = wr; }
+        return RB_DAW_DEC_WALL;
+    }
+
+    if (rb_daw_pipe_only(dw) != 0 && pipe == 0u) {
+        if (wall_reason) { *wall_reason = RB_DAW_WALL_PIPE; }
         return RB_DAW_DEC_WALL;
     }
 

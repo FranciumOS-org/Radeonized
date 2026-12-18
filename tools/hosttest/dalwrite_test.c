@@ -49,11 +49,21 @@ static void case_wall_boundaries(void) {
     ck(rb_daw_wall_reason(0x542cu) == RB_DAW_WALL_NONE,  "AUX1 lo open");
     ck(rb_daw_wall_reason(0x5448u) == RB_DAW_WALL_NONE,  "AUX2 lo open");
 
-    ck(rb_daw_wall_reason(0x4fffu) == RB_DAW_WALL_NONE,  "OTG0 -1 open");
+    /* 3bnd-u: the OTG0 block is 0x4fea..0x5062 (header). OTG1 H/V (0x506a..0x506f)
+     * is no longer a source wall; it is pipe-only (rb_daw_pipe_only). */
+    ck(rb_daw_wall_reason(0x4fe9u) == RB_DAW_WALL_NONE,  "OTG0 -1 open");
+    ck(rb_daw_wall_reason(0x4feau) == RB_DAW_WALL_PANEL, "OTG0_OTG_H_TOTAL blocked");
+    ck(rb_daw_wall_reason(0x4fffu) == RB_DAW_WALL_PANEL, "OTG0 0x4fff blocked");
     ck(rb_daw_wall_reason(0x5000u) == RB_DAW_WALL_PANEL, "OTG0 lo blocked");
     ck(rb_daw_wall_reason(0x501cu) == RB_DAW_WALL_PANEL, "OTG0_MASTER_EN blocked");
-    ck(rb_daw_wall_reason(0x506fu) == RB_DAW_WALL_PANEL, "OTG0 hi blocked");
-    ck(rb_daw_wall_reason(0x5070u) == RB_DAW_WALL_NONE,  "OTG0 +1 open");
+    ck(rb_daw_wall_reason(0x5062u) == RB_DAW_WALL_PANEL, "OTG0_SPARE_REGISTER blocked");
+    ck(rb_daw_wall_reason(0x5063u) == RB_DAW_WALL_NONE,  "OTG0 +1 open (no register)");
+    ck(rb_daw_wall_reason(0x3615u) == RB_DAW_WALL_NONE,  "OTG0_INTERRUPT_DEST -1 open");
+    ck(rb_daw_wall_reason(0x3616u) == RB_DAW_WALL_PANEL, "OTG0_INTERRUPT_DEST blocked");
+    ck(rb_daw_wall_reason(0x3617u) == RB_DAW_WALL_NONE,  "OTG1_INTERRUPT_DEST open");
+    ck(rb_daw_wall_reason(0x506au) == RB_DAW_WALL_NONE,  "OTG1_OTG_H_TOTAL not source-walled");
+    ck(rb_daw_wall_reason(0x506fu) == RB_DAW_WALL_NONE,  "OTG1_OTG_V_TOTAL not source-walled");
+    ck(rb_daw_wall_reason(0x5070u) == RB_DAW_WALL_NONE,  "OTG1 +1 open");
     ck(rb_daw_wall_reason(0x5081u) == RB_DAW_WALL_NONE,  "OTG1 open");
     ck(rb_daw_wall_reason(0x013fu) == RB_DAW_WALL_NONE,  "OTG0 b1 -1 open");
     ck(rb_daw_wall_reason(0x0140u) == RB_DAW_WALL_PANEL, "OTG0 b1 lo blocked");
