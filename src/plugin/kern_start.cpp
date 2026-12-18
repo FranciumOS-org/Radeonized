@@ -45,6 +45,7 @@
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
+#include "rb_digfe.h"    /* 3bnd-ae: -rbgpudigfe DIG2 SYMCLKC and BE_CNTL at the same trigger */
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
@@ -9884,6 +9885,11 @@ static uint64_t g_pipe_pass   = 0;         // pipe-table writes passed or redire
 // and not -rbgpunodigen. Sets DIG_BE_EN_CNTL bit 0 only (rb_digen.h). Counters: diag.
 static bool     g_digen_on    = false;
 static rb_digen_t g_digen     = {};
+// 3bnd-ae: -rbgpudigfe. At the same DP2 trigger writes as 3bnd-y (before it), sets
+// SYMCLKC_CLOCK_ENABLE (0x162) to Linux 0x221 and adds DIG2 to DIG2_DIG_BE_CNTL FE
+// source (0x5770 bit 10). Needs -rbgpudaldig2 and rbgpudalenc=. Counters: diag.
+static bool     g_digfe_on   = false;
+static rb_digfe_t g_digfe    = {};
 // 3bnd-aa: -rbgpudaltps3. Hides TPS4 from the DAL: bit 7 of the reply byte for
 // DP_MAX_DOWNSPREAD (0x003, 0x2203) is cleared in a native read reply. Needs -rbgpudaldig2
 // and rbgpudalenc=. Observes writes; never writes a register (rb_tps3.h).
@@ -10607,6 +10613,85 @@ static void rbgpu_digen_trigger(void *self, uint32_t dw, uint32_t enc) {
     rbgpu_digen_publish();
 }
 
+// 3bnd-ae: publish the DIG2 front-end counters. Triggers are rare: every event publishes.
+static void rbgpu_digfe_publish(void) {
+    rbgpu_diag_set_num("digfe_armed",         g_digfe_on ? 1u : 0u);
+    rbgpu_diag_set_num("digfe_checks",        g_digfe.checks);
+    rbgpu_diag_set_num("digfe_noself",        g_digfe.noself);
+    rbgpu_diag_set_num("digfe_last_trig",     g_digfe.last_trig);
+    rbgpu_diag_set_num("digfe_last_ms",       g_digfe.last_ms);
+    rbgpu_diag_set_num("digfe_sym_already",   g_digfe.sym_already);
+    rbgpu_diag_set_num("digfe_sym_reads_bad", g_digfe.sym_reads_bad);
+    rbgpu_diag_set_num("digfe_sym_sets",      g_digfe.sym_sets);
+    rbgpu_diag_set_num("digfe_sym_fail",      g_digfe.sym_fail);
+    rbgpu_diag_set_num("digfe_sym_before",    g_digfe.sym_before);
+    rbgpu_diag_set_num("digfe_sym_after",     g_digfe.sym_after);
+    rbgpu_diag_set_num("digfe_be_already",    g_digfe.be_already);
+    rbgpu_diag_set_num("digfe_be_reads_bad",  g_digfe.be_reads_bad);
+    rbgpu_diag_set_num("digfe_be_sets",       g_digfe.be_sets);
+    rbgpu_diag_set_num("digfe_be_fail",       g_digfe.be_fail);
+    rbgpu_diag_set_num("digfe_be_before",     g_digfe.be_before);
+    rbgpu_diag_set_num("digfe_be_after",      g_digfe.be_after);
+}
+
+// 3bnd-ae: called from the w2 hook for an ALLOWED trigger write (dw is 0x57d8 or
+// 0x57cc, the same trigger as 3bnd-y), before the 3bnd-y enable. Each register is
+// a DAL read, then one write only if the value differs, then a read-back. Only
+// 0x162 and 0x5770 are ever written (rb_digfe_target_ok).
+static void rbgpu_digfe_trigger(void *self, uint32_t dw, uint32_t enc) {
+    const uint32_t selfOk = (self != nullptr &&
+                             rb_vhs_self_ok((uint64_t)(uintptr_t)self)) ? 1u : 0u;
+    const uint32_t gate = rb_digen_gate(dw, g_digfe_on ? 1u : 0u, enc, selfOk);
+    if (gate == RB_DIGEN_GATE_NO)
+        return;
+    if (gate == RB_DIGEN_GATE_NOSELF) {
+        rb_digfe_note_noself(&g_digfe);
+        rbgpu_digfe_publish();
+        return;
+    }
+    if (orig_dal_hwr_2pj == nullptr || orig_dal_w2_2ph == nullptr)
+        return;
+    const uint32_t ms = rbgpu_uptime_ms32();
+    g_digfe.checks++;
+    g_digfe.last_trig = dw;
+    g_digfe.last_ms   = ms;
+
+    // SYMCLKC_CLOCK_ENABLE (0x162): FE clock on, FE source DIG2 (Linux 0x221).
+    const uint32_t argS = rb_dmub_arg(RB_DIGFE_SYMCLKC_DW, enc);
+    if (argS != RB_DMUB_ARG_BAD && rb_digfe_target_ok(RB_DIGFE_SYMCLKC_DW)) {
+        const uint32_t curS  = orig_dal_hwr_2pj(self, argS);            /* read, original path */
+        const uint32_t wantS = rb_digfe_symclk_value(curS);
+        if (rb_digfe_plan(&g_digfe.sym_already, &g_digfe.sym_reads_bad,
+                          &g_digfe.sym_before, &g_digfe.sym_after, curS, wantS) != 0u) {
+            orig_dal_w2_2ph(self, argS, wantS);                         /* the one write */
+            const uint32_t back = orig_dal_hwr_2pj(self, argS);
+            rb_digfe_note_set(&g_digfe.sym_sets, &g_digfe.sym_fail, &g_digfe.sym_after,
+                              wantS, RB_DIGFE_SYMCLKC_MASK, back);
+            if (g_digfe.sym_sets <= 16u)
+                rbgpu_log("3bnd-ae: SYMCLKC 0x162 at trigger %#x (%u ms): read %#x, wrote %#x, "
+                          "read back %#x", dw, ms, curS, wantS, back);
+        }
+    }
+
+    // DIG2_DIG_BE_CNTL (0x5770): add DIG2 to DIG_FE_SOURCE_SELECT (bit 10).
+    const uint32_t argB = rb_dmub_arg(RB_DIGFE_BE_CNTL_DW, enc);
+    if (argB != RB_DMUB_ARG_BAD && rb_digfe_target_ok(RB_DIGFE_BE_CNTL_DW)) {
+        const uint32_t curB  = orig_dal_hwr_2pj(self, argB);
+        const uint32_t wantB = rb_digfe_be_value(curB);
+        if (rb_digfe_plan(&g_digfe.be_already, &g_digfe.be_reads_bad,
+                          &g_digfe.be_before, &g_digfe.be_after, curB, wantB) != 0u) {
+            orig_dal_w2_2ph(self, argB, wantB);                         /* the one write */
+            const uint32_t back = orig_dal_hwr_2pj(self, argB);
+            rb_digfe_note_set(&g_digfe.be_sets, &g_digfe.be_fail, &g_digfe.be_after,
+                              wantB, RB_DIGFE_BE_MASK, back);
+            if (g_digfe.be_sets <= 16u)
+                rbgpu_log("3bnd-ae: DIG2_DIG_BE_CNTL 0x5770 at trigger %#x (%u ms): read %#x, "
+                          "wrote %#x, read back %#x", dw, ms, curB, wantB, back);
+        }
+    }
+    rbgpu_digfe_publish();
+}
+
 // 3bnd-aa: publish the TPS3 counters (rule 20: changed beside applied).
 static void rbgpu_tps3_publish(void) {
     rbgpu_diag_set_num("tps3_armed",     g_tps3_on ? 1u : 0u);
@@ -10664,6 +10749,8 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     rbgpu_tps3_write_feed(reg, val);                                     /* 3bnd-aa */
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
+        if (g_digfe_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
+            rbgpu_digfe_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-ae */
         if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
             rbgpu_digen_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-y */
         const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
@@ -15813,6 +15900,13 @@ void RGPU::init() {
     rbgpu_diag_set_num("digen_armed", g_digen_on ? 1u : 0u);
     rbgpu_log("3bnd-y: DIG2 enable at DP2 trigger writes %s (sets DIG_BE_EN bit 0 "
               "only; -rbgpunodigen disarms)", g_digen_on ? "ARMED" : "off");
+    g_digfe_on = (g_dal_dig2 && g_dal_enc != 0 && checkKernelArgument("-rbgpudigfe")) ? true : false;  /* 3bnd-ae */
+    if (checkKernelArgument("-rbgpudigfe") && !g_digfe_on)
+        rbgpu_log("3bnd-ae: -rbgpudigfe REFUSED - it needs -rbgpudaldig2 and rbgpudalenc= "
+                  "(SYMCLKC 0x162 and DIG2 BE_CNTL 0x5770 stay untouched)");
+    rbgpu_digfe_publish();
+    rbgpu_log("3bnd-ae: DIG2 front end at DP2 trigger writes %s (SYMCLKC 0x162 -> 0x221, "
+              "DIG2_DIG_BE_CNTL 0x5770 bit 10; -rbgpudigfe)", g_digfe_on ? "ARMED" : "off");
     g_tps3_on = (g_dal_dig2 && g_dal_enc != 0 && checkKernelArgument("-rbgpudaltps3")) ? true : false;  /* 3bnd-aa */
     rbgpu_tps3_publish();
     rbgpu_log("3bnd-aa: TPS4 hidden from the DAL on DP_MAX_DOWNSPREAD (0x003, 0x2203) %s "

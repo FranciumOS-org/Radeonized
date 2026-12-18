@@ -148,6 +148,7 @@ External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
 - `-rbgpudallinkcap` (3dlc, needs `-rbgpudal`): rewrites the four fail-safe link-cap immediates in AMDRadeonX6000Framebuffer from {1 lane, rate 6} to {2 lanes, rate 0x0a}; exactly four matches or nothing (`src/common/rb_dallink.h`). Readouts `dlc_*`.
 - `-rbgpudallinkset` (3dls, needs `-rbgpudal`): runtime dial, `sudo build/out/linkset list` then `set <link> <lanes 1|2|4> <rate 0x6|0xa|0x14>` or `clear <link>`; no eDP refusal yet, so `list` first (`src/common/rb_dplinkset.h`, 3bnd-ai).
 - `-rbgpudallinkpref` (3dlp, needs `-rbgpudal`): DP / DP MST link preference 2 lanes, rate 0x0a at boot; routes the setter (0xc0c7fd0) and the preferred-or-cap getter (0xc0c8134). eDP and LVDS never touched (`src/common/rb_dlpref.h`, 3bnd-an).
+- `-rbgpudigfe` (3bnd-ae, needs `-rbgpudaldig2` and `rbgpudalenc=`): at the DP2 trigger writes, SYMCLKC 0x162 to Linux 0x221 and DIG2_DIG_BE_CNTL 0x5770 bit 10 (`src/common/rb_digfe.h`); readouts `digfe_*`.
 - `-rbgpuhevc` hardware HEVC · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.
 - Other `-rbgpufb*` experiment args: see the long card (git) or grep the journal.
