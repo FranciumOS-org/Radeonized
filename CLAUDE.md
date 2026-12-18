@@ -59,6 +59,7 @@ few restarts: runtime dials and live readouts.
 - **Never `kmutil unload` the framebuffer kext — it panics.** Reboot.
 - Commit before any load. Commit and push any time without asking.
 - No deliberate diagnostic panics.
+- **Hooks never block (3bnd-af).** A DAL hook holds a spin lock: no IOLock, IOLog, allocation or setProperty under it. Diag and log producers only stage (`rbgpu_diag_set_*`, `rbgpu_log`, drained on the refresh thread); a blob publisher is requested with `rbgpu_pub_request()`, never called.
 - Adding an SMU message group is the user's decision; say what it changes.
 - **NootedRed / NootRX (ChefKiss OKL v1) forbid AI reading. Do not read.** Read
   NullMoth's LICENCE before its code. 660m-Metal is GPL-2.0: readable, no copy.

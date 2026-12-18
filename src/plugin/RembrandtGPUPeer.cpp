@@ -17,6 +17,9 @@
 #include "rb_osver.h"
 #include "rb_retire.h"   /* 2C2: RB_RETIRE_DRAIN_MAX for the dial's bound */
 #include "rb_gpuname.h"  /* 2CA: RB_GPUNAME_MAX for the handover buffer */
+#include "rb_pend.h"     /* 3bnd-af: hook-safe diag and log staging */
+#include <libkern/OSAtomic.h>   /* 3bnd-af: OSBitOrAtomic, OSBitAndAtomic */
+extern void rbgpu_pub_run(void);   /* 3bnd-af: kern_start.cpp, refresh thread */
 
 // 2xx: the one-time migration off the pre-2xw consume-by-overwrite values.
 // Defined with the rest of the arming gate, far below; called from start()
@@ -122,8 +125,8 @@ static size_t    s_snapHead      = 0;
 static size_t    s_snapLogCount  = 0;
 static size_t    s_snapDiagCount = 0;
 
-static char      s_log_buf[RBGPU_BUF_SIZE];
-static char      s_capture_buf[RBGPU_BUF_SIZE];
+/* 3bnd-af: s_log_buf and s_capture_buf went with the locked formatter; the
+ * producers now format into the queue slot (rbgpu_pend_logv). */
 static char      s_line_scratch[RBGPU_LINE_MAX];
 
 extern uint64_t g_guard_calls;
@@ -179,6 +182,58 @@ static void initDiagLock() {
     }
 }
 
+/* 3bnd-af: HOOK-SAFE DIAG AND LOG STAGING.
+ *
+ * A DAL register hook runs with a spin lock held (preemption_level 1). Two things
+ * this file used to do there are illegal:
+ *   - IOLockLock(g_diagLock). An IOLock is a sleeping mutex: uncontended it is
+ *     fine, contended it calls thread_block with preemption disabled, which
+ *     panics ("blocking while holding a spinlock", Kernel-2026-12-18-011653 and
+ *     -011801, both from rbgpu_dal_allow_enc -> rbgpu_dig2_publish).
+ *   - IOLog. The console and msgbuf path can block. wrap_iolog reaches
+ *     rbgpu_log_captured_va for every AMD kext log line, including the ones made
+ *     under the hook, so the capture path had the same problem.
+ *
+ * So the producers (rbgpu_diag_set_*, rbgpu_diag_inc, rbgpu_log,
+ * rbgpu_log_captured_va) take ONLY g_pendLock, an IOSimpleLock held for a slot
+ * claim and a copy or a vsnprintf. They never allocate, never take a mutex and
+ * never log. The consumer is performRefreshDiag, on the refresh thread_call:
+ * rbgpu_pend_drain() applies the queue to the diag table and the log ring under
+ * g_diagLock, and does the IOLog there. Keys, values, log lines and log
+ * timestamps are the same as before (the timestamp is taken at the producer).
+ * What changes is latency: a value set from a hook reaches the table at the next
+ * refresh, which is the same gate that already governs RBGPUDiag.
+ *
+ * Allocation: g_diagLock and g_pendLock are allocated only in rbgpu_pend_init(),
+ * called from pluginStart() and RembrandtGPUPeer::init(), never from a hook.
+ * Queue full: the push is refused and counted (pend_drop); a line or value cut to
+ * fit is counted (pend_trunc). Both are published only when nonzero.
+ *
+ * Blob publishers (setProperty, OSData) follow the same rule: a hook requests one
+ * with rbgpu_pub_request(), and rbgpu_pub_run() runs it on the refresh thread. */
+#define RBGPU_PEND_N     192
+#define RBGPU_PEND_TEXT  512
+
+enum PendKind : uint8_t {
+    PEND_NUM = 1,
+    PEND_STR,
+    PEND_INC,
+    PEND_LOG,      /* rbgpu_log: formatted text, IOLog + log ring */
+    PEND_LOGTAG,   /* captured AMD line: tag in key, log ring only */
+};
+
+struct PendOp {
+    uint8_t  kind;
+    char     key[32];          /* diag key, or the capture tag for PEND_LOGTAG */
+    uint64_t num;
+    uint64_t when;             /* mach_absolute_time() at the producer */
+    char     text[RBGPU_PEND_TEXT];
+};
+
+static IOSimpleLock *g_pendLock = nullptr;      /* leaf lock: never held across anything else */
+static rb_pend_t     g_pendQ;                   /* guarded by g_pendLock */
+static PendOp        g_pend[RBGPU_PEND_N];      /* guarded by g_pendLock */
+
 // 2qw: slots 0 and 1, reserved. Seeded before any real key so that the two
 // numbers which say whether the table is trustworthy are the two that can
 // never be evicted by it filling up.
@@ -198,6 +253,9 @@ static void rbgpu_diag_reserve_locked(void) {
     g_diagCount = 2;
 }
 
+// Caller holds g_diagLock. 2dt/2db/2ds/3dre: a full table is flagged, never
+// silent. The flag is turned into a log line by rbgpu_pend_apply_locked, outside
+// this function, so the table code never logs while it holds the mutex.
 static void rbgpu_diag_set_num_locked(const char *key, uint64_t val) {
     rbgpu_diag_reserve_locked();
     for (size_t i = 0; i < g_diagCount; i++) {
@@ -216,34 +274,61 @@ static void rbgpu_diag_set_num_locked(const char *key, uint64_t val) {
         g_diags[RBGPU_DIAG_SLOT_USED].numVal = g_diagCount;
         return;
     }
-    // 2dt: a full table used to drop new keys in silence, so "absent" became a
-    // lie. 2db hit this at 96 and raised it to 192 with the note "absent has to
-    // mean absent"; the 2ds boot filled 192 exactly and lost stamp_wb_e0 the
-    // same way. Say so once, loudly, instead of letting the next reader infer
-    // that a key was never set.
-    // 2fz: this used to call rbgpu_log from here, and every caller of this
-    // function holds g_diagLock. rbgpu_log takes g_diagLock too, and an IOLock
-    // is NOT recursive: the same thread blocking on a lock it already holds
-    // blocks FOREVER, with no panic and no log line. That is a permanent hard
-    // stop of exactly the shape this milestone family has been chasing - and
-    // it fires only when the table first reaches the cap, once per boot, which
-    // would make it look non-deterministic.
-    //
-    // It is NOT what stopped the 2fy boot: that boot's table held 246 of 320
-    // and "DIAG TABLE FULL" has never appeared in any log this project has
-    // captured. It is a live bug found by reading, with the table now at 246
-    // and climbing, and it is fixed here rather than left to fire later.
     g_diagFullPending = true;
-    if (false) {
-        rbgpu_log("*** DIAG TABLE FULL at %d entries - '%s' and every later key is "
-                  "being DROPPED. Absent no longer means absent; raise "
-                  "RBGPU_MAX_DIAGS.", RBGPU_MAX_DIAGS, key);
+}
+
+// Caller holds g_diagLock.
+static void rbgpu_diag_set_str_locked(const char *key, const char *val) {
+    for (size_t i = 0; i < g_diagCount; i++) {
+        if (strncmp(g_diags[i].key, key, sizeof(g_diags[i].key)) == 0) {
+            g_diags[i].type = DIAG_TYPE_STR;
+            strncpy(g_diags[i].strVal, val, sizeof(g_diags[i].strVal) - 1);
+            g_diags[i].strVal[sizeof(g_diags[i].strVal) - 1] = '\0';
+            return;
+        }
+    }
+    rbgpu_diag_reserve_locked();                               // 2qw
+    if (g_diagCount < RBGPU_MAX_DIAGS) {
+        strncpy(g_diags[g_diagCount].key, key, sizeof(g_diags[g_diagCount].key) - 1);
+        g_diags[g_diagCount].key[sizeof(g_diags[g_diagCount].key) - 1] = '\0';
+        g_diags[g_diagCount].type = DIAG_TYPE_STR;
+        strncpy(g_diags[g_diagCount].strVal, val, sizeof(g_diags[g_diagCount].strVal) - 1);
+        g_diags[g_diagCount].strVal[sizeof(g_diags[g_diagCount].strVal) - 1] = '\0';
+        g_diagCount++;
+        g_diags[RBGPU_DIAG_SLOT_USED].numVal = g_diagCount;   // 2qw
+    } else {
+        g_diagFullPending = true;                              // 2qw
     }
 }
 
-static void rbgpu_log_append_locked(const char *line) {
-    uint64_t now = mach_absolute_time();
+// Caller holds g_diagLock.
+static void rbgpu_diag_inc_locked(const char *key) {
+    for (size_t i = 0; i < g_diagCount; i++) {
+        if (strncmp(g_diags[i].key, key, sizeof(g_diags[i].key)) == 0) {
+            if (g_diags[i].type == DIAG_TYPE_NUM) {
+                g_diags[i].numVal++;
+            } else {
+                g_diags[i].type   = DIAG_TYPE_NUM;
+                g_diags[i].numVal = 1;
+            }
+            return;
+        }
+    }
+    rbgpu_diag_reserve_locked();                               // 2qw
+    if (g_diagCount < RBGPU_MAX_DIAGS) {
+        strncpy(g_diags[g_diagCount].key, key, sizeof(g_diags[g_diagCount].key) - 1);
+        g_diags[g_diagCount].key[sizeof(g_diags[g_diagCount].key) - 1] = '\0';
+        g_diags[g_diagCount].type   = DIAG_TYPE_NUM;
+        g_diags[g_diagCount].numVal = 1;
+        g_diagCount++;
+        g_diags[RBGPU_DIAG_SLOT_USED].numVal = g_diagCount;   // 2qw
+    } else {
+        g_diagFullPending = true;                              // 2qw
+    }
+}
 
+// Caller holds g_diagLock. `now` is the producer's timestamp.
+static void rbgpu_log_append_locked(const char *line, uint64_t now) {
     g_rbgpuLogSeq++;   // 2fx: counts dedupe bumps too, so a repeating line still shows progress
 
     if (g_logCount > 0) {
@@ -265,7 +350,8 @@ static void rbgpu_log_append_locked(const char *line) {
     }
 }
 
-static void rbgpu_process_multiline_locked(const char *tag, char *buffer) {
+// Caller holds g_diagLock. Mutates `buffer` (splits it at newlines).
+static void rbgpu_process_multiline_locked(const char *tag, char *buffer, uint64_t now) {
     char *cursor = buffer;
     while (*cursor) {
         char *eol = strchr(cursor, '\n');
@@ -282,9 +368,9 @@ static void rbgpu_process_multiline_locked(const char *tag, char *buffer) {
         if (len > 0) {
             if (tag && tag[0] != '\0') {
                 snprintf(s_line_scratch, sizeof(s_line_scratch), "%s %s", tag, cursor);
-                rbgpu_log_append_locked(s_line_scratch);
+                rbgpu_log_append_locked(s_line_scratch, now);
             } else {
-                rbgpu_log_append_locked(cursor);
+                rbgpu_log_append_locked(cursor, now);
             }
         }
 
@@ -295,41 +381,117 @@ static void rbgpu_process_multiline_locked(const char *tag, char *buffer) {
     }
 }
 
-void rbgpu_log(const char *fmt, ...) {
-    initDiagLock();
-    if (g_diagLock) {
-        IOLockLock(g_diagLock);
-        va_list args;
-        va_start(args, fmt);
-        vsnprintf(s_log_buf, sizeof(s_log_buf), fmt, args);
-        va_end(args);
+/* ---- producers: hook-safe ------------------------------------------------- */
 
-        /* 3br: the brand in the log is Radeonized. Nothing in tools/ greps
-         * this prefix (checked), so it is display only; the bundle id, the
-         * class names, the -rbgpu* boot-args and the rbgpu-* NVRAM keys are
-         * deliberately UNCHANGED, because the EFI config.plist, this
-         * machine's NVRAM and 60 000 lines of journal all cite them. */
-        IOLog("Radeonized: %s\n", s_log_buf);
-        rbgpu_process_multiline_locked(nullptr, s_log_buf);
-        IOLockUnlock(g_diagLock);
+// Called once, from pluginStart() and RembrandtGPUPeer::init(), never from a hook.
+void rbgpu_pend_init(void) {
+    initDiagLock();
+    if (!g_pendLock) {
+        IOSimpleLock *l = IOSimpleLockAlloc();
+        if (l && !OSCompareAndSwapPtr(nullptr, l, reinterpret_cast<void * volatile *>(&g_pendLock))) {
+            IOSimpleLockFree(l);
+        }
     }
+    if (g_pendLock) {
+        IOSimpleLockLock(g_pendLock);
+        if (g_pendQ.cap == 0u) {
+            rb_pend_init(&g_pendQ, RBGPU_PEND_N);
+        }
+        IOSimpleLockUnlock(g_pendLock);
+    }
+}
+
+// Caller holds g_pendLock. Returns the claimed op, or nullptr when full (counted).
+static PendOp *rbgpu_pend_claim_locked(void) {
+    const int32_t i = rb_pend_push(&g_pendQ);
+    return i < 0 ? nullptr : &g_pend[i];
+}
+
+static void rbgpu_pend_put_key(PendOp *op, const char *key) {
+    strncpy(op->key, key ? key : "", sizeof(op->key) - 1);
+    op->key[sizeof(op->key) - 1] = '\0';
+}
+
+static void rbgpu_pend_num(uint8_t kind, const char *key, uint64_t val) {
+    if (!g_pendLock) {
+        return;
+    }
+    const uint64_t when = mach_absolute_time();
+    IOSimpleLockLock(g_pendLock);
+    if (PendOp *op = rbgpu_pend_claim_locked()) {
+        op->kind = kind;
+        rbgpu_pend_put_key(op, key);
+        op->num = val;
+        op->when = when;
+        op->text[0] = '\0';
+    }
+    IOSimpleLockUnlock(g_pendLock);
+}
+
+// `cut` is the caller's own truncation flag (a vsnprintf that ran out of room).
+static void rbgpu_pend_text(uint8_t kind, const char *key, const char *text, bool cut) {
+    if (!g_pendLock) {
+        return;
+    }
+    const char *src = text ? text : "";
+    const uint64_t when = mach_absolute_time();
+    IOSimpleLockLock(g_pendLock);
+    if (PendOp *op = rbgpu_pend_claim_locked()) {
+        op->kind = kind;
+        rbgpu_pend_put_key(op, key);
+        op->num = 0;
+        op->when = when;
+        strncpy(op->text, src, sizeof(op->text) - 1);
+        op->text[sizeof(op->text) - 1] = '\0';
+        if (cut || strnlen(src, sizeof(op->text)) >= sizeof(op->text)) {
+            rb_pend_note_trunc(&g_pendQ);
+        }
+    }
+    IOSimpleLockUnlock(g_pendLock);
+}
+
+static void rbgpu_pend_logv(uint8_t kind, const char *tag, const char *fmt, va_list va) {
+    if (!g_pendLock) {
+        return;
+    }
+    const uint64_t when = mach_absolute_time();
+    IOSimpleLockLock(g_pendLock);
+    if (PendOp *op = rbgpu_pend_claim_locked()) {
+        op->kind = kind;
+        rbgpu_pend_put_key(op, tag);
+        op->num = 0;
+        op->when = when;
+        const int n = vsnprintf(op->text, sizeof(op->text), fmt, va);
+        if (n < 0) {
+            op->text[0] = '\0';
+        } else if (n >= (int)sizeof(op->text)) {
+            rb_pend_note_trunc(&g_pendQ);
+        }
+    }
+    IOSimpleLockUnlock(g_pendLock);
+}
+
+void rbgpu_log(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    rbgpu_pend_logv(PEND_LOG, nullptr, fmt, args);
+    va_end(args);
 
     if (g_peer) {
         g_peer->scheduleRefreshDiag();
     }
 }
 
+/* The AMD kexts' IOLog and kprintf reach here (wrap_iolog, wrap_kprintf). This
+ * runs inside whatever spin lock the caller holds, so it stages the line and then
+ * hands the ORIGINAL logger its copy, exactly as before. */
 void rbgpu_log_captured_va(const char *tag, const char *fmt, va_list va, void (*orig_fn)(const char *, ...)) {
-    initDiagLock();
-    if (g_diagLock) {
-        IOLockLock(g_diagLock);
-        vsnprintf(s_capture_buf, sizeof(s_capture_buf), fmt, va);
-        rbgpu_process_multiline_locked(tag, s_capture_buf);
-        IOLockUnlock(g_diagLock);
-    }
+    char line[512];
+    const int n = vsnprintf(line, sizeof(line), fmt, va);
+    rbgpu_pend_text(PEND_LOGTAG, tag, line, n >= (int)sizeof(line));
 
     if (orig_fn) {
-        orig_fn("%s\n", s_capture_buf);
+        orig_fn("%s\n", line);
     }
 
     if (g_peer) {
@@ -338,95 +500,122 @@ void rbgpu_log_captured_va(const char *tag, const char *fmt, va_list va, void (*
 }
 
 void rbgpu_diag_set_num(const char *key, uint64_t val) {
-    initDiagLock();
-    if (g_diagLock) {
-        IOLockLock(g_diagLock);
-        rbgpu_diag_set_num_locked(key, val);
-        IOLockUnlock(g_diagLock);
-    }
-    if (g_diagFullPending) {
-        g_diagFullPending = false;
-        rbgpu_log("*** DIAG TABLE FULL at %d entries - keys are being DROPPED. "
-                  "Absent no longer means absent; raise RBGPU_MAX_DIAGS.",
-                  RBGPU_MAX_DIAGS);
-    }
+    rbgpu_pend_num(PEND_NUM, key, val);
     if (g_peer) {
         g_peer->scheduleRefreshDiag();
     }
 }
 
 void rbgpu_diag_set_str(const char *key, const char *val) {
-    initDiagLock();
-    if (g_diagLock) {
-        IOLockLock(g_diagLock);
-        for (size_t i = 0; i < g_diagCount; i++) {
-            if (strncmp(g_diags[i].key, key, sizeof(g_diags[i].key)) == 0) {
-                g_diags[i].type = DIAG_TYPE_STR;
-                strncpy(g_diags[i].strVal, val, sizeof(g_diags[i].strVal) - 1);
-                g_diags[i].strVal[sizeof(g_diags[i].strVal) - 1] = '\0';
-                IOLockUnlock(g_diagLock);
-                if (g_peer) g_peer->scheduleRefreshDiag();
-                return;
-            }
-        }
-        rbgpu_diag_reserve_locked();                               // 2qw
-        if (g_diagCount < RBGPU_MAX_DIAGS) {
-            strncpy(g_diags[g_diagCount].key, key, sizeof(g_diags[g_diagCount].key) - 1);
-            g_diags[g_diagCount].key[sizeof(g_diags[g_diagCount].key) - 1] = '\0';
-            g_diags[g_diagCount].type = DIAG_TYPE_STR;
-            strncpy(g_diags[g_diagCount].strVal, val, sizeof(g_diags[g_diagCount].strVal) - 1);
-            g_diags[g_diagCount].strVal[sizeof(g_diags[g_diagCount].strVal) - 1] = '\0';
-            g_diagCount++;
-            g_diags[RBGPU_DIAG_SLOT_USED].numVal = g_diagCount;   // 2qw
-        } else {
-            g_diagFullPending = true;                              // 2qw
-        }
-        IOLockUnlock(g_diagLock);
-    }
+    rbgpu_pend_text(PEND_STR, key, val, false);
     if (g_peer) {
         g_peer->scheduleRefreshDiag();
     }
 }
 
 void rbgpu_diag_inc(const char *key) {
-    initDiagLock();
-    if (g_diagLock) {
-        IOLockLock(g_diagLock);
-        for (size_t i = 0; i < g_diagCount; i++) {
-            if (strncmp(g_diags[i].key, key, sizeof(g_diags[i].key)) == 0) {
-                if (g_diags[i].type == DIAG_TYPE_NUM) {
-                    g_diags[i].numVal++;
-                } else {
-                    g_diags[i].type   = DIAG_TYPE_NUM;
-                    g_diags[i].numVal = 1;
-                }
-                IOLockUnlock(g_diagLock);
-                if (g_peer) g_peer->scheduleRefreshDiag();
-                return;
-            }
-        }
-        rbgpu_diag_reserve_locked();                               // 2qw
-        if (g_diagCount < RBGPU_MAX_DIAGS) {
-            strncpy(g_diags[g_diagCount].key, key, sizeof(g_diags[g_diagCount].key) - 1);
-            g_diags[g_diagCount].key[sizeof(g_diags[g_diagCount].key) - 1] = '\0';
-            g_diags[g_diagCount].type   = DIAG_TYPE_NUM;
-            g_diags[g_diagCount].numVal = 1;
-            g_diagCount++;
-            g_diags[RBGPU_DIAG_SLOT_USED].numVal = g_diagCount;   // 2qw
-        } else {
-            g_diagFullPending = true;                              // 2qw
-        }
-        IOLockUnlock(g_diagLock);
-    }
+    rbgpu_pend_num(PEND_INC, key, 0u);
     if (g_peer) {
         g_peer->scheduleRefreshDiag();
     }
+}
+
+/* ---- consumer: refresh thread only ---------------------------------------- */
+
+// Caller holds g_diagLock. The DIAG TABLE FULL line is queued, not logged here,
+// so applying one op never produces another while the mutex is held.
+static void rbgpu_pend_apply_locked(PendOp *op) {
+    switch (op->kind) {
+    case PEND_NUM:
+        rbgpu_diag_set_num_locked(op->key, op->num);
+        break;
+    case PEND_STR:
+        rbgpu_diag_set_str_locked(op->key, op->text);
+        break;
+    case PEND_INC:
+        rbgpu_diag_inc_locked(op->key);
+        break;
+    case PEND_LOG:
+        IOLog("Radeonized: %s\n", op->text);
+        rbgpu_process_multiline_locked(nullptr, op->text, op->when);
+        break;
+    case PEND_LOGTAG:
+        rbgpu_process_multiline_locked(op->key, op->text, op->when);
+        break;
+    default:
+        break;
+    }
+    if (g_diagFullPending) {
+        g_diagFullPending = false;
+        char msg[200];
+        snprintf(msg, sizeof(msg),
+                 "*** DIAG TABLE FULL at %d entries - keys are being DROPPED. "
+                 "Absent no longer means absent; raise RBGPU_MAX_DIAGS.",
+                 RBGPU_MAX_DIAGS);
+        rbgpu_pend_text(PEND_LOG, nullptr, msg, false);
+    }
+}
+
+// Refresh thread only (it takes g_diagLock, and IOLog may run here). Applies every
+// queued op in order, including ops queued by the ops it applies.
+static void rbgpu_pend_drain(void) {
+    if (!g_pendLock || !g_diagLock) {
+        return;
+    }
+    IOLockLock(g_diagLock);
+    PendOp cur;
+    for (;;) {
+        int32_t slot = -1;
+        IOSimpleLockLock(g_pendLock);
+        slot = rb_pend_pop(&g_pendQ);
+        if (slot >= 0) {
+            cur = g_pend[slot];
+        }
+        IOSimpleLockUnlock(g_pendLock);
+        if (slot < 0) {
+            break;
+        }
+        rbgpu_pend_apply_locked(&cur);
+    }
+
+    IOSimpleLockLock(g_pendLock);
+    const uint32_t dropped = g_pendQ.dropped;
+    const uint32_t trunc   = g_pendQ.trunc;
+    IOSimpleLockUnlock(g_pendLock);
+    if (dropped) {
+        rbgpu_diag_set_num_locked("pend_drop", dropped);
+    }
+    if (trunc) {
+        rbgpu_diag_set_num_locked("pend_trunc", trunc);
+    }
+    IOLockUnlock(g_diagLock);
+}
+
+/* 3bnd-af: the blob publishers that a DAL hook needs (the DIG2, AUX2, train and
+ * PHY2 snapshot packers, in kern_start.cpp). A bit per publisher. The hook sets
+ * the bit; the refresh thread takes all bits and runs each one. */
+static volatile uint32_t g_pubMask = 0;
+
+void rbgpu_pub_request(uint32_t id) {
+    if (id >= 32u) {
+        return;
+    }
+    (void)OSBitOrAtomic(1u << id, &g_pubMask);
+    if (g_peer) {
+        g_peer->scheduleRefreshDiag();
+    }
+}
+
+uint32_t rbgpu_pub_take(void) {
+    return OSBitAndAtomic(0u, &g_pubMask);
 }
 
 bool RembrandtGPUPeer::init(OSDictionary *dictionary) {
     if (!super::init(dictionary)) {
         return false;
     }
+
+    rbgpu_pend_init();   /* 3bnd-af: never from a hook */
 
     symSpecialAMDKey = OSSymbol::withCString("SpecialAMDKey");
     if (!symSpecialAMDKey) {
@@ -1329,7 +1518,12 @@ void rbgpu_request_diag_refresh(void) {
 /* 3bnd-n: publish a byte blob as an IORegistry property on the peer. Used for the
  * DMCUB window log and snapshot, which do not fit the NVRAM diag table. Returns
  * false when there is no peer, no bytes, or the allocation failed; the caller
- * publishes that result as a diag key (rule 14). */
+ * publishes that result as a diag key (rule 14).
+ *
+ * 3bnd-af: THREAD CONTEXT ONLY. This allocates (OSData::withBytes) and calls
+ * setProperty, which is illegal under a DAL hook's spin lock. A DAL hook that
+ * needs a blob calls rbgpu_pub_request() instead, and the publisher runs from
+ * rbgpu_pub_run() on the refresh thread. */
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len) {
     if (!g_peer || !bytes || len == 0u || !key)
         return false;
@@ -3654,9 +3848,10 @@ void RembrandtGPUPeer::performRefreshDiag() {
         return;
     }
 
-    /* 2zd: BEFORE the lock, because rbgpu_diag_set_num() takes it and
-     * IOLock is not recursive - publishing from inside here would deadlock
-     * the refresh thread_call on its own lock. */
+    /* 3bnd-af: the blob publishers that DAL hooks requested, on this thread. */
+    rbgpu_pub_run();
+    /* 2zd: BEFORE the drain and the snapshot, so anything these publish is in the
+     * table this refresh writes out. Diag sets here only queue; see rbgpu_pend_drain. */
     rbgpu_retire_publish_2zd();
     /* 3bnd-f: the bounded DMCUB sampler and release retry, also before the lock. */
     rbgpu_dmub_refresh();
@@ -3666,6 +3861,9 @@ void RembrandtGPUPeer::performRefreshDiag() {
      * case - so this is what eventually publishes it. One successful publish
      * and `atyNameDone` stops the retries; it is not a periodic write. */
     publishAtyName2CB();
+
+    /* 3bnd-af: apply the queued diag and log ops (takes g_diagLock itself). */
+    rbgpu_pend_drain();
 
     IOLockLock(g_diagLock);
     rbgpu_diag_set_num_locked("guard_calls", g_guard_calls);

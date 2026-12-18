@@ -59,7 +59,9 @@ static const char *bootargOff[]   = { "-rbgpuoff" };
 static const char *bootargDebug[] = { "-rbgpudbg" };
 static const char *bootargBeta[]  = { "-rbgpubeta" };
 
+extern void rbgpu_pend_init(void);   /* 3bnd-af: RembrandtGPUPeer.cpp */
 static void pluginStart() {
+    rbgpu_pend_init();   /* 3bnd-af: the staging locks exist before any hook runs */
     rgpu.init();
 }
 
@@ -10125,6 +10127,17 @@ static uint32_t hooked_dal_regwait(void *ctx, uint32_t reg, uint32_t shift,
 // something was (rule 14).
 // 3bnd-r: the DIG2/DP2 readouts. Recording only; a change here never changes a
 // write. `dest` is the final dword the write reached (or would have reached).
+/* 3bnd-af: a DAL hook never publishes a blob itself. It sets a bit with
+ * rbgpu_pub_request(); rbgpu_pub_run() (refresh thread) runs the publisher. */
+extern void rbgpu_pend_init(void);                 /* RembrandtGPUPeer.cpp */
+extern void rbgpu_pub_request(uint32_t id);        /* RembrandtGPUPeer.cpp */
+extern uint32_t rbgpu_pub_take(void);              /* RembrandtGPUPeer.cpp */
+enum {
+    RBGPU_PUB_DIG2 = 0,
+    RBGPU_PUB_AUX2,
+    RBGPU_PUB_TRAIN,
+    RBGPU_PUB_PHYSNAP,
+};
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
 static void rbgpu_dig2_publish(void) {
     static uint32_t pw[RB_DIG2_PASS_DW];
@@ -10141,12 +10154,12 @@ static void rbgpu_dig2_publish(void) {
 
 static void rbgpu_dig2_note_passed(uint32_t dest, uint32_t val, uint32_t arg) {
     if (rb_dig2_note_pass(&g_dig2, dest, val, arg))
-        rbgpu_dig2_publish();
+        rbgpu_pub_request(RBGPU_PUB_DIG2);   /* 3bnd-af: never publish from a hook */
 }
 
 static void rbgpu_dig2_note_dropped(uint32_t dest, uint32_t val) {
     if (rb_dig2_note_drop(&g_dig2, dest, val))
-        rbgpu_dig2_publish();
+        rbgpu_pub_request(RBGPU_PUB_DIG2);   /* 3bnd-af */
 }
 
 // 3bnd-t: the AUX2 conversation. Recording only: nothing here reads back into
@@ -10175,7 +10188,7 @@ static void rbgpu_aux2_rec_op(uint32_t op, uint32_t reg, uint32_t enc, uint32_t 
     if (!rb_daw_is_aux2(dw))
         return;
     if (rb_aux2_note(&g_aux2rec, op, dw, val))
-        rbgpu_aux2_publish();
+        rbgpu_pub_request(RBGPU_PUB_AUX2);   /* 3bnd-af: never publish from a hook */
 }
 
 // 3bnd-t: 1 when the DIG2/DP2 route allows `dw`: the DIG2 table, or the pipe
@@ -10997,7 +11010,7 @@ static void rbgpu_physnap_take_a(uint32_t passed) {
     uint32_t vals[RB_PHYSNAP_N];
     const uint32_t mask = rbgpu_physnap_snap(vals);
     rb_physnap_note_a(&g_physnap, passed, rbgpu_uptime_ms32(), vals, mask);
-    rbgpu_physnap_publish();
+    rbgpu_pub_request(RBGPU_PUB_PHYSNAP);   /* 3bnd-af */
 }
 
 // 3bnd-ac: B, at the next AUX2 DPCD 0x202 read that completes.
@@ -11005,7 +11018,7 @@ static void rbgpu_physnap_take_b(void) {
     uint32_t vals[RB_PHYSNAP_N];
     const uint32_t mask = rbgpu_physnap_snap(vals);
     rb_physnap_note_b(&g_physnap, rbgpu_uptime_ms32(), vals, mask);
-    rbgpu_physnap_publish();
+    rbgpu_pub_request(RBGPU_PUB_PHYSNAP);   /* 3bnd-af */
 }
 
 static uint32_t rbgpu_dmubf_wptr(uint32_t val) {
@@ -11559,6 +11572,16 @@ static void rbgpu_train_publish(void) {
     rbgpu_diag_set_num("train_badreq", g_train.badreq);
 }
 
+/* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
+ * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
+void rbgpu_pub_run(void) {
+    const uint32_t want = rbgpu_pub_take();
+    if (want & (1u << RBGPU_PUB_DIG2))    rbgpu_dig2_publish();
+    if (want & (1u << RBGPU_PUB_AUX2))    rbgpu_aux2_publish();
+    if (want & (1u << RBGPU_PUB_TRAIN))   rbgpu_train_publish();
+    if (want & (1u << RBGPU_PUB_PHYSNAP)) rbgpu_physnap_publish();
+}
+
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
     if (!g_dal_on || enc == RB_DCN_ENC_NONE)
         return;
@@ -11573,7 +11596,7 @@ static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t v
     g_train_io.snap = rbgpu_train_snap;
     const uint32_t totBefore = g_train.total;                  /* 3bnd-ac */
     if (rb_train_offer(&g_train, &g_train_io, op, dw, val, rbgpu_uptime_ms32()))
-        rbgpu_train_publish();
+        rbgpu_pub_request(RBGPU_PUB_TRAIN);   /* 3bnd-af: never publish from a hook */
     if (g_physnap_on && g_train.total != totBefore && rb_physnap_wants_b(&g_physnap)) {
         const rb_train_ent_t *e = &g_train.last[g_train.done_slot];   /* 3bnd-ac: B */
         if (e->rw == RB_AUX2_OP_READ && e->addr == 0x202u)
