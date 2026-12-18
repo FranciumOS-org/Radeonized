@@ -76092,3 +76092,6 @@ Untested idea: without INIT the firmware never sets PHY2 up for this connector, 
 
 ## 3bnd-aw: Linux replug capture: HBR2x2 passes at VS=0 PE=0; register trace empty (2026-12-18)
 logs/linux/dp_trace_normal_20261218-220804 (kernel 7.0.0-31, DMUB 0x0400004A). dmesg AUX bus 2: 0x102=21 then 0x202 = 11 00 on the first read (both lanes CR, swing 0), TPS4, 77 00 81, pass. Ours: 01 00, lane 1 never. amdgpu_dc_wreg/rreg events enabled but 0 entries (reason not established); dmub_srv_cmd_queue not in kallsyms. Next capture: kprobes on amdgpu_device_wreg/rreg and dc_dmub_srv_cmd_run_list, plus function trace.
+
+## 3bnd-ax: third Linux capture cut by Ctrl-C while saving (2026-12-18)
+logs/linux/dp_trace_normal_20261218-224314: interrupt 22:46:20 during the save, so trace.txt ends at 198.95 (dmesg: monitor HBR2x2 pass at 220.1, HBRx2 at 220.39). The 67e124c message blaming the trace read is wrong; streaming stays (smaller, quicker save). Earlier runs' empty trace.txt was the current_tracer reset (a120afc).

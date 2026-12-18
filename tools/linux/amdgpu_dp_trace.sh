@@ -484,6 +484,7 @@ stop_capture() {
   local ev name
   if [ "$STOPPED" = 1 ]; then return 0; fi
   STOPPED=1
+  printf '\n*** SAVING. Do NOT press Ctrl-C. Wait for "RESULT:" (a minute or two). ***\n\n'
   # Snapshot the kernel hit counts before the probes are removed.
   if [ -n "$OUT" ] && [ "$TRACE_OK" = 1 ]; then
     cat "$TR/kprobe_profile" > "$OUT/kprobe_profile.txt" 2>/dev/null
