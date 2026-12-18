@@ -75924,3 +75924,10 @@ Approved by the user, with the accepted risk of a display freeze. Adds to 3bnd-a
 - **Checks.** `make hosttest`: all passed (physnap P1..P11, including the extra list's exact offsets, CR_ADDR/CR_DATA refused, the band guard unchanged, the -rbgpuphyregs gate). Break-it, 14 mutants, all fire: band guard removed, CR_ADDR as the CLOCK entry, extra list admitting safe entries, the gate removed, extras through the band guard, a safe entry marked extra, CR_ADDR admitted, A values without the mask, B mask in the A word, ring not wrapped (crash), last block misplaced, first block one short, B flag dropped, walk gate removed.
 - **Build.** `make plugin` rc 0, 45 warnings (no new ones). `kmutil libraries -p` rc 0; no undefined symbols of ours. Plugin UUID `2E9B85AD-4ABC-3BAD-A50A-01105C954761` (build/out, dev build: never hand out). Not loaded.
 - **Open.** Whether reading these registers freezes the display is the boot: `physnap_xread` shows the last address on a freeze. Runs with `-rbgpudmubwin` (and `-rbgpudaldmub`) to get the walks.
+
+## 3bnd-ae: boot 691: DMCUB reaches PHY2; drive levels follow the sink; plug flipped loses CR
+Plugin 2E9B85AD, -rbgpuphyregs, USB-C plug flipped 180 degrees (boots 689/690 were the other way). No freeze; 4000 in-band reads.
+- RDPCSTX2_PHY_FUSE0 low 6 bits change with each SETUP_VSEMPH: 0x16, 0x1f, 0x2c, 0x3e. The ring byte is dplaneset: 00..03 this boot (sink asked swing), 00/08/10/18 last boot (sink asked pre-emphasis). Command layout is right.
+- CR FAILED (0x202 = 00, sink asks swing up to 3). Unflipped boots: CR passed (01). One boot per side.
+- RDPCSTX2 reads PHY_CNTL3=02020202 (by dpcs_4_2_0 sh_mask: all four TX DISABLE, no DATA_EN), CNTL6=00063333 (PSTATE 3, MPLL off, DPALT_DISABLE=1), RDPCSTX_CNTL=008f00f0 (TX FIFO off). RDPCSPIPE0_PHY_CNTL6=0 (Linux B0 path for UNIPHY_C: alt mode on, DP4=0 so 2 lanes). UNIPHYC XBAR=03020100.
+- Not established: whether the RDPCSTX2 lane bits are meaningful on B0 in alt mode, or what they read unflipped. Next: same build, plug unflipped.
