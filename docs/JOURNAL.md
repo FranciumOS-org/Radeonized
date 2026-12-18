@@ -75465,3 +75465,13 @@ unbroken build gives 0 FAIL.
 - Key names: `dmub_live_cntl` is a textual prefix of `dmub_live_cntl2`. The
   diag table matches exactly, but any grep over these keys must be anchored
   (rule 26).
+
+## 3bnd-m (2026-12-17) - boot 680: DMCUB reports ready but does not consume inbox1
+
+Plugin 7568D33A, armed, `psp_np_fw_load_ret` 0, `dmubfw_added` 1. Live sampler:
+`dmub_live_n` 38 -> 42 over 8 s, `rptr` 0, `wptr` 8128, `adv` 0, `scratch0` 3,
+`cntl` 0x900c6 family (590022), `cntl2` 0, `scratch7` 0. So the freshly loaded
+image claims DAL_FW + mailbox ready yet the read pointer has never moved.
+Settles 3bnd-k's open point (the capped samples were not stale). Cause unknown;
+candidates not tested: inbox1 base/window does not match where the DAL writes,
+a mailbox write still walled, or an image/driver handshake we skip. n=1.
