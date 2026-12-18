@@ -70,6 +70,16 @@ DCCG_PER_INSTANCE = (
 DCCG_OTG_PER_INSTANCE = ("OTG{n}_PIXEL_RATE_CNTL", "OTG{n}_PHYPLL_PIXEL_RATE_CNTL")
 DCCG_SINGLE = ("SYMCLKC_CLOCK_ENABLE",)   # UNIPHY_C's symbol clock (DIG2)
 DOMAIN_PER_INSTANCE = ("DOMAIN{n}_PG_CONFIG", "DOMAIN{n}_PG_STATUS")
+# 3bnd-u: per-pipe update locks (VUPDATE_LOCK_SET<n>, BASE_IDX 3). Instance 0
+# is SET0 and is never taken; the regex families do not match these names.
+LOCK_PER_INSTANCE = (
+    "ADR_CFG_CUR_VUPDATE_LOCK_SET{n}", "ADR_CFG_VUPDATE_LOCK_SET{n}",
+    "ADR_VUPDATE_LOCK_SET{n}", "CFG_VUPDATE_LOCK_SET{n}", "CUR_VUPDATE_LOCK_SET{n}",
+)
+# 3bnd-u: OTG1 H/V totals (in the pipe table; the source wall no longer covers
+# them, but the pipe-only gate in rb_daw_decide_ext keeps them off every other arm).
+OTG_PIPE_ONLY = ("OTG1_OTG_H_TOTAL", "OTG1_OTG_H_BLANK_START_END", "OTG1_OTG_H_SYNC_A",
+                 "OTG1_OTG_H_SYNC_A_CNTL", "OTG1_OTG_H_TIMING_CNTL", "OTG1_OTG_V_TOTAL")
 
 # Name prefixes that must never reach the table, even if a future family
 # pattern would match them. Checked after selection (check_forbidden).
@@ -86,10 +96,10 @@ FORBIDDEN_PREFIX = (
 # the authority; the hosttest checks that no table entry is walled.
 WALLS = (
     (0x5de8, 0x624e), (0x3638, 0x36ff),
-    (0x5410, 0x542b), (0x5000, 0x506f), (0x0140, 0x0143), (0x3aa0, 0x3b3f),
+    (0x5410, 0x542b), (0x4fea, 0x5062), (0x0140, 0x0143), (0x3aa0, 0x3b3f),
     (0x5540, 0x563f), (0x63d0, 0x63ef), (0x5d48, 0x5d4b), (0x5d90, 0x5d93),
 )
-WALL_POINTS = (0x16273, 0x16274, 0x1628a, 0x5dd6)
+WALL_POINTS = (0x16273, 0x16274, 0x1628a, 0x5dd6, 0x3616)   # 0x3616 = OTG0_INTERRUPT_DEST (3bnd-u)
 
 
 def walled(dw):
@@ -97,6 +107,11 @@ def walled(dw):
         if lo <= dw <= hi:
             return True
     return dw in WALL_POINTS
+
+
+def lock_instance(name):
+    m = re.match(r"^(?:ADR_CFG_CUR|ADR_CFG|ADR|CFG|CUR)_VUPDATE_LOCK_SET([0-9])$", name)
+    return int(m.group(1)) if m else None
 
 
 def inst_of(name, family):
@@ -132,6 +147,13 @@ def select(regs):
                 sys.exit("error: %s is not in %s" % (name, NEW_HDR))
             take(name, "DCCG")
 
+    for tmpl in LOCK_PER_INSTANCE:
+        for n in PIPES:
+            name = tmpl.format(n=n)
+            if name not in regs:
+                sys.exit("error: %s is not in %s" % (name, NEW_HDR))
+            take(name, "VUPDATE_LOCK")
+
     for name in DCCG_SINGLE:
         if name not in regs:
             sys.exit("error: %s is not in %s" % (name, NEW_HDR))
@@ -149,6 +171,9 @@ def select(regs):
 
 def instance_digit(name):
     """The instance digit a selected name carries, or None."""
+    lk = lock_instance(name)
+    if lk is not None:
+        return lk
     m = re.match(r"^(?:%s)([0-9])(_|$)" % "|".join(re.escape(f) for f in FAMILIES), name)
     if not m:
         m = re.match(r"^(DP_DTO|DPPCLK|OTG|DOMAIN)([0-9])(_|$)", name)
@@ -195,6 +220,19 @@ def verify_numbering(regs):
                          "instance numbering is not what this generator assumes"
                          % (fam, "{n}", suf, sorted(deltas)))
             checked += 1
+    # Pipe update locks: the five names of each instance sit on one stride (SET0..3).
+    for tmpl in LOCK_PER_INSTANCE:
+        d = {}
+        for n in range(4):
+            name = tmpl.format(n=n)
+            if name not in regs:
+                sys.exit("error: %s missing" % name)
+            off, bidx = regs[name]
+            d[n] = g.DEFAULT_BASES[bidx] + off
+        deltas = set(d[i + 1] - d[i] for i in range(3))
+        if len(deltas) != 1:
+            sys.exit("error: %s has non-uniform instance stride %s" % (tmpl, sorted(deltas)))
+        checked += 1
     for base in ("DOMAIN_PG_CONFIG", "DOMAIN_PG_STATUS"):
         d = {}
         for n in range(4):
@@ -207,6 +245,24 @@ def verify_numbering(regs):
             sys.exit("error: DOMAIN stride is not 2 per domain: %s" % d)
         checked += 1
     return checked
+
+
+def verify_wall(regs, sel):
+    """3bnd-u: the source wall covers every OTG0 register (every named OTG0_
+    entry lies in one walled range), and the OTG1 H/V totals are NOT source-walled
+    (they are pipe-only, gated in rb_daw_decide_ext). A miss fails the generator."""
+    for name, (off, bidx) in regs.items():
+        if name.startswith("OTG0_"):
+            ab = g.DEFAULT_BASES[bidx] + off
+            if not walled(ab):
+                sys.exit("error: %s (0x%05x) is an OTG0 register the PANEL wall does not cover" % (name, ab))
+    for name in OTG_PIPE_ONLY:
+        off, bidx = regs[name]
+        ab = g.DEFAULT_BASES[bidx] + off
+        if walled(ab):
+            sys.exit("error: %s (0x%05x) is source-walled; it must be pipe-only, not walled" % (name, ab))
+        if ab not in {v[0] for v in sel.values()}:
+            sys.exit("error: %s (0x%05x) is not in the pipe table" % (name, ab))
 
 
 def render(sel):
@@ -261,8 +317,10 @@ def main():
     nsuf = verify_numbering(regs)
     sel, stats = select(regs)
     check_forbidden(sel)
+    verify_wall(regs, sel)
 
     excluded = {n: v for n, v in sel.items() if walled(v[0])}
+    # verify_wall above also ran on the full selection.
     for n in excluded:
         del sel[n]
     dup = {}

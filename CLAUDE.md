@@ -143,7 +143,7 @@ External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
   commands, internal panel went fully dark, cause unknown. Filter not yet run.
 - `-rbgpudalbind`: monitor attaches to Apple fb1.
 - `-rbgpudaldig2` (3bnd-r, needs `rbgpudalenc=`): DAL writes whose final destination is a DIG2_/DP2_ register of 3.1.2 pass (`src/common/rb_dig2_allow.h`). Readouts `RBDIG2Pass`, `RBDIG2Drop`.
-- `-rbgpudalpipe` (3bnd-t, needs `-rbgpudaldig2`): also passes pipes 1..3 registers, DOMAIN1..3 and OTG1..3 clocks (`src/common/rb_pipe_allow.h`); never pipe 0 or DOMAIN0. AUX2 conversation: `RBAux2First`, `RBAux2Last` (`tools/re/aux_decode.py`).
+- `-rbgpudalpipe` (3bnd-t, needs `-rbgpudaldig2`): also passes pipes 1..3 registers, the per-pipe VUPDATE locks 1..3, DOMAIN1..3, OTG1..3 clocks and OTG1 H/V totals (3bnd-u: pipe-only, WALL(pipe) on every other arm) (`src/common/rb_pipe_allow.h`); never pipe 0 or DOMAIN0. OTG0 block 0x4fea..0x5062 and OTG0_INTERRUPT_DEST 0x3616 are PANEL-walled. AUX2 conversation: `RBAux2First`, `RBAux2Last` (`tools/re/aux_decode.py`).
 - `-rbgpuhevc` hardware HEVC · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.
 - Other `-rbgpufb*` experiment args: see the long card (git) or grep the journal.
