@@ -76089,3 +76089,6 @@ Untested idea: without INIT the firmware never sets PHY2 up for this connector, 
 
 ## 3bnd-av: 3bnd-au is WRONG for this chip: DCN 3.1 sends no transmitter INIT (2026-12-18)
 `dcn31_dio_link_encoder.c:347` sets `.hw_init = enc31_hw_init` (line 219): TMDS_CTL0 and AUX init only. `dcn10_link_encoder_hw_init` is not what 3.1.2 runs (rule 46). The missing INIT is normal; do not act on 3bnd-au. The DMCUB command set for DP enable then matches what 3.1's path sends (ENABLE, SETUP_VSEMPH, DISABLE).
+
+## 3bnd-aw: Linux replug capture: HBR2x2 passes at VS=0 PE=0; register trace empty (2026-12-18)
+logs/linux/dp_trace_normal_20261218-220804 (kernel 7.0.0-31, DMUB 0x0400004A). dmesg AUX bus 2: 0x102=21 then 0x202 = 11 00 on the first read (both lanes CR, swing 0), TPS4, 77 00 81, pass. Ours: 01 00, lane 1 never. amdgpu_dc_wreg/rreg events enabled but 0 entries (reason not established); dmub_srv_cmd_queue not in kallsyms. Next capture: kprobes on amdgpu_device_wreg/rreg and dc_dmub_srv_cmd_run_list, plus function trace.
