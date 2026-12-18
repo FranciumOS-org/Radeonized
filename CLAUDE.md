@@ -147,6 +147,7 @@ External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
 - `-rbgpudalpipe` (3bnd-t, needs `-rbgpudaldig2`): also passes pipes 1..3 registers, the per-pipe VUPDATE locks 1..3, DOMAIN1..3, OTG1..3 clocks and OTG1 H/V totals (3bnd-u: pipe-only, WALL(pipe) on every other arm) (`src/common/rb_pipe_allow.h`); never pipe 0 or DOMAIN0. OTG0 block 0x4fea..0x5062 and OTG0_INTERRUPT_DEST 0x3616 are PANEL-walled. AUX2 conversation: `RBAux2First`, `RBAux2Last` (`tools/re/aux_decode.py`). DP training log: `RBTrainFirst`, `RBTrainLast` (decode `tools/re/train_decode.py`); DMCUB command ring: `RBDMUBFLast` (3bnd-w).
 - `-rbgpudallinkcap` (3dlc, needs `-rbgpudal`): rewrites the four fail-safe link-cap immediates in AMDRadeonX6000Framebuffer from {1 lane, rate 6} to {2 lanes, rate 0x0a}; exactly four matches or nothing (`src/common/rb_dallink.h`). Readouts `dlc_*`.
 - `-rbgpudallinkset` (3dls, needs `-rbgpudal`): runtime dial, `sudo build/out/linkset list` then `set <link> <lanes 1|2|4> <rate 0x6|0xa|0x14>` or `clear <link>`; no eDP refusal yet, so `list` first (`src/common/rb_dplinkset.h`, 3bnd-ai).
+- `-rbgpudallinkpref` (3dlp, needs `-rbgpudal`): DP / DP MST link preference 2 lanes, rate 0x0a at boot; routes the setter (0xc0c7fd0) and the preferred-or-cap getter (0xc0c8134). eDP and LVDS never touched (`src/common/rb_dlpref.h`, 3bnd-an).
 - `-rbgpuhevc` hardware HEVC · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.
 - Other `-rbgpufb*` experiment args: see the long card (git) or grep the journal.

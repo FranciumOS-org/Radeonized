@@ -76021,3 +76021,30 @@ The user asked for these to be kept as one bug. No common cause is shown.
 - **Reduce transparency on: gone** (user's eyes, one try, n=1; repeat before building on it).
 - Not ruled out: GPU blur pass, partial redraw, scanout. The software cursor (`kIOHardwareCursorAttribute` returns 0 in `RBAMDFramebuffer.cpp`) is what moves things, not shown to be a cause.
 - **Steam/OpenGL** (3bnd-u): GFX hang in `AMDRadeonX6000GLDriver gldClearFramebufferData`; with `-cef-disable-gpu` no window; `-cef-disable-gpu-compositing` smooth.
+
+## 3bnd-an: -rbgpudallinkpref, the DP link preference at boot for external links (feature 3dlp; armed, not booted)
+
+Finding (static, 25G342, build/re/fb.dis; file offset = VA - 0xbf54000, bytes checked).
+- SET 0xc0c7fd0 (stripped): rdi dc, rsi settings (lane dword +0, rate dword +4), rdx lt, rcx link, r8b skip. Copies 16 bytes of rsi to link+0x9c..+0xab; NULL zeroes +0x9c/+0xa0 only. Then tail-calls c0c7f13 (retrain from link+0x9c) when skip is 0. Its only callers are 0xbfbc0c1 and 0xbfbc194, both in srv->vt[0xb8] (0xbfbbfea). So SET is reached only through that vtable slot, not from the boot training path as far as the static read shows.
+- GET 0xc0c8134 (stripped): returns link+0x9c when both dwords are non-zero, else link+0x70 (cap). Callers 0xbfbcf29 and 0xc0e7057, each passing the result to 0xc0c8086.
+- Other writers of link+0x9c/+0xa0 found statically:
+  W3 0xbfbef40 (fail-safe verify, reached indirectly): calls srv->vt[0xb8](srv, idx, NULL, 0), writes cap {1,6} at +0x70 (the 3dlc site 0xbfbf173), then zeroes +0xa4 and +0x9c (0xbfbf1a4, 0xbfbf1ab). The zero is inline, after SET has returned.
+  W2 0xc0c7f13 (retrain helper): self-copies link+0x9c. Only caller is SET's tail jump.
+  W4 0xbfe14e4 and 0xbfe27f6: copy a 0x38-byte block into rdi+0x7c..0xb4 (includes +0x9c, +0xa4). No direct callers.
+  W5 the function at 0xc0e5f95: zeroes +0x9c/+0xa4 and +0xb0..+0x108 (0xc0e60c2, 0xc0e60c9). The disassembler desyncs in that region, so the boundary is not confirmed.
+  Not enumerated: the other stores at offsets 0x9c/0xa0 (a function scan lists about 60 functions). Most have no link evidence.
+  The source of the boot-time pref {1,6} is NOT identified. No store of {1,6} to +0x9c was found; the {1,6} stores are the cap (0xbfbf173) and an out parameter (0xc0e6a8d).
+- Coverage. A write by W3-W5 happens before training and can clear the value SET stored. GET is the only read path found: two direct callers, each passing the value to 0xc0c8086. That is not proof that no other reader exists, so GET holds the value for these readers only.
+
+Change.
+- SET route (anchor + 0x140900; 20-byte prologue; no branch or RIP-relative operand in the displaced bytes). For a DP or DP MST link (link+0x38 = 0x20 or 0x40) the hook passes 16 bytes with lanes at +0 and rate at +4 replaced by 2 and 0x0a. Bytes 8..15 are kept, and NULL becomes zeros there. eDP (0x80), LVDS (0x08) and other signals pass unchanged.
+- GET route (anchor + 0x140a64; 14-byte prologue). For a DP or DP MST link it returns one of four kext buffers holding the stock 16 bytes with the same two dwords replaced. The link is not written. Assumption, not verified: training reads only through this getter.
+- Diag (staged): dlp_armed, dlp_os_ok, dlp_set_routed, dlp_get_routed, dlp_set_fn_ok, dlp_get_fn_ok, dlp_lanes, dlp_rate. SET: dlp_set_n, _null, _ext, _chg, _idx, _sig, _skip, _in_l, _in_r, _out_l, _out_r, _verdict. GET: dlp_get_n, _link (pointer), _src (0 pref, 1 cap, 2 other), _sig, _idx, _in_l, _in_r, _out_l, _out_r, _ext, _chg, _verdict. GET stages on its first 32 calls and then every 256th, so its counts lag by up to 255 calls.
+- Index. SET finds idx by scanning dc->links. At boot SET probably does not run, so dlp_get_idx stays 0xff. Match dlp_get_link to the dls_l<n>_ptr keys (needs -rbgpudallinkset on the same boot).
+- Routing rule 1 (name in nm -m) cannot hold for a stripped function. Both routes follow the 3nwt site-A precedent (routeFunctionLong at an anchor-relative address, bytes checked first). This is a deliberate deviation.
+- Files: src/common/rb_dlpref.h, src/plugin/kern_start.cpp (rbgpu_dlp_apply, hooked_dlp_set, hooked_dlp_get), tools/hosttest/dlpref_test.c, Makefile, CLAUDE.md.
+
+Tests. make hosttest rc 0 ("dlpref: all guards pass"). Break-it on scratch copies, 5 mutants (Q6 eDP passes, M1 NULL keeps bytes, one SET prologue byte, A1 delta +1, Q8 DP refused): each prints FAIL.
+Build. make plugin rc 0, 45 warnings (unchanged). UUID CB5AE2B4-8801-3407-861E-EF27D7F93D5D (was CAD27F93-BD16-3F06-A1EF-956DBF8605B0). kmutil libraries -p rc 0; no IOGraphicsFamily. Not loaded.
+
+Boot evidence needed: -rbgpudal -rbgpudallinkpref (with -rbgpudallinkset to get the index). Expect dlp_get_routed 1, dlp_get_fn_ok 1, dlp_get_n > 0, and dlp_get_out_l 2 / dlp_get_out_r 0xa with dlp_get_src 0 or 1. Then the DP training log (RBTrainFirst) should show 2 lanes at HBR. Open: whether the sink trains at x2 (untested); whether SET is reached at boot (dlp_set_n); whether a reader bypasses GET (a training read of link+0x9c/+0xa0 directly); whether the boot {1,6} source is one of W3-W5 or another writer.

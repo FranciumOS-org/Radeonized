@@ -34,6 +34,7 @@
 #include "rb_nowait.h"     /* 3nwt: -rbgpudalnowait, two register waits made to return */
 #include "rb_dallink.h"    /* 3dlc: -rbgpudallinkcap, fail-safe link cap 1x6 -> 2x0a */
 #include "rb_dplinkset.h"  /* 3dls: -rbgpudallinkset, runtime DP link preference dial */
+#include "rb_dlpref.h"     /* 3dlp: -rbgpudallinkpref, DP link preference for external links */
 #include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
@@ -14158,6 +14159,242 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
     return verdict;
 }
 
+/* 3dlp: -rbgpudallinkpref, the DP link preference for EXTERNAL links. Pure logic
+ * is in src/common/rb_dlpref.h. Two routes on stripped functions, found from the
+ * named anchor by fixed deltas (A1), with the prologue bytes checked before any
+ * route (Q3, Q4):
+ *   SET (0xc0c7fd0): replaces the dc_link_settings for a DP / DP MST link with the
+ *       default lanes and rate. eDP and LVDS pass unchanged (Q6).
+ *   GET (0xc0c8134): the preferred-or-cap getter. For a DP / DP MST link it returns
+ *       a kext buffer with the same 16 bytes and the lanes and rate replaced. The
+ *       link itself is not written, so writers that zero link+0x9c (3dlp notes
+ *       in the journal) cannot clear the value before training.
+ * Both hooks only read and write memory and stage diag (hooks never block, 3bnd-af).
+ * The index is published when the SET hook runs (dc->links search); see the journal. */
+typedef void (*t_dlp_set_fn)(void *dc, const void *settings, const void *lt,
+                             void *link, uint8_t skip);
+typedef const void *(*t_dlp_get_fn)(void *link);
+static t_dlp_set_fn orig_dlp_set = nullptr;
+static t_dlp_get_fn orig_dlp_get = nullptr;
+
+static uint32_t g_dlp_armed   = 0u;
+static uint32_t g_dlp_osok    = 0u;
+static uint32_t g_dlp_set_ok  = 0u;      /* SET routed, prologue matched */
+static uint32_t g_dlp_get_ok  = 0u;      /* GET routed, prologue matched */
+static uint64_t g_dlp_last_link = 0u;    /* the link the SET hook last saw */
+static uint32_t g_dlp_last_idx  = RB_DLP_IDX_NONE;
+static uint32_t g_dlp_set_n = 0u, g_dlp_set_null = 0u, g_dlp_set_ext = 0u, g_dlp_set_chg = 0u;
+static uint32_t g_dlp_get_n = 0u, g_dlp_get_ext = 0u, g_dlp_get_chg = 0u, g_dlp_slot_n = 0u;
+static uint8_t  g_dlp_buf[RB_DLP_SLOTS][RB_DLP_BUF_BYTES] __attribute__((aligned(8)));
+
+static inline uint32_t rbgpu_dlp_rd32(const void *p, uint32_t off) {
+    uint32_t v = 0u;
+    memcpy(&v, reinterpret_cast<const uint8_t *>(p) + off, sizeof(v));
+    return v;
+}
+
+static void rbgpu_dlp_publish_set(uint32_t idx, uint32_t sig, uint32_t skip,
+                                  uint32_t inL, uint32_t inR, uint32_t outL,
+                                  uint32_t outR, uint32_t verdict) {
+    rbgpu_diag_set_num("dlp_set_n",    g_dlp_set_n);
+    rbgpu_diag_set_num("dlp_set_null", g_dlp_set_null);
+    rbgpu_diag_set_num("dlp_set_ext",  g_dlp_set_ext);
+    rbgpu_diag_set_num("dlp_set_chg",  g_dlp_set_chg);
+    rbgpu_diag_set_num("dlp_set_idx",  idx);
+    rbgpu_diag_set_num("dlp_set_sig",  sig);
+    rbgpu_diag_set_num("dlp_set_skip", skip);
+    rbgpu_diag_set_num("dlp_set_in_l", inL);
+    rbgpu_diag_set_num("dlp_set_in_r", inR);
+    rbgpu_diag_set_num("dlp_set_out_l", outL);
+    rbgpu_diag_set_num("dlp_set_out_r", outR);
+    rbgpu_diag_set_num("dlp_set_verdict", verdict);
+}
+
+static void hooked_dlp_set(void *dc, const void *settings, const void *lt,
+                           void *link, uint8_t skip) {
+    const uint64_t lp = reinterpret_cast<uint64_t>(link);
+    const uint64_t dp = reinterpret_cast<uint64_t>(dc);
+    const uint32_t linkOk = rb_dls_ptr_ok(lp) ? 1u : 0u;
+    const uint32_t sig = linkOk ? rbgpu_dlp_rd32(link, RB_DLS_LINK_SIG_OFF) : 0u;
+    const uint32_t inL = settings ? rbgpu_dlp_rd32(settings, 0u) : 0u;
+    const uint32_t inR = settings ? rbgpu_dlp_rd32(settings, 4u) : 0u;
+
+    uint32_t idx = RB_DLP_IDX_NONE;
+    if (rb_dls_ptr_ok(dp)) {
+        const uint32_t count = *reinterpret_cast<const uint8_t *>(dp + RB_DLS_DC_COUNT_OFF);
+        idx = rb_dlp_find_index(reinterpret_cast<const uint64_t *>(dp + RB_DLS_DC_LINKS_OFF),
+                                count, lp);
+    }
+    if (linkOk) { g_dlp_last_link = lp; g_dlp_last_idx = idx; }
+
+    ++g_dlp_set_n;
+    if (!settings) { ++g_dlp_set_null; }
+
+    struct rb_dlp_in in;
+    in.armed = g_dlp_armed; in.osOk = g_dlp_osok;
+    in.fnTextOk = g_dlp_set_ok; in.prologueOk = g_dlp_set_ok;
+    in.linkPtrOk = linkOk; in.linkSig = sig;
+    const uint32_t verdict = rb_dlp_plan(&in);
+
+    if (verdict != RB_DLP_V_REPLACE) {
+        rbgpu_dlp_publish_set(idx, sig, skip, inL, inR, inL, inR, verdict);
+        orig_dlp_set(dc, settings, lt, link, skip);
+        return;
+    }
+    uint8_t buf[RB_DLP_BUF_BYTES];
+    rb_dlp_merge(buf, settings, RB_DLP_LANES_DEF, RB_DLP_RATE_DEF);
+    ++g_dlp_set_ext;
+    if (RB_DLP_LANES_DEF != inL || RB_DLP_RATE_DEF != inR) { ++g_dlp_set_chg; }
+    rbgpu_dlp_publish_set(idx, sig, skip, inL, inR, RB_DLP_LANES_DEF, RB_DLP_RATE_DEF, verdict);
+    orig_dlp_set(dc, buf, lt, link, skip);
+}
+
+static const void *hooked_dlp_get(void *link) {
+    const void *src = orig_dlp_get(link);
+    const uint64_t lp = reinterpret_cast<uint64_t>(link);
+    const uint64_t sp = reinterpret_cast<uint64_t>(src);
+    ++g_dlp_get_n;
+    const uint32_t linkOk = rb_dls_ptr_ok(lp) ? 1u : 0u;
+    if (!linkOk || !src) { return src; }
+
+    const uint32_t sig = rbgpu_dlp_rd32(link, RB_DLS_LINK_SIG_OFF);
+    const uint32_t from = (sp == lp + RB_DLS_LINK_PREF_LANES) ? 0u
+                        : (sp == lp + RB_DLS_LINK_CAP_LANES)  ? 1u : 2u;   /* 0 pref, 1 cap */
+    const uint32_t inL = rbgpu_dlp_rd32(src, 0u);
+    const uint32_t inR = rbgpu_dlp_rd32(src, 4u);
+
+    struct rb_dlp_in in;
+    in.armed = g_dlp_armed; in.osOk = g_dlp_osok;
+    in.fnTextOk = g_dlp_get_ok; in.prologueOk = g_dlp_get_ok;
+    in.linkPtrOk = 1u; in.linkSig = sig;
+    const uint32_t verdict = rb_dlp_plan(&in);
+    const uint32_t idx = (g_dlp_last_link == lp) ? g_dlp_last_idx : RB_DLP_IDX_NONE;
+    /* The getter runs on every training read, so it stages diag only for the first
+     * 32 calls and then every 256th. The counts stay monotonic (rule 31). */
+    const uint32_t pub = (g_dlp_get_n <= 32u || (g_dlp_get_n & 0xffu) == 0u) ? 1u : 0u;
+
+    if (verdict != RB_DLP_V_REPLACE) {
+        if (pub) {
+            rbgpu_diag_set_num("dlp_get_n",    g_dlp_get_n);
+            rbgpu_diag_set_num("dlp_get_link", lp);
+            rbgpu_diag_set_num("dlp_get_src",  from);
+            rbgpu_diag_set_num("dlp_get_sig",  sig);
+            rbgpu_diag_set_num("dlp_get_idx",  idx);
+            rbgpu_diag_set_num("dlp_get_in_l", inL);
+            rbgpu_diag_set_num("dlp_get_in_r", inR);
+            rbgpu_diag_set_num("dlp_get_verdict", verdict);
+        }
+        return src;
+    }
+
+    uint8_t *buf = g_dlp_buf[rb_dlp_slot(g_dlp_slot_n++)];
+    rb_dlp_merge(buf, src, RB_DLP_LANES_DEF, RB_DLP_RATE_DEF);
+    ++g_dlp_get_ext;
+    if (RB_DLP_LANES_DEF != inL || RB_DLP_RATE_DEF != inR) { ++g_dlp_get_chg; }
+    if (pub) {
+        rbgpu_diag_set_num("dlp_get_n",    g_dlp_get_n);
+        rbgpu_diag_set_num("dlp_get_link", lp);
+        rbgpu_diag_set_num("dlp_get_src",  from);
+        rbgpu_diag_set_num("dlp_get_sig",  sig);
+        rbgpu_diag_set_num("dlp_get_idx",  idx);
+        rbgpu_diag_set_num("dlp_get_in_l", inL);
+        rbgpu_diag_set_num("dlp_get_in_r", inR);
+        rbgpu_diag_set_num("dlp_get_verdict", verdict);
+        rbgpu_diag_set_num("dlp_get_ext",   g_dlp_get_ext);
+        rbgpu_diag_set_num("dlp_get_chg",   g_dlp_get_chg);
+        rbgpu_diag_set_num("dlp_get_out_l", RB_DLP_LANES_DEF);
+        rbgpu_diag_set_num("dlp_get_out_r", RB_DLP_RATE_DEF);
+    }
+    return buf;
+}
+
+__attribute__((noinline))
+static void rbgpu_dlp_apply(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size) {
+    static const char kInit[] =
+        "__ZN37AMDRadeonX6000_AmdDpTestCommandParser18initWithControllerEP35AMDRadeonX6000_IAmdRadeonController";
+    const uint32_t armed = (checkKernelArgument("-rbgpudallinkpref") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t osOk  = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+    g_dlp_armed = armed;
+    g_dlp_osok  = osOk;
+
+    /* Seeded before anything can refuse, so every key exists on every path (rule 14). */
+    rbgpu_diag_set_num("dlp_armed",     armed);
+    rbgpu_diag_set_num("dlp_os_ok",     osOk);
+    rbgpu_diag_set_num("dlp_set_routed", 0);
+    rbgpu_diag_set_num("dlp_get_routed", 0);
+    rbgpu_diag_set_num("dlp_set_fn_ok", 0);
+    rbgpu_diag_set_num("dlp_get_fn_ok", 0);
+    rbgpu_diag_set_num("dlp_lanes",     RB_DLP_LANES_DEF);
+    rbgpu_diag_set_num("dlp_rate",      RB_DLP_RATE_DEF);
+    rbgpu_dlp_publish_set(RB_DLP_IDX_NONE, 0u, 0u, 0u, 0u, 0u, 0u, RB_DLP_V_UNSET);
+    rbgpu_diag_set_num("dlp_get_n", 0);
+    rbgpu_diag_set_num("dlp_get_ext", 0);
+    rbgpu_diag_set_num("dlp_get_chg", 0);
+    if (!armed || !osOk) { return; }
+
+    /* Rule 4: solveSymbol by hand. A1: both functions are the anchor plus a
+     * verified delta, and the prologue must match before anything is routed. */
+    const mach_vm_address_t anchor = patcher.solveSymbol(id, kInit, address, size);
+    const uint32_t inRange = (anchor >= address && anchor < address + size &&
+                              rb_dls_text_ok(anchor) && anchor >= RB_DLS_ANCHOR_VA) ? 1u : 0u;
+    if (!inRange) {
+        rbgpu_log("3dlp: anchor %#llx outside the kext - no route", (unsigned long long)anchor);
+        return;
+    }
+    const uint64_t setFn = anchor + RB_DLP_SET_DELTA;
+    const uint64_t getFn = anchor + RB_DLP_GET_DELTA;
+    const uint32_t setOk = (rb_dls_text_ok(setFn) &&
+                            rb_dls_text_ok(setFn + RB_DLP_SET_PROLOGUE_N - 1u) &&
+                            rb_dlp_set_prologue_eq(reinterpret_cast<const uint8_t *>(setFn))) ? 1u : 0u;
+    const uint32_t getOk = (rb_dls_text_ok(getFn) &&
+                            rb_dls_text_ok(getFn + RB_DLP_GET_PROLOGUE_N - 1u) &&
+                            rb_dlp_get_prologue_eq(reinterpret_cast<const uint8_t *>(getFn))) ? 1u : 0u;
+    rbgpu_diag_set_num("dlp_set_fn_ok", setOk);
+    rbgpu_diag_set_num("dlp_get_fn_ok", getOk);
+
+    /* Rule 2: the displaced bytes hold no branch and no RIP-relative operand (the
+     * tables above). Rule 3: no other RouteRequest or route names either address.
+     * Same route call as the 3nwt site-A precedent. */
+    if (setOk) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        const mach_vm_address_t w = patcher.routeFunctionLong(
+            static_cast<mach_vm_address_t>(setFn),
+            reinterpret_cast<mach_vm_address_t>(hooked_dlp_set), true, true, true);
+#pragma clang diagnostic pop
+        if (w != 0 && patcher.getError() == KernelPatcher::Error::NoError) {
+            orig_dlp_set = reinterpret_cast<t_dlp_set_fn>(w);
+            g_dlp_set_ok = 1u;
+        } else {
+            patcher.clearError();
+            rbgpu_log("3dlp: FAILED to route SET at %#llx - the boot keeps Apple's setter",
+                      (unsigned long long)setFn);
+        }
+    }
+    if (getOk) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        const mach_vm_address_t w = patcher.routeFunctionLong(
+            static_cast<mach_vm_address_t>(getFn),
+            reinterpret_cast<mach_vm_address_t>(hooked_dlp_get), true, true, true);
+#pragma clang diagnostic pop
+        if (w != 0 && patcher.getError() == KernelPatcher::Error::NoError) {
+            orig_dlp_get = reinterpret_cast<t_dlp_get_fn>(w);
+            g_dlp_get_ok = 1u;
+        } else {
+            patcher.clearError();
+            rbgpu_log("3dlp: FAILED to route GET at %#llx - the boot keeps Apple's getter",
+                      (unsigned long long)getFn);
+        }
+    }
+    rbgpu_diag_set_num("dlp_set_routed", g_dlp_set_ok);
+    rbgpu_diag_set_num("dlp_get_routed", g_dlp_get_ok);
+    rbgpu_log("3dlp: anchor %#llx set %#llx prologue %u routed %u; get %#llx prologue %u routed %u",
+              (unsigned long long)anchor, (unsigned long long)setFn, setOk, g_dlp_set_ok,
+              (unsigned long long)getFn, getOk, g_dlp_get_ok);
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -14270,6 +14507,9 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     /* 3dls: the runtime link dial's route, under the same -rbgpudal gate. Its own
      * boot-arg (-rbgpudallinkset) decides whether it routes. */
     rbgpu_dls_apply(patcher, id, address, size);
+    /* 3dlp: the DP link preference, after the same -rbgpudal gate. Its own boot-arg
+     * (-rbgpudallinkpref) decides whether it routes. */
+    rbgpu_dlp_apply(patcher, id, address, size);
 
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
