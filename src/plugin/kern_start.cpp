@@ -10518,6 +10518,13 @@ static rb_dmubwsub_t g_dmubwsub;
 static uint32_t g_dmubw_logged = 0;
 static void rbgpu_dmubw_post(int ix);
 
+/* 3bnd-bb: -rbgpudmubopt. Effective ONLY with -rbgpudmubwin (g_dmubopt_on is set
+ * from g_dmubw_on). g_dmubopt counts every DAL write to DMCUB_SCRATCH14 that reaches
+ * rbgpu_dmubw_pre; with the token, the value sent is ORed with 0x480 (rb_dmubwin.h).
+ * Counted here, published from the live sampler only (no log, no allocation). */
+static bool          g_dmubopt_on = false;
+static rb_dmubopt_t  g_dmubopt;
+
 static int rbgpu_dmubw_fb_base(uint32_t *out) {
     const uint32_t byteOff = (RB_DMUBWSUB_GC_SEG0 + RB_DMUBWSUB_FB_DW) * 4u;
     if (!g_hw.ctx || !g_hw.rreg || byteOff >= g_hw.mmio_len)
@@ -10537,6 +10544,11 @@ static uint32_t rbgpu_dmubw_pre(uint32_t use, uint32_t val, uint32_t enc, int *i
     const uint32_t dw = rb_dmubwlog_dw(use, enc);
     if (dw == RB_DMUBWIN_WPTR)
         return rbgpu_dmubf_wptr(val);     /* 3bnd-p: the filter decides the pointer */
+    if (dw == RB_DMUBOPT_DW) {            /* 3bnd-bb: SCRATCH14, count and maybe OR 0x480 */
+        uint32_t sent = val;
+        (void)rb_dmubopt_apply(&g_dmubopt, dw, val, g_dmubopt_on ? 1 : 0, &sent);
+        return sent;                      /* ix stays -1: no readback for this word */
+    }
     const int ti = rb_dmubwsub_index(dw);
     if (ti < 0)
         return val;                       /* not one of the five: no decision */
@@ -11009,6 +11021,18 @@ static void rbgpu_dmub_live_publish(uint32_t live, uint32_t sc, uint32_t s7,
     rbgpu_diag_set_num("dmub_live_cntl2",   c2);
 }
 
+/* 3bnd-bb: the SCRATCH14 boot-options word and the -rbgpudmubopt counters. Published
+ * from the live sampler only. Published with the token absent too (armed 0). */
+static void rbgpu_dmub_opt_publish(uint32_t s14) {
+    rbgpu_diag_set_num("dmub_opt_armed",     g_dmubopt_on ? 1u : 0u);
+    rbgpu_diag_set_num("dmub_opt_n",         g_dmubopt.n);
+    rbgpu_diag_set_num("dmub_opt_req_last",  g_dmubopt.req_last);
+    rbgpu_diag_set_num("dmub_opt_req_or",    g_dmubopt.req_or);
+    rbgpu_diag_set_num("dmub_opt_sent_last", g_dmubopt.sent_last);
+    rbgpu_diag_set_num("dmub_opt_subbed",    g_dmubopt.subbed);
+    rbgpu_diag_set_num("dmub_live_scratch14", s14);
+}
+
 /* 3bnd-n: the mailbox/window snapshot and the write log, as IORegistry properties
  * (RBDMUBWin, RBDMUBWLog). Both are too large for the NVRAM diag table. The
  * snapshot is read only while live (the same DAL self as the sampler); the log is
@@ -11303,6 +11327,7 @@ static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b)
     uint32_t live = 0;
     uint32_t sc = RB_DMUB_UNREAD, s7 = RB_DMUB_UNREAD, rp = RB_DMUB_UNREAD;
     uint32_t wp = RB_DMUB_UNREAD, cn = RB_DMUB_UNREAD, c2 = RB_DMUB_UNREAD;
+    uint32_t s14 = RB_DMUB_UNREAD;                                 /* 3bnd-bb */
     if (g_dal_dmub && rbgpu_dmub_self_live()) {
         live = 1u;
         sc = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_SCRATCH0_ABS,  g_dal_enc));
@@ -11311,6 +11336,7 @@ static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b)
         wp = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_INBOX1_WPTR_ABS, g_dal_enc));
         cn = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL_ABS,        g_dal_enc));
         c2 = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL2_ABS,       g_dal_enc));
+        s14 = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_SCRATCH14_ABS,  g_dal_enc)); /* 3bnd-bb, read only */
     }
     const uint32_t adv = live ? rb_dmub_live_advanced(g_dmub_live_have, g_dmub_live_prev, rp) : 0u;
     if (live) {
@@ -11318,6 +11344,7 @@ static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b)
         g_dmub_live_have = 1u;
     }
     rbgpu_dmub_live_publish(live, sc, s7, rp, wp, cn, c2, adv);
+    rbgpu_dmub_opt_publish(s14);                                   /* 3bnd-bb */
     rbgpu_dmub_win_publish(live);                                  /* 3bnd-n */
     rbgpu_dmubw_publish();                                         /* 3bnd-o */
     /* Publish now: the peer's refresh is otherwise only driven by log lines and
@@ -14565,6 +14592,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         g_dal_dig2 = false;                                        /* 3bnd-r */
         g_dal_pipe = false;                                        /* 3bnd-t */
         g_dmubw_on = false;                                        /* 3bnd-o */
+        g_dmubopt_on = false;                                      /* 3bnd-bb */
         g_dal_remap = false;
         g_dalfb_real = false;
         g_dalbind_armed = false;
@@ -15851,6 +15879,10 @@ void RGPU::init() {
     g_dmubw_on = g_dal_dmub && checkKernelArgument("-rbgpudmubwin");
     rbgpu_log("3bnd-o: -rbgpudmubwin %s (OFFSET_HIGH 1 -> 0xF4 at FB 0xF400; "
               "requires -rbgpudaldmub)", g_dmubw_on ? "ARMED" : "off");
+    /* 3bnd-bb: only with -rbgpudmubwin (the hook that counts is gated by it). */
+    g_dmubopt_on = g_dmubw_on && checkKernelArgument("-rbgpudmubopt");
+    rbgpu_log("3bnd-bb: -rbgpudmubopt %s (DMCUB_SCRATCH14 | 0x480 on the wire; "
+              "requires -rbgpudmubwin)", g_dmubopt_on ? "ARMED" : "off");
     if (g_dmubw_on)
         rb_dmubwsub_init(&g_dmubwsub);
     if (g_dmubw_on) {                                  /* 3bnd-p */
@@ -15884,6 +15916,7 @@ void RGPU::init() {
         rbgpu_diag_set_num("dal_dmub_refused", 1);
         g_dal_dmub = false;
         g_dmubw_on = false;                                        /* 3bnd-o */
+        g_dmubopt_on = false;                                      /* 3bnd-bb */
     }
     if (g_dal_dig2 && g_dal_enc == 0) {                            /* 3bnd-r */
         rbgpu_log("3bnd-r: -rbgpudaldig2 REFUSED - rbgpudalenc= is not set, so "

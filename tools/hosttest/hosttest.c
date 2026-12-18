@@ -65,6 +65,7 @@ int clfilter_tests(void);    /* 3ext-n */
 int dmubscr_tests(void);     /* 3dmc-c */
 int dmubwin_tests(void);     /* 3bnd-n */
 int dmubwsub_tests(void);    /* 3bnd-o */
+int dmubopt_tests(void);     /* 3bnd-bb */
 int dmubfilter_tests(void);   /* 3bnd-p */
 int dig2_tests(void);         /* 3bnd-r */
 int pipe_tests(void);         /* 3bnd-t */
@@ -948,6 +949,7 @@ int main(int argc, char **argv)
     failures += dmubscr_tests();     /* 3dmc-c */
     failures += dmubwin_tests();     /* 3bnd-n */
     failures += dmubwsub_tests();    /* 3bnd-o */
+    failures += dmubopt_tests();     /* 3bnd-bb */
     failures += dmubfilter_tests();   /* 3bnd-p */
     failures += dig2_tests();         /* 3bnd-r */
     failures += pipe_tests();         /* 3bnd-t */
