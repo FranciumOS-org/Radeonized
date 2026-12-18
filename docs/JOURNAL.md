@@ -76054,3 +76054,7 @@ Plugin CB5AE2B4, logs/boot-linkpref-peer.txt. `dlp_set_n` 63, setter rewrote 1/6
 - All attempts stay in TPS1 (0x102=21). 0x202 = 01 00: lane 0 CR done, lane 1 never. Sink raises lane 1's swing to 3; no change.
 - Previous boot (x1 RBR): lane 0 CR done, went to TPS3, EQ never passed.
 - No monitor picture. Not known: whether lane 1's transmitter is enabled (read the DMCUB transmitter command's lane count), lane mapping.
+
+## 3bnd-ap: lane 1 is asked for: the DMCUB transmitter commands say 2 lanes (2026-12-18, live, 3bnd-ao boot)
+`RBDMUBFLast`, newest 256 of 319 commands. PHY2 commands, all passed by the filter (verdict 1): ENABLE (action 1) lanenum 2, symclk 27000, mode 0 (DP), digfe_sel 0, connobj 0; SETUP_VSEMPH (11) lanenum 2, levels 0..3; DISABLE (0). Nulled ones (verdict 4) name phyid 0.
+So the request is right. Whether the PHY powers lane 1 is not readable (3bnd-ag: the RDPCSTX2 lane bits are not evidence on B0). Open: lane mapping/XBAR, and whether digfe_sel 0 matches what Linux sends (not checked).
