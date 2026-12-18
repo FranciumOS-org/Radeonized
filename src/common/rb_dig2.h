@@ -4,10 +4,11 @@
  * Two bounded logs, both recording only. Nothing here decides anything, so a
  * change in these tables can never change a write:
  *   pass  - every DAL write whose FINAL destination is in the DIG2/DP2
- *           allowlist and that was passed: dword, value, original arg. 256 max.
+ *           allowlist (or the 3bnd-t pipe allowlist) and that was passed: dword,
+ *           value, original arg. RB_DIG2_CAP max.
  *   drop  - every DAL write that was DROPPED, keyed by its post-translation
  *           destination dword: distinct addresses, hit count, last value.
- *           256 distinct max; drops of an address past that are counted in
+ *           RB_DIG2_CAP distinct max; drops of an address past that are counted in
  *           `drop_over`, never silently lost (rule 14).
  */
 #ifndef RB_DIG2_H
@@ -18,7 +19,11 @@
 #include "rb_dcn_addr.h"
 #include "rb_dalwrite.h"
 
-#define RB_DIG2_CAP 256u
+/* 3bnd-t: 1024, up from 256. The drop log must hold every DISTINCT
+ * destination the DAL reaches in one boot without losing one (3bnd-s counted
+ * 2176 drops past its 256 cap). A destination past 1024 is still counted in
+ * drop_over, never silently dropped. */
+#define RB_DIG2_CAP 1024u
 
 /* Blob layouts, in dwords. */
 #define RB_DIG2_PASS_HDR   3u

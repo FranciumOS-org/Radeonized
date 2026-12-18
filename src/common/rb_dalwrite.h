@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "rb_dcn_addr.h"
 #include "rb_dig2_allow.h"   /* 3bnd-r: DIG2 / DP2 allowlist */
+#include "rb_pipe_allow.h"   /* 3bnd-t: display pipes 1..3 allowlist */
 
 /* Always-on write safety wall reason codes. */
 #define RB_DAW_WALL_NONE  0u
@@ -283,6 +284,40 @@ static inline int rb_dig2_allow_sorted(const uint32_t *tbl, uint32_t count)
     return 1;
 }
 
+/* 3bnd-t: -rbgpudalpipe. Membership in rb_pipe_allow_tbl (display pipes 1..3,
+ * the DOMAIN1..3 power gates and the DCCG clocks of OTG1..3 / DP DTO 1..3 /
+ * DPPCLK1..3 / SYMCLKC). Same binary search as rb_dig2_allowed. Instance 0 and
+ * every global register are not in the table, by construction (the generator
+ * refuses them). */
+static inline int rb_pipe_allowed(uint32_t dw)
+{
+    uint32_t lo = 0u, hi = RB_PIPE_ALLOW_COUNT;
+
+    while (lo < hi) {
+        const uint32_t mid = lo + ((hi - lo) / 2u);
+        const uint32_t key = rb_pipe_allow_tbl[mid];
+        if (key == dw)
+            return 1;
+        if (key < dw) { lo = mid + 1u; } else { hi = mid; }
+    }
+    return 0;
+}
+
+/* 3bnd-t: the pipe arm is ON only when the DIG2 route is open AND the units are
+ * declared (rbgpudalenc=). Any other combination is refused, and the pipe table
+ * is then never consulted. The plugin computes g_dal_pipe with this. */
+static inline uint32_t rb_pipe_arm_ok(uint32_t dig2_armed, uint32_t wanted, uint32_t enc)
+{
+    return (dig2_armed != 0u && wanted != 0u && enc != RB_DCN_ENC_NONE) ? 1u : 0u;
+}
+
+/* 3bnd-t: 1 if rb_pipe_allow_tbl is sorted strictly ascending (hosttest feeds
+ * this a broken table, rule 48). */
+static inline int rb_pipe_allow_sorted(const uint32_t *tbl, uint32_t count)
+{
+    return rb_dig2_allow_sorted(tbl, count);
+}
+
 /* 3bnd-r: the verdict for a DIG2/DP2 candidate whose FINAL destination is
  * `dest`. `allow` is the allowlist answer for `dest`; `moved` says the
  * translation moved the write. A walled destination is WALL, never PASS. */
@@ -308,12 +343,16 @@ static inline uint32_t rb_daw_dig2_verdict(uint32_t dest, int allow, int moved,
  * Navi21 address that happens to equal an allowed 3.1.2 one cannot slip
  * through. Every non-pass outcome is DROP here, as the pass_all==0 path always
  * was. `dw` is the source dword. */
-static inline uint32_t rb_daw_dig2_route(uint32_t arg, uint32_t enc, uint32_t dw,
-                                         uint32_t remap, uint32_t *out,
-                                         uint32_t *wall_reason)
+/* 3bnd-t: the same route with the pipe arm. `pass_pipe` adds the display pipe
+ * allowlist (rb_pipe_allow_tbl) to the DIG2 one. The caller only sets it with
+ * the DIG2 route open. Walls and the Navi21 BLOCK order are unchanged. */
+static inline uint32_t rb_daw_dig2_route_ext(uint32_t arg, uint32_t enc, uint32_t dw,
+                                             uint32_t remap, uint32_t pass_pipe,
+                                             uint32_t *out, uint32_t *wall_reason)
 {
     uint32_t act, dest;
     int moved = 0;
+    int allow;
 
     if (remap != 0u) {
         act = rb_dcn_dal_action_enc(arg, enc, out);
@@ -329,7 +368,16 @@ static inline uint32_t rb_daw_dig2_route(uint32_t arg, uint32_t enc, uint32_t dw
             return RB_DAW_DEC_DROP;
         dest = dw;
     }
-    return rb_daw_dig2_verdict(dest, rb_dig2_allowed(dest), moved, wall_reason);
+    allow = rb_dig2_allowed(dest) ||
+            (pass_pipe != 0u && rb_pipe_allowed(dest)) ? 1 : 0;
+    return rb_daw_dig2_verdict(dest, allow, moved, wall_reason);
+}
+
+static inline uint32_t rb_daw_dig2_route(uint32_t arg, uint32_t enc, uint32_t dw,
+                                         uint32_t remap, uint32_t *out,
+                                         uint32_t *wall_reason)
+{
+    return rb_daw_dig2_route_ext(arg, enc, dw, remap, 0u, out, wall_reason);
 }
 
 /* Decide what to do with one DAL write (`arg`, encoded per `enc`).
@@ -337,13 +385,16 @@ static inline uint32_t rb_daw_dig2_route(uint32_t arg, uint32_t enc, uint32_t dw
  * on all other outcomes). `*wall_reason` is always initialized to NONE or the
  * non-zero RB_DAW_WALL_* code when returning RB_DAW_DEC_WALL.
  * 3bnd-r: `pass_dig2` opens the DIG2/DP2 allowlist on the pass_all==0 path. */
-static inline uint32_t rb_daw_decide_full(uint32_t arg, uint32_t enc,
-                                          uint32_t pass_all, uint32_t pass_aux2,
-                                          uint32_t pass_dmub, uint32_t pass_dig2,
-                                          uint32_t remap,
-                                          uint32_t *out, uint32_t *wall_reason)
+/* 3bnd-t: the pipe arm is honoured only with the DIG2 route open (it is the
+ * same machinery), so pass_pipe on its own answers exactly as before. */
+static inline uint32_t rb_daw_decide_ext(uint32_t arg, uint32_t enc,
+                                         uint32_t pass_all, uint32_t pass_aux2,
+                                         uint32_t pass_dmub, uint32_t pass_dig2,
+                                         uint32_t pass_pipe, uint32_t remap,
+                                         uint32_t *out, uint32_t *wall_reason)
 {
     uint32_t dw, wr, act;
+    const uint32_t pipe = (pass_dig2 != 0u && pass_pipe != 0u) ? 1u : 0u;
 
     if (out) { *out = arg; }
     if (wall_reason) { *wall_reason = RB_DAW_WALL_NONE; }
@@ -393,7 +444,7 @@ static inline uint32_t rb_daw_decide_full(uint32_t arg, uint32_t enc,
         if (pass_aux2 != 0u && rb_daw_is_aux2(dw))
             return RB_DAW_DEC_PASS;
         if (pass_dig2 != 0u)
-            return rb_daw_dig2_route(arg, enc, dw, remap, out, wall_reason);
+            return rb_daw_dig2_route_ext(arg, enc, dw, remap, pipe, out, wall_reason);
         return RB_DAW_DEC_DROP;
     }
 
@@ -409,6 +460,17 @@ static inline uint32_t rb_daw_decide_full(uint32_t arg, uint32_t enc,
     }
 
     return rb_dcn_abs_is_denied(dw) ? RB_DAW_DEC_BLOCK : RB_DAW_DEC_PASS;
+}
+
+/* Unchanged for every existing caller: the pipe arm is off. */
+static inline uint32_t rb_daw_decide_full(uint32_t arg, uint32_t enc,
+                                          uint32_t pass_all, uint32_t pass_aux2,
+                                          uint32_t pass_dmub, uint32_t pass_dig2,
+                                          uint32_t remap,
+                                          uint32_t *out, uint32_t *wall_reason)
+{
+    return rb_daw_decide_ext(arg, enc, pass_all, pass_aux2, pass_dmub, pass_dig2,
+                             0u, remap, out, wall_reason);
 }
 
 /* The DIG2-free decision, unchanged for every existing caller. */
@@ -508,10 +570,11 @@ static inline int rb_daw_need_wait_route_dmub(uint32_t nowait_armed,
  * returning early under -rbgpudalnowait. Returns 1 ONLY when a write to `arg`
  * is allowed to reach hardware under the current policy (PASS or REDIRECT);
  * walled, dropped, blocked and untranslatable registers stay short-circuited. */
-static inline int rb_daw_should_wait_full(uint32_t arg, uint32_t enc,
-                                          uint32_t pass_all, uint32_t pass_aux2,
-                                          uint32_t pass_dmub, uint32_t pass_dig2,
-                                          uint32_t remap, uint32_t *dw_out)
+static inline int rb_daw_should_wait_ext(uint32_t arg, uint32_t enc,
+                                         uint32_t pass_all, uint32_t pass_aux2,
+                                         uint32_t pass_dmub, uint32_t pass_dig2,
+                                         uint32_t pass_pipe, uint32_t remap,
+                                         uint32_t *dw_out)
 {
     uint32_t out = 0u, wr = RB_DAW_WALL_NONE;
     uint32_t dec;
@@ -525,9 +588,19 @@ static inline int rb_daw_should_wait_full(uint32_t arg, uint32_t enc,
     } else {
         return 0;
     }
-    dec = rb_daw_decide_full(arg, enc, pass_all, pass_aux2, pass_dmub, pass_dig2,
-                             remap, &out, &wr);
+    dec = rb_daw_decide_ext(arg, enc, pass_all, pass_aux2, pass_dmub, pass_dig2,
+                            pass_pipe, remap, &out, &wr);
     return (dec == RB_DAW_DEC_PASS || dec == RB_DAW_DEC_REDIRECT) ? 1 : 0;
+}
+
+/* Unchanged for every existing caller: the pipe arm is off. */
+static inline int rb_daw_should_wait_full(uint32_t arg, uint32_t enc,
+                                          uint32_t pass_all, uint32_t pass_aux2,
+                                          uint32_t pass_dmub, uint32_t pass_dig2,
+                                          uint32_t remap, uint32_t *dw_out)
+{
+    return rb_daw_should_wait_ext(arg, enc, pass_all, pass_aux2, pass_dmub,
+                                  pass_dig2, 0u, remap, dw_out);
 }
 
 static inline int rb_daw_should_wait_dmub(uint32_t arg, uint32_t enc,

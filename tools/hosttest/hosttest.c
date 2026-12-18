@@ -67,6 +67,8 @@ int dmubwin_tests(void);     /* 3bnd-n */
 int dmubwsub_tests(void);    /* 3bnd-o */
 int dmubfilter_tests(void);   /* 3bnd-p */
 int dig2_tests(void);         /* 3bnd-r */
+int pipe_tests(void);         /* 3bnd-t */
+int aux2rec_tests(void);      /* 3bnd-t */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
 int retire_tests(void);
 int gpuname_tests(void);   /* 2C9 */
@@ -939,6 +941,8 @@ int main(int argc, char **argv)
     failures += dmubwsub_tests();    /* 3bnd-o */
     failures += dmubfilter_tests();   /* 3bnd-p */
     failures += dig2_tests();         /* 3bnd-r */
+    failures += pipe_tests();         /* 3bnd-t */
+    failures += aux2rec_tests();      /* 3bnd-t */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */
     failures += retire_tests();
     failures += gpuname_tests();
