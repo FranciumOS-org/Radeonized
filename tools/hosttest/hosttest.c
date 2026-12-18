@@ -74,6 +74,7 @@ int digen_tests(void);        /* 3bnd-y */
 int tps3_tests(void);         /* 3bnd-aa */
 int physnap_tests(void);      /* 3bnd-ac */
 int pend_tests(void);         /* 3bnd-af */
+int dallink_tests(void);      /* 3dlc */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
 int retire_tests(void);
 int gpuname_tests(void);   /* 2C9 */
@@ -953,6 +954,7 @@ int main(int argc, char **argv)
     failures += tps3_tests();         /* 3bnd-aa */
     failures += physnap_tests();      /* 3bnd-ac */
     failures += pend_tests();         /* 3bnd-af */
+    failures += dallink_tests();      /* 3dlc */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */
     failures += retire_tests();
     failures += gpuname_tests();
