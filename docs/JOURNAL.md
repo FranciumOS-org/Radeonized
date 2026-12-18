@@ -75851,3 +75851,13 @@ Adds readouts for the EQ question in 3bnd-v. No new register writes; no allow/de
 - **Checks.** `make hosttest`: all passed (trainlog 0 fail, dmubfilter 0 fail, aux2rec ok). Break-it: 30 trainlog breaks (B1..B30) and 5 DMCUB breaks (D1..D5), every one fires. Replay of the capture through the C code agrees with an independent Python model on address, direction, length, data and payload for all closed transactions. C-packed blobs decode through `train_decode.py` with no gaps.
 - **Build.** `make plugin` rc 0, 45 warnings (no new ones in the patched ranges); `kmutil libraries -p` rc 0; no own undefined symbols. Plugin UUID `33651A64-545B-35BE-A5C9-999B76314A4D` (build/out, dev build: never hand out). Not loaded.
 - **Open.** The extra reply byte is recorded, not explained. The read-side duplicate path is covered by design but the shared state is not thread-safe (kext callbacks on one lock assumed, not proven). Next armed boot: read `RBTrainFirst`/`RBTrainLast` beside `RBAux2First`/`RBAux2Last` for the 0x102 EQ write and the following 0x202 status.
+
+## 3bnd-x: boot 688, the training log: DIG2 is never enabled
+logs/boot-train-{peer,train,cmds}.txt. Plugin 33651A64.
+- TPS1 (0x102 = 21) gets CR in one try. Driver moves to TPS4 (0x102 = 07), DP_DPHY_TRAINING_PATTERN_SEL
+  really changes 0 -> 3, pre-emphasis walks 0..3, 0x202 stays 01. RBR 1 lane, 20 attempts, all alike.
+- DIG2_DIG_BE_EN_CNTL reads 0x100 in all 390 snapshots: DIG_ENABLE (bit 0) is clear for the whole of training.
+  2E9/2F4 showed DMCUB's transmitter ENABLE takes it 0x100 -> 0x101; here the DAL's ENABLE (phyid 2, lanenum 1,
+  symclk 16200, hpdsel 3) is passed to DMCUB and the bit does not move. Why is not known.
+- Inference: the PHY sends a clock-like signal (enough for CR) while the encoder that makes real symbols is off.
+- Next: 3bnd-y sets DIG_ENABLE on DIG2 ourselves when the DAL sets a training pattern.
