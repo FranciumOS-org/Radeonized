@@ -76075,3 +76075,7 @@ Follows 3bnd-aq. Question: does bringing up DIG2's front end (the two Linux writ
 - **Open.** Whether the first DIG2 trigger comes before the DMCUB ENABLE (needs per-trigger uptime in the training log). Whether SYMCLKC bit 0 and BE bit 10 change the PHY, and whether the x2 CR/EQ result moves, is the next armed boot: read `digfe_*` beside `RBTrainFirst`/`RBTrainLast` and the 0x202 status.
 
 Correction to 3bnd-aq: by the v6.6 field layout 0x200 already selects source DIG2 (FE_FORCE_SRC, bits 8..10); what ours lacks is bit 0 (clock enable) and bits 4-5.
+
+## 3bnd-as: boot with -rbgpudigfe: encoder connected and clocked during training, lane 1 still no CR (2026-12-18)
+Plugin D4EA5F88, logs/boot-digfe-peer.txt. SYMCLKC 0x221 (1 set, 54 already, 0 fail); DIG2_BE_CNTL 0x20000400 (15 sets, 0 fail), seen in the first training snapshot. x2 HBR as before. 0x202 = 01 00 on every read: lane 0 CR, lane 1 none. Not the cause.
+Next test: same build, USB-C plug flipped, reboot. If lane 1 gets CR and lane 0 does not, one physical PHY2 pair is silent (3bnd-ae: flipped x1 lost CR, which fits).
