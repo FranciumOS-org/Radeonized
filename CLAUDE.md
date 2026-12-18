@@ -1013,6 +1013,7 @@ boot stock to be a rescue (rule 21).
 
 **Opt-in, each for a named reason** (details in the journal under the tag):
 `-rbgpudaldmub` (3bnd-d, **not yet loaded**; needs `rbgpudalenc=`): lets Apple's DAL write the named `DMCUB_*` registers and releases `DMCUB_CNTL2` bit 0 after an enable write. Risk - this stops and restarts the running display firmware, the built-in screen may go black until reboot. The boot holds the sentinel (3bnd-e), so a boot that stays alive past 60 s still leaves the NEXT boot stock: after a good boot run `sudo nvram rbgpu-safe=0` or that next boot is stock.
+`-rbgpudmubwin` (3bnd-o, **not yet loaded**; needs `-rbgpudaldmub`): replaces the `DMCUB_REGION3_CW3/4/5/6` and `REGION5` `OFFSET_HIGH` write of `0x1` with `0xF4` when live `FB_LOCATION_BASE` reads `0xF400`; every other write passes. Dials `RBDMUBWHigh`, `RBDMUBWLow0..4`, `RBDMUBWVram` (`make dmubwdial`) write only those five words or read VRAM. Risk - the firmware may start executing display commands it has so far ignored; the screen may go black until reboot. The sentinel hold covers it through `-rbgpudaldmub`. Read `RBDMUBWSub`, `RBDMUBWVram` and `dmubw_*` first.
 `-rbgpudalbind` (3bnd, **loaded once: external monitor attaches to Apple fb1; no picture, writes still dropped**): binds Apple's framebuffer 1 to the USB-C
 link (DAL link 2) after the original, once per call, and only when every guard in
 `src/common/rb_dalbind.h` holds, including the function bytes hashing to the 25G342 value. Read
