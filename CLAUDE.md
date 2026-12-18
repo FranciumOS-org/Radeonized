@@ -1018,7 +1018,7 @@ link (DAL link 2) after the original, once per call, and only when every guard i
 `src/common/rb_dalbind.h` holds, including the function bytes hashing to the 25G342 value. Read
 `bind_why` first (refusal codes); `bind_applied` is set only on a readback.
 
-`-rbgpudmubfw` (3bnd-h, **built, not loaded**: replaces PSP id 35, Apple's DMUB image, with `firmware/linux/yellow_carp_dmcub.bin` (`sh tools/fetch_dmcub.sh`); no image = refused by name and id 35 skipped as before. **Risk: PSP may reject the image, leaving no acceleration or a black screen until power-off.** Holds the sentinel, so the next boot is stock. Read `dmubfw_armed` / `dmubfw_refusal` / `dmubfw_swapped` / `dmubfw_set_ret` / `psp_np_fw_load_ret`),
+`-rbgpudmubfw` (3bnd-h, **BROKEN on boot 678 (3bnd-i): the first PSP failure was id 34 (SE3 Tap Delays), so id 35 (DMUB) was never submitted; do not use until id 34 is explained.** Was: replaces PSP id 35, Apple's DMUB image, with `firmware/linux/yellow_carp_dmcub.bin` (`sh tools/fetch_dmcub.sh`); no image = refused by name and id 35 skipped as before. **Risk: PSP may reject the image, leaving no acceleration or a black screen until power-off.** Holds the sentinel, so the next boot is stock. Read `dmubfw_armed` / `dmubfw_refusal` / `dmubfw_swapped` / `dmubfw_set_ret` / `psp_np_fw_load_ret`),
 `-rbgpuosforce` (arms the default table on an unmeasured OS),
 **`-rbgpuhevc`** (hardware HEVC encode, 3gvc — sets `MM_EnableHEVCDecode`
 and `MM_EnableHEVCEncode` as OSBooleans on the **IOPCIDevice**, which is
