@@ -75610,3 +75610,47 @@ Framebuffer UUID unchanged (not rebuilt). Plugin UUID **3A8B6FA2-065C-3705-AE45-
 - Dial writes go through the captured `writeReg32` (`orig_dal_w2_2ph`) from the setProperties thread, not the DAL
   thread. Unproven safe.
 - Diag table occupancy: about 12 new keys. Check `diag_used` against `diag_max` before reading any absence.
+
+## 3bnd-p (2026-12-17) - boot 682: the firmware consumed the inbox and the panel went dark; the INBOX1 command filter
+
+**Hardware result (boot 682, `-rbgpudmubwin`, framebuffer and plugin as at 36f2451; capture
+`/var/tmp/rbgpu-hangcap/20261217-210922-313`, reported by the user and read from its ioreg blobs).**
+- `dmubw_applied` 5: the five OFFSET_HIGH substitutions landed (3bnd-o's write).
+- **INBOX1 RPTR == WPTR == 1152** (18 slots of 64 bytes). First time the firmware consumed the inbox.
+- The first command in the ring at VRAM `0x4aae00` is a VBIOS DIG1 transmitter control: `80 01 00 3c 02 0b 18 01 48 3f 00 00 03 00 13 f6`. Type 0x80, sub 1, phyid 2, action 11, symclk_10khz 16200 (162 MHz, RBR), lanes 1, hpdsel 3, digfe_sel 0, **connobj 0x13 = DISPLAYPORT**, HPO 0xf6. This is the external port's command, not the panel's.
+- The internal panel went fully dark (backlight off). The OS stayed up. The external monitor did not react.
+- **Which command killed the panel is unknown.** Only slot 0 was read; the other 17 consumed slots were not captured. The first slot is not the answer, and it would have PASSED the filter specified below (see "A finding").
+
+**A finding, stated before the build.** The allowlist the user specified (transmitter with phyid 2) admits the boot-682 first command. The filter does not prevent it, and was not designed to be the explanation. Its value is the record it writes for the 17 unread commands and a refusal path for every class that can reach the panel. The panel-off cause stays open.
+
+**Build (no boot, no install).**
+- `src/common/rb_dmubfilter.h` (new, pure). Classes: XMIT (VBIOS sub 1, phyid 2, action in {0,1,8,9,10,11}, connobj not LVDS 0x0e / eDP 0x14 / LVDS_eDP 0x16), ENC (sub 0, digid 2), PCLK (sub 2, crtc 1..3, CRTC 0 is OTG0/the panel), QUERY (sub 26 query_dp_alt; top-level 6 feature caps), AUX (top-level 70, instance 1..4, enum type 0). NOOP (type 0) passes. Everything else, including LVTMA (sub 15), power gating (sub 3), DOMAIN (sub 28), PANEL_CNTL (74), PSR, ABM, MALL, REG_SEQ 1..4 and unknown types, is NULLed as OTHER.
+- The action allowlist is a narrowing I added, not in the spec. Actions 2..7 (LCD_BLOFF/BLON/BL_BRIGHTNESS/selftests/INIT) and 12/13 (POWER_ON/OFF) are panel-specific in `atombios.h` and are refused on phyid 2. Action 11 is SETUP_VSEMPH, not a backlight action.
+- The connobj guard is also an addition. The spec said phyid 2; a phyid-2 command that names the eDP connector is the panel by another route.
+- **Walk.** `rb_dmubf_walk()` takes the old pointer (last passed), the new INBOX1_WPTR and an I/O pair. It reads each 64-byte slot, classifies it, and rewrites a refused slot's header word to 0 (`DMUB_CMD__NULL`, "Invalid command, ignored", v6.6 line 732) and reads it back. The pointer handed to the DAL write stops at the first slot it cannot read or verify. Wrap at 0x2000, cap 256 records, one 72-byte record per evaluated slot (offset, verdict, class, action, 16 dwords as read).
+- **Multi-slot.** v6.6 has one chaining mechanism, `multi_cmd_pending` (header byte 2 bit 1). A chained head is NULLed (the rewrite clears the bit) and its continuation is forced NULL through `chain_open`, which survives across walks. No ring-buffered command type exists in v6.6 besides the inbox itself.
+- **Layouts** from Linux v6.6 `dmub_cmd.h`, `drivers/gpu/drm/amd/include/atombios.h`, `atomfirmware.h` and `drivers/gpu/drm/amd/amdgpu/ObjectID.h`, fetched to the scratchpad (`dmubf/`), not committed. Byte offsets: transmitter phyid 4, action 5, connobj 14 (payload 10; I had this wrong once, the hosttest's captured vector caught it through the real bytes); encoder digid 4; pixel clock crtc 12; AUX instance 4, type 12. `SET_PHY_FSM` (sub 29, journal 310) is **not** in v6.6; it comes from a later header and is not used here.
+- `src/plugin/kern_start.cpp`: `rbgpu_dmubf_wptr()` runs first in `rbgpu_dmubw_pre` for abs 0x3696 (INBOX1_WPTR), under `-rbgpudmubwin` only. Baseline from the live INBOX1_WPTR read through the DAL before the lock, `base_src` 0 when the read is not a ring offset. Reads and writes go through `rb_dmubwsub_vram_read` and `rb_dmubf_vram_write_dw`. `g_mmidx_lock` (IOSimpleLock) serialises the walk, the sampler's VRAM read (`rbgpu_dmubw_vram_publish`) and the dial. Without the lock the WPTR is held (`NOLOCK`).
+- **New MM_DATA write.** `rb_dmubf_vram_write_dw()` is the first plugin write to MM_DATA. `rb_probe.h`'s write policy names only MM_INDEX and MM_INDEX_HI. This widens it for the ring rewrite, under `-rbgpudmubwin` only. Both index registers are saved, restored and read back; the header is read back after every rewrite.
+- **Dial** `RBDMUBWAllow` (`rbgpu_dmubf_dial_allow`, `RembrandtGPUPeer::setProperties`, handled/rc as its siblings). Mask bits above 4 are refused (`BAD_MASK`), never dropped. The default is 0x1f. `tools/dmubwdial.m` gains `allow <mask>` (root only, the same path as the other dials) and prints `dmubf_code`, `dmubf_n`, `dmubf_dial_v`.
+- **Publish.** `RBDMUBFCls` (walk counters, last code, mask, base source, n, dropped, stuck, passed pointer, seen/passed/nulled per class: 29 dwords), `RBDMUBFCmds` (256 x 18 dwords). Diag keys `dmubf_code`, `dmubf_n`, `dmubf_dial_v`.
+
+**Checks.**
+- `make hosttest`: rc 0, 0 FAIL, 0 `error:`. The `dmubfilter` case has 102 `ck()` calls, covering the captured command as the positive vector, every refusal against it with one field changed, the walk (wrap, read and write faults, a stuck rewrite, chaining across walks, records and the cap, the packed counters), the dial and the VRAM write helper.
+- **Break-it sweep**, one guard per scratch build, all in `/private/tmp/claude-501/s/344266463564/scratchpad/bw2/sweep.py`. Control 0 FAIL. 36 breaks: 34 fire a named FAIL. Two handle guards (`rreg`/`wreg` NULL in the VRAM helper) fail by **segfault**, not by FAIL. The record-cap break fires through undefined behaviour (writes one past the array). Seven breaks stopped the build under `-Werror` (an unused variable left by the break); they were rerun with the unused-variable warnings relaxed, and all fire by a named FAIL. Writing `(act & 31)` for the action lookup **fires** (32, 33 and 40 are allowed through the mask otherwise), which is why the action range guard has vectors 32, 33, 40, 64.
+- A break that fired nothing found a gap, and was closed: the walk NOOP path (added W15), the second baseline (W0), and the VRAM handle guards (V7, V8).
+- `rm -rf build/plugin && make plugin`: exit 0. No warnings on the new lines (45 pre-existing warnings, none in 3bnd-p ranges).
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: 0 from `SystemKernelExtensions.kc`, 371 from `BootKernelExtensions.kc` (as before). `IOGraphicsFamily` in Info.plist: 0. Own undefined symbols (`nm -u`): 0.
+- **Plugin UUID D524A072-0EC2-3288-8BDD-7B24FD07A7C2.** Framebuffer not rebuilt.
+
+**What the existing wall leaves (asked for, not solved here).** `rbgpu_dal_allow()` (3bnd-d) passes only DMCUB_* named registers through the four hooked routes (W2, W4, ATOM, BIOS) and blocks the rest. So a DAL register write to a panel register on those routes is blocked. Not covered: (1) DAL stores that bypass the four routes (direct MMIO); (2) **DMCUB_CNTL** and the DMCUB window registers pass by design (3bnd-d) and can stop or restart the display firmware, which the 3bnd-d entry already states; (3) **ring contents are written by memory stores**, not register writes. The filter sees a command only when WPTR is written. A slot the DAL rewrites after a walk and before the firmware consumes it is not re-checked (a time-of-check gap, narrow, requires a rewrite of an already passed slot). (4) Apple's DAL is not audited for MM_INDEX use; the lock covers only our paths.
+
+**Not verified.**
+- Nothing ran on hardware. The filter has not been loaded.
+- Whether the ring base 0x4aae00 is INBOX1 BASE. It is CW4 from 3bnd-o's window log; the live INBOX1_BASE register reads 0x80000000 (the dcn20 path, 3bnd-n). The walk reads at 0x4aae00 regardless.
+- HDP coherence. CPU stores into the ring through the BAR may sit in the HDP write queue, and no HDP flush is issued before the MM_INDEX read. Boot 682's read did see the commands, which is evidence, not proof.
+- MM_DATA writes through MM_INDEX to VRAM have never happened on this chip. The write is verified only by readback.
+- Whether `DMUB_CMD__NULL` in the firmware is a no-op for a header rewritten in place. The v6.6 comment says "ignored"; this image is 0x04001547, not v6.6's.
+- Pixel clock `pll_id` is not checked. A PCLK on CRTC 1..3 that uses the panel's PLL is not refused.
+- The record cap break is undefined behaviour, so its FAIL is not a clean detection.
+- Whether the 17 unread commands contain the panel's killer. The filter's record (`RBDMUBFCmds`) is what will show them.

@@ -151,6 +151,7 @@ extern uint64_t rbgpu_tick_sets_get_2C4(void);
 extern uint32_t rbgpu_dmubw_dial_high(uint32_t high);
 extern uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low);
 extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
+extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
 /* 2CA: the chip's own name and carve-out size, read from the shader-array
  * config and RCC_CONFIG_MEMSIZE in kern_start.cpp (which owns the aperture).
  * The framebuffer cannot do these reads - it runs no discovery and its
@@ -4101,6 +4102,13 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
             if (rbgpu_dmubw_dial_low(li, dlo->unsigned32BitValue()) != 0u)
                 rc = kIOReturnBadArgument;
         }
+    }
+    /* 3bnd-p: RBDMUBWAllow, the INBOX1 class mask (root tool only; see dmubwdial). */
+    OSNumber *dal = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWAllow"));
+    if (dal) {
+        handled++;
+        if (rbgpu_dmubf_dial_allow(dal->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
     }
     OSNumber *dvr = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWVram"));
     if (dvr) {
