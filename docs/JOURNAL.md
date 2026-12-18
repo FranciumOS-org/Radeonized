@@ -74866,3 +74866,12 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 - The index-byte reading (deviation 3) and the link-array layout (`+0x120` count, `+0x128` array) rest on 3ext-d's static reads, not on a boot.
 - Pass/fail of the FNV test vectors depends on my reference values for `"foobar"`; the test passed, so they agree with the implementation.
 - The OS gate is still per Darwin major for every other artifact; only this bind has the per-build hash.
+
+## 3bnd-b (2026-12-17): boot 191150 - the MSI monitor is bound to Apple's framebuffer 1 and macOS names it; no picture, no lasting second display
+
+- Plugin 83F994AB, armed 1, arm_why 0, -rbgpudalbind on, -rbgpudalpass off. Desktop did not hang. User: Settings shows no second monitor.
+- Measured: bind_applied 1, bind_conn 1, bind_fnok 1, bind_calls 5, bind_idxmask 31 (so the byte at fb+0x1e0 is the fb index, 0..4), bind_why 5 (the last call, a non-1 index), dal_passed 32768, det_conn_mask 5, det_edid_mask 4.
+- ioreg: ATY,Belknap@1 display-type LCD, IODisplayConnect display0, AppleDisplay-3669-40a9, full 256-byte IODisplayEDID naming "MSI MP2412C". First time macOS has held this monitor.
+- WindowServer log: "GPU: FB: 6 of 6 opened"; created display 0x1a502bf8 "MSI MP2412C"; at 19:12:13 set mode 0x80001001 = 720x576 on fbRegID 0x1000005e5 (framebuffer 1); "woke on GPU: AMD" at 19:12:15; further sets fail "Failed to obtain mode info from IOFBGetDisplayModeInformation()"; at 19:12:16 "Display id 0x1a502bf8 -> 0x003f0040"; CGGetOnlineDisplayList later returns only the panel. Also "Unable to find display pipe for IOFB service" for every Apple framebuffer's regID.
+- Inferred, not measured: only a low mode (720x576) is offered because link verification cannot train with writes blocked; why the display was dropped is not established; whether the missing display pipe matters is not established.
+- Not established: a picture. Writes are dropped, so none was expected.

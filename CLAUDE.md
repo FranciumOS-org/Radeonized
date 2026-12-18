@@ -1012,7 +1012,7 @@ boot stock to be a rescue (rule 21).
   makes the next one stock.
 
 **Opt-in, each for a named reason** (details in the journal under the tag):
-`-rbgpudalbind` (3bnd, **not yet loaded on hardware**): binds Apple's framebuffer 1 to the USB-C
+`-rbgpudalbind` (3bnd, **loaded once: external monitor attaches to Apple fb1; no picture, writes still dropped**): binds Apple's framebuffer 1 to the USB-C
 link (DAL link 2) after the original, once per call, and only when every guard in
 `src/common/rb_dalbind.h` holds, including the function bytes hashing to the 25G342 value. Read
 `bind_why` first (refusal codes); `bind_applied` is set only on a readback.
