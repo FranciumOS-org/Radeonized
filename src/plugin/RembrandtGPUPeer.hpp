@@ -146,6 +146,8 @@ public:
                                   void *p3, void *p4) override;
 
     void scheduleRefreshDiag();
+    /* 3bnd-l: enter the refresh call now, with no throttle. */
+    void kickRefreshDiag();
     /* 2D1: publish within one throttle window, DEFERRING instead of dropping.
      * For a runtime dial, whose whole verification is a fresh read. */
     void refreshDiagSoon();

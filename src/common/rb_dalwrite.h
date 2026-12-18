@@ -240,6 +240,17 @@ static inline int rb_dmub_sample_due(uint32_t samples)
     return samples < RB_DMUB_SAMPLE_MAX ? 1 : 0;
 }
 
+/* 3bnd-l: the LIVE sampler (uncapped, periodic) runs on this cadence. */
+#define RB_DMUB_LIVE_MS 2000u
+
+/* 3bnd-l: did the inbox read pointer MOVE since the previous live sample? Only
+ * a change counts; there is no first sample to compare against until one live
+ * read has been taken (have_prev 0 is "no previous", never "advanced"). */
+static inline uint32_t rb_dmub_live_advanced(uint32_t have_prev, uint32_t prev, uint32_t now)
+{
+    return (have_prev != 0 && prev != now) ? 1u : 0u;
+}
+
 /* Decide what to do with one DAL write (`arg`, encoded per `enc`).
  * `*out` is always written (re-encoded destination on REDIRECT, unchanged input
  * on all other outcomes). `*wall_reason` is always initialized to NONE or the
