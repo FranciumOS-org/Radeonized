@@ -59,6 +59,12 @@
 #define RB_DMUBF_PAYLOAD_MAX    60u         /* dmub_cmd_header: "up to 60 bytes" */
 #define RB_DMUBF_REC_CAP        256u        /* commands recorded per boot       */
 #define RB_DMUBF_REC_DW         18u         /* off, verdict, 16 dwords          */
+/* 3bnd-w: the newest non-null commands, a ring beside the first-256 log above.
+ * Each entry: off, verdict|class<<16|action<<8, uptime ms, 16 dwords AS READ. */
+#define RB_DMUBF_LAST_CAP       256u
+#define RB_DMUBF_LAST_DW        19u
+#define RB_DMUBF_LAST_HDR       4u          /* n, held, next slot, now ms        */
+#define RB_DMUBF_LAST_PACK_DW   (RB_DMUBF_LAST_HDR + RB_DMUBF_LAST_CAP * RB_DMUBF_LAST_DW)
 
 /* Top-level types (enum dmub_cmd_type). */
 #define RB_DMUBF_T_NULL         0u
@@ -280,6 +286,13 @@ typedef struct {
     /* record: [0] ring offset, [1] verdict | class<<16 | action<<8,
      * [2..17] the 16 dwords AS READ (before any rewrite) */
     uint32_t rec[RB_DMUBF_REC_CAP][RB_DMUBF_REC_DW];
+    /* 3bnd-w: set by the caller before each walk (rb_dmubf_set_now); stamps the
+     * ring entries. Recording only: no walk decision reads it. */
+    uint32_t now_ms;
+    uint32_t last_n;                       /* non-null commands seen, saturating */
+    uint32_t last_head;                    /* next slot in last */
+    uint32_t last_held;                    /* entries held in last, <= LAST_CAP */
+    uint32_t last[RB_DMUBF_LAST_CAP][RB_DMUBF_LAST_DW];
 } rb_dmubf_t;
 
 /* The VRAM access the walk needs. The kext fills these from MM_INDEX; the
@@ -303,11 +316,20 @@ static inline void rb_dmubf_init(rb_dmubf_t *st, uint32_t mask)
     st->stuck = 0u;
     st->n = 0u;
     st->dropped = 0u;
+    st->now_ms = 0u;
+    st->last_n = 0u;
+    st->last_head = 0u;
+    st->last_held = 0u;
     for (i = 0u; i < RB_DMUBF_NCLS; i++) {
         st->seen[i] = 0u;
         st->passed[i] = 0u;
         st->nulled[i] = 0u;
     }
+}
+
+static inline void rb_dmubf_set_now(rb_dmubf_t *st, uint32_t ms)
+{
+    st->now_ms = ms;
 }
 
 static inline void rb_dmubf_set_base(rb_dmubf_t *st, uint32_t wp, uint32_t src)
@@ -319,10 +341,31 @@ static inline void rb_dmubf_set_base(rb_dmubf_t *st, uint32_t wp, uint32_t src)
     st->passed_wp = wp;
 }
 
+/* 3bnd-w: the newest non-null command. A slot read as NULL (class NOOP) and a
+ * slot that could not be read (w NULL) are not commands and are not kept. */
+static inline void rb_dmubf_note_last(rb_dmubf_t *st, uint32_t off, const uint32_t *w,
+                                      uint32_t verdict, uint32_t cls, uint32_t act)
+{
+    uint32_t i, *r;
+    if (!w || cls == RB_DMUBF_C_NOOP)
+        return;
+    st->last_n = (st->last_n == 0xffffffffu) ? st->last_n : st->last_n + 1u;
+    r = st->last[st->last_head];
+    r[0] = off;
+    r[1] = (verdict & 0xffu) | ((cls & 0xffu) << 16) | ((act & 0xffu) << 8);
+    r[2] = st->now_ms;
+    for (i = 0u; i < RB_DMUBF_SLOT_DW; i++)
+        r[3u + i] = w[i];
+    st->last_head = (st->last_head + 1u) % RB_DMUBF_LAST_CAP;
+    if (st->last_held < RB_DMUBF_LAST_CAP)
+        st->last_held++;
+}
+
 static inline void rb_dmubf_rec(rb_dmubf_t *st, uint32_t off, const uint32_t *w,
                                 uint32_t verdict, uint32_t cls, uint32_t act)
 {
     uint32_t i, *r;
+    rb_dmubf_note_last(st, off, w, verdict, cls, act);     /* 3bnd-w */
     if (st->n >= RB_DMUBF_REC_CAP) {
         st->dropped++;
         return;
@@ -410,6 +453,23 @@ static inline uint32_t rb_dmubf_walk(rb_dmubf_t *st, const rb_dmubf_io_t *io,
         *out = cur;
     st->passed_wp = cur;
     return RB_DMUBF_W_OK;
+}
+
+/* 3bnd-w: the ring for RBDMUBFLast. [0] non-null seen, [1] held, [2] next slot,
+ * [3] now ms of the last walk. Then LAST_DW dwords per entry, in SLOT order: a
+ * reader starts at (held == LAST_CAP ? next slot : 0). */
+static inline void rb_dmubf_pack_last(const rb_dmubf_t *st, uint32_t *out)
+{
+    uint32_t i, k;
+    for (i = 0u; i < RB_DMUBF_LAST_PACK_DW; i++)
+        out[i] = 0u;
+    out[0] = st->last_n;
+    out[1] = st->last_held;
+    out[2] = st->last_head;
+    out[3] = st->now_ms;
+    for (i = 0u; i < st->last_held; i++)
+        for (k = 0u; k < RB_DMUBF_LAST_DW; k++)
+            out[RB_DMUBF_LAST_HDR + i * RB_DMUBF_LAST_DW + k] = st->last[i][k];
 }
 
 /* The packed counters for RBDMUBFCls. code is the last walk code. */

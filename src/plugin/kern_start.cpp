@@ -41,6 +41,7 @@
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
+#include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
 
@@ -9872,6 +9873,16 @@ static bool     g_dal_pipe    = false;     // -rbgpudalpipe
 static uint64_t g_pipe_pass   = 0;         // pipe-table writes passed or redirected
 // 3bnd-t: the AUX2 conversation, first and last runs (recording only).
 static rb_aux2_t g_aux2rec    = {};
+// 3bnd-w: the training log, fed only from the raw accessors (rb_trainlog.h).
+static rb_train_t     g_train      = {};
+static rb_train_io_t  g_train_io   = {};
+static void          *g_train_self = nullptr;   // DAL receiver of the last AUX2 access
+// 3bnd-w: uptime in ms, the one clock both the training log and RBDMUBFLast use.
+static uint32_t rbgpu_uptime_ms32(void) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return static_cast<uint32_t>(ns / 1000000ull);
+}
 static uint32_t g_dmub_samples = 0;        // DMCUB sample sets published (bounded, 3bnd-f)
 static void rbgpu_dmub_publish_sample(void);
 static uint8_t  g_dal_enc     = 0;         // 0 unknown, 1 dword, 2 byte
@@ -9967,6 +9978,11 @@ static void rbgpu_daw_seed(void) {
     rbgpu_diag_set_num("pipe_pass",            0);
     rbgpu_diag_set_num("aux2rec_events",       0);
     rbgpu_diag_set_num("aux2rec_runs",         0);
+    rbgpu_diag_set_num("train_n",              0);   /* 3bnd-w */
+    rbgpu_diag_set_num("train_events",         0);
+    rbgpu_diag_set_num("train_stray",          0);
+    rbgpu_diag_set_num("train_badreq",         0);
+    rbgpu_diag_set_num("dmubf_last_n",         0);
     rbgpu_diag_set_num("dmub_passed",          0);
     rbgpu_diag_set_num("dmub_denied_nondmcub", 0);
     // 3bnd-f: every value that is a reading seeds to RB_DMUB_UNREAD, so a seed
@@ -10495,10 +10511,12 @@ static uint32_t rbgpu_dmubw_pre(uint32_t use, uint32_t val, uint32_t enc, int *i
     return out;
 }
 
+static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self);
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
+    rbgpu_train_feed(RB_AUX2_OP_WRITE, reg, g_dal_enc, val, self);       /* 3bnd-w */
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
@@ -10819,6 +10837,7 @@ static uint32_t rbgpu_dmubf_wptr(uint32_t val) {
     }
     IOSimpleLockLock(g_mmidx_lock);
     rb_dmubf_set_base(&g_dmubf, live, src);
+    rb_dmubf_set_now(&g_dmubf, rbgpu_uptime_ms32());          /* 3bnd-w */
     code = rb_dmubf_walk(&g_dmubf, &io, val, &out);
     IOSimpleLockUnlock(g_mmidx_lock);
     g_dmubf_code = code;
@@ -10862,11 +10881,13 @@ static uint32_t rbgpu_dmubw_vram_publish(uint64_t pos) {
 static void rbgpu_dmubf_publish(void) {
     static uint32_t pk[RB_DMUBF_PACK_DW];
     static uint32_t recs[RB_DMUBF_REC_CAP * RB_DMUBF_REC_DW];
+    static uint32_t lastw[RB_DMUBF_LAST_PACK_DW];      /* 3bnd-w */
     uint32_t i, n;
     if (!g_dmubw_on || g_mmidx_lock == nullptr)
         return;
     IOSimpleLockLock(g_mmidx_lock);
     rb_dmubf_pack(&g_dmubf, g_dmubf_code, pk);
+    rb_dmubf_pack_last(&g_dmubf, lastw);                 /* 3bnd-w */
     n = g_dmubf.n;
     {
         const uint32_t *flat = &g_dmubf.rec[0][0];
@@ -10876,7 +10897,9 @@ static void rbgpu_dmubf_publish(void) {
     IOSimpleLockUnlock(g_mmidx_lock);
     rbgpu_publish_blob("RBDMUBFCls", pk, sizeof(pk));
     rbgpu_publish_blob("RBDMUBFCmds", recs, sizeof(recs));
+    rbgpu_publish_blob("RBDMUBFLast", lastw, sizeof(lastw));   /* 3bnd-w */
     rbgpu_diag_set_num("dmubf_n", n);
+    rbgpu_diag_set_num("dmubf_last_n", lastw[0]);
 }
 
 static void rbgpu_dmubw_publish(void) {
@@ -11304,6 +11327,56 @@ static uint32_t rbgpu_dpg_remap_read(uint32_t reg) {
     return mapped;
 }
 
+// 3bnd-w: the training log. Feed sites are the RAW accessors only: hooked_dal_rvr
+// (readValidateReg32, its own MMIO read), hooked_dal_hwr_2pj (hwReadReg32) and
+// hooked_dal_w2_2ph (writeReg32 2-arg). The wrappers are NOT fed. dalAtomRead-
+// Register32 and dalAtomWriteRegister32 tail-call hwReadReg32 and writeReg32 2-arg
+// (vtable +0x148, +0x138), AmdBiosParserHelper::writeReg32 tails into +0x138, and
+// the 4-arg writeReg32 is a read-modify-write through hwReadReg32 and writeReg32
+// 2-arg. Feeding the wrappers too is what made every AUX2 access appear twice in
+// the 3bnd-v capture. Disassembly of build/re/AMDRadeonX6000Framebuffer.
+static int rbgpu_train_snap(void *ctx, uint32_t *out) {
+    (void)ctx;
+    if (g_train_self == nullptr || orig_dal_hwr_2pj == nullptr || g_dal_enc == RB_DCN_ENC_NONE)
+        return 1;
+    for (uint32_t i = 0u; i < RB_TRAIN_SNAP_N; i++) {
+        const uint32_t arg = rb_dmub_arg(rb_train_snap_dw(i), g_dal_enc);
+        if (arg == RB_DMUB_ARG_BAD)
+            return 1;
+        out[i] = orig_dal_hwr_2pj(g_train_self, arg);      /* read only, original path */
+    }
+    return 0;
+}
+
+static void rbgpu_train_publish(void) {
+    static uint32_t wf[RB_TRAIN_FIRST_DW];
+    static uint32_t wl[RB_TRAIN_LAST_DW];
+    rb_train_pack_first(&g_train, wf);
+    rb_train_pack_last(&g_train, wl);
+    rbgpu_publish_blob("RBTrainFirst", wf, sizeof(wf));
+    rbgpu_publish_blob("RBTrainLast", wl, sizeof(wl));
+    rbgpu_diag_set_num("train_n",      g_train.total);
+    rbgpu_diag_set_num("train_events", g_train.events);
+    rbgpu_diag_set_num("train_stray",  g_train.stray);
+    rbgpu_diag_set_num("train_badreq", g_train.badreq);
+}
+
+static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
+    if (!g_dal_on || enc == RB_DCN_ENC_NONE)
+        return;
+    if (enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
+        return;
+    const uint32_t dw = (enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
+    if (dw < RB_TRAIN_AUX_LO || dw > RB_TRAIN_AUX_HI)
+        return;
+    if (self != nullptr && rb_vhs_self_ok(reinterpret_cast<uint64_t>(self)))
+        g_train_self = self;
+    g_train_io.ctx = nullptr;
+    g_train_io.snap = rbgpu_train_snap;
+    if (rb_train_offer(&g_train, &g_train_io, op, dw, val, rbgpu_uptime_ms32()))
+        rbgpu_train_publish();
+}
+
 static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     reg = rbgpu_dpg_remap_read(reg);
     uint32_t subst = 0;
@@ -11312,6 +11385,7 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     const uint32_t v = orig_dal_rvr(self, rbgpu_dal_rd_off(reg));
     rbgpu_daw_note_rvr(reg, v);
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
+    rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
     return v;
 }
 
@@ -11327,6 +11401,7 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     rbgpu_dpr_hook(self);                                           /* 3dre-b: every 4th read */
     rbgpu_dal_trace('r', reg, v);
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
+    rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
     return rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
 }
 static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {

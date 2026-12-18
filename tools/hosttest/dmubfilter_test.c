@@ -498,12 +498,109 @@ static void test_vram_write(void) {
     ck(rb_dmubf_vram_write_dw(&hw, 0x40ull, 1u) == RB_DMUBF_WR_NOHW, "V8 handle without wreg refused");
 }
 
+/* ---- 3bnd-w: the newest non-null commands (RBDMUBFLast) ----------------- */
+static void test_last_ring(void) {
+    uint8_t b[64];
+    rb_dmubf_io_t io = io_fake();
+    rb_dmubf_t *st;
+    static uint32_t pk[RB_DMUBF_LAST_PACK_DW];
+    uint32_t out = 0u, code, i, w, old, nw, k, want_off;
+
+    /* L1: six slots: xmit, xmit, xmit, NULL, panel LVTMA (refused), xmit. The
+     * NULL slot is not kept; the refused panel command is, as read. */
+    ring_reset();
+    for (i = 0; i < 3; i++) { xmit_captured(b); ring_put(i * 64u, b); }
+    clear_slot(b);
+    ring_put(3u * 64u, b);
+    clear_slot(b); b[0] = 0x80; b[1] = 15; b[3] = 0x10; b[4] = 0x55;
+    ring_put(4u * 64u, b);
+    xmit_captured(b); ring_put(5u * 64u, b);
+    st = st_new(RB_DMUBF_MASK_DEFAULT, 0u);
+    rb_dmubf_set_now(st, 777u);
+    code = rb_dmubf_walk(st, &io, 6u * 64u, &out);
+    ck(code == RB_DMUBF_W_OK && out == 6u * 64u, "L1 walk unchanged by the ring");
+    ck(st->n == 6u, "L1 the first-256 log still holds every slot read");
+    ck(st->passed[RB_DMUBF_C_XMIT] == 4u && st->nulled[RB_DMUBF_C_OTHER] == 1u,
+       "L1 decisions unchanged: four xmit pass, one panel command nulled");
+    ck(st->last_n == 5u && st->last_held == 5u && st->last_head == 5u,
+       "L1 five non-null commands kept, NULL slot not counted");
+    ck(st->last[0][0] == 0u && st->last[1][0] == 64u && st->last[2][0] == 128u &&
+       st->last[3][0] == 256u && st->last[4][0] == 320u,
+       "L1 offsets in arrival order, the NULL slot at 192 is skipped");
+    ck((st->last[0][1] & 0xffu) == RB_DMUBF_P_PASS && ((st->last[0][1] >> 8) & 0xffu) == RB_DMUBF_A_PASS &&
+       ((st->last[0][1] >> 16) & 0xffu) == RB_DMUBF_C_XMIT,
+       "L1 verdict word of a passed transmitter: pass, action PASS, class XMIT");
+    ck(((st->last[3][1] >> 8) & 0xffu) == RB_DMUBF_A_NULLED &&
+       ((st->last[3][1] >> 16) & 0xffu) == RB_DMUBF_C_OTHER,
+       "L1 the refused panel command is NULLED and classed OTHER");
+    ck(st->last[3][3] == (0x80u | (15u << 8) | (0x10u << 24)) && st->last[3][4] == 0x55u,
+       "L1 the refused command is kept AS READ, before the rewrite");
+    ck(st->last[0][2] == 777u && st->last[4][2] == 777u, "L1 every entry is stamped with ms");
+    ck(st->last[0][2] == st->now_ms, "L1 stamp is the walk's clock");
+    rb_dmubf_pack_last(st, pk);
+    ck(pk[0] == 5u && pk[1] == 5u && pk[2] == 5u && pk[3] == 777u,
+       "L1 packed header: n, held, next, now");
+    ck(pk[RB_DMUBF_LAST_HDR + 4u * RB_DMUBF_LAST_DW] == 320u,
+       "L1 packed entry 4 offset");
+
+    /* L2: 300 non-null commands over three walks. The ring keeps the newest
+     * 256, the count is 300, and the ms stamp follows the walk. */
+    ring_reset();
+    st = st_new(RB_DMUBF_MASK_DEFAULT, 0u);
+    for (w = 0u; w < 3u; w++) {
+        old = st->passed_wp;
+        nw = (old + 100u * 64u) & (RB_DMUBF_RING_BYTES - 1u);
+        for (k = 0u; k < 100u; k++) {
+            xmit_captured(b);
+            ring_put((old + k * 64u) & (RB_DMUBF_RING_BYTES - 1u), b);
+        }
+        rb_dmubf_set_now(st, 1000u + w);
+        code = rb_dmubf_walk(st, &io, nw, &out);
+        ck(code == RB_DMUBF_W_OK && out == nw, "L2 walk reaches the new pointer");
+    }
+    ck(st->last_n == 300u, "L2 non-null commands counted past the ring");
+    ck(st->last_held == RB_DMUBF_LAST_CAP && st->last_head == 300u % RB_DMUBF_LAST_CAP,
+       "L2 ring full, next slot 44");
+    ck(st->n == RB_DMUBF_REC_CAP && st->dropped == 300u - RB_DMUBF_REC_CAP,
+       "L2 the first-256 log is unchanged: first 256, rest dropped");
+    /* Slot 43 holds absolute command 299 (the newest), at ring offset 299*64. */
+    want_off = (299u * 64u) & (RB_DMUBF_RING_BYTES - 1u);
+    ck(st->last[43][0] == want_off && st->last[43][2] == 1002u,
+       "L2 newest entry: offset and ms of walk 3");
+    /* Slot 44 holds absolute command 44 (the oldest kept, 300 - 256). */
+    ck(st->last[44][0] == ((44u * 64u) & (RB_DMUBF_RING_BYTES - 1u)) && st->last[44][2] == 1000u,
+       "L2 oldest kept entry: offset and ms of walk 1");
+    rb_dmubf_pack_last(st, pk);
+    ck(pk[0] == 300u && pk[1] == RB_DMUBF_LAST_CAP && pk[2] == 44u,
+       "L2 packed header for a wrapped ring");
+
+    /* L3: a NULL-only walk leaves the ring empty and the count at zero. */
+    ring_reset();
+    st = st_new(RB_DMUBF_MASK_DEFAULT, 0u);
+    rb_dmubf_set_now(st, 5u);
+    code = rb_dmubf_walk(st, &io, 3u * 64u, &out);
+    ck(code == RB_DMUBF_W_OK && st->n == 3u, "L3 NULL slots are walked and logged in the first log");
+    ck(st->last_n == 0u && st->last_held == 0u, "L3 no non-null command, no ring entry");
+
+    /* L4: a slot that cannot be read is not a command and is not kept. */
+    ring_reset();
+    xmit_captured(b); ring_put(0u, b);
+    xmit_captured(b); ring_put(64u, b);
+    fault_read_off = 64;
+    st = st_new(RB_DMUBF_MASK_DEFAULT, 0u);
+    code = rb_dmubf_walk(st, &io, 128u, &out);
+    ck(code == RB_DMUBF_W_READ && out == 64u, "L4 unreadable slot stops the walk");
+    ck(st->last_n == 1u && st->last[0][0] == 0u, "L4 the readable command is kept, the failed read is not");
+    fault_read_off = -1;
+}
+
 int dmubfilter_tests(void) {
     fails = 0;
     test_classify();
     test_walk();
     test_dial();
     test_vram_write();
+    test_last_ring();
     printf("dmubfilter: %s (%d fail)\n", fails ? "FAILED" : "ok", fails);
     return fails ? 1 : 0;
 }
