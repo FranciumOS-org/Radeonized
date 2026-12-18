@@ -36,6 +36,7 @@
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
 #include "rb_dalphy.h"    /* 3dpg: RDPCS/DPCS wedge-band read guard */
 #include "rb_dalwrite.h"  /* 3daw: DAL write safety wall & scoped AUX2 pass-through */
+#include "rb_dmubwin.h"  /* 3bnd-n: DMCUB window write log and mailbox snapshot */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
 
 #ifndef RB_HWID_MP1
@@ -10292,7 +10293,24 @@ static void rbgpu_dal_record(uint32_t reg, uint32_t val, const char *how, void *
     rbgpu_dal_trace(how[0], reg, val);
 }
 
-static void rbgpu_dmub_after_write(uint32_t reg, uint32_t val,
+/* 3bnd-n: the DMCUB window write log (rb_dmubwin.h). Fed from every route: a
+ * passed write from rbgpu_dmub_after_write (wr = the dword actually written, after
+ * any redirect), a refused one from the else branch of each hook (denied 1, wr ==
+ * reg). Armed only by -rbgpudaldmub (g_dal_dmub). The log is only COUNTED here;
+ * it is published from the live sampler, never from inside a DAL write. */
+static rb_dmubwlog_t g_dmubwlog;
+
+static void rbgpu_dmub_wlog_note(uint32_t reg, uint32_t wr, uint32_t val,
+                                 uint32_t route, uint32_t enc, uint32_t denied) {
+    if (!g_dal_dmub || enc == RB_DCN_ENC_NONE)
+        return;
+    /* The return code is the path taken (rule 14); the counts in g_dmubwlog carry
+     * it to the published diag, so it is not needed here. */
+    (void)rb_dmubwlog_note(&g_dmubwlog, rb_dmubwlog_dw(reg, enc), rb_dmubwlog_dw(wr, enc),
+                           val, route, enc, denied);
+}
+
+static void rbgpu_dmub_after_write(uint32_t reg, uint32_t wr, uint32_t val,
                                    uint32_t route, uint32_t enc);
 static void rbgpu_dmub_note_self(void *self);
 
@@ -10302,7 +10320,9 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use)) {
         orig_dal_w2_2ph(self, use, val);
-        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_W2, g_dal_enc);        /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_W2, g_dal_enc);  /* 3bnd-d, 3bnd-n */
+    } else {
+        rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_W2, g_dal_enc, 1u); /* 3bnd-n */
     }
 }
 
@@ -10313,7 +10333,9 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use)) {
         orig_dal_w4_2ph(self, use, val, a, b);
-        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_W4, g_dal_enc);        /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_W4, g_dal_enc);  /* 3bnd-d, 3bnd-n */
+    } else {
+        rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_W4, g_dal_enc, 1u); /* 3bnd-n */
     }
 }
 
@@ -10465,10 +10487,11 @@ static void rbgpu_dmub_note_self(void *self) {
     }
 }
 
-static void rbgpu_dmub_after_write(uint32_t reg, uint32_t val,
+static void rbgpu_dmub_after_write(uint32_t reg, uint32_t wr, uint32_t val,
                                    uint32_t route, uint32_t enc) {
     if (!g_dal_dmub || enc == RB_DCN_ENC_NONE)
         return;
+    rbgpu_dmub_wlog_note(reg, wr, val, route, enc, 0u);     /* 3bnd-n: every passed write */
     if (enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
         return;
     const uint32_t dw = (enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
@@ -10549,6 +10572,39 @@ static void rbgpu_dmub_live_publish(uint32_t live, uint32_t sc, uint32_t s7,
     rbgpu_diag_set_num("dmub_live_cntl2",   c2);
 }
 
+/* 3bnd-n: the mailbox/window snapshot and the write log, as IORegistry properties
+ * (RBDMUBWin, RBDMUBWLog). Both are too large for the NVRAM diag table. The
+ * snapshot is read only while live (the same DAL self as the sampler); the log is
+ * published whenever its count moves, live or not. Counts go to the diag table. */
+bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp, 3bnd-n */
+
+static uint32_t g_dmubwlog_pub_seen = 0xffffffffu;
+static uint32_t g_dmubwin_snap[RB_DMUBWIN_COUNT * 2u];   /* (abs dword, value) pairs */
+
+static void rbgpu_dmub_win_publish(uint32_t live) {
+    if (live) {
+        for (uint32_t i = 0; i < RB_DMUBWIN_COUNT; i++) {
+            const uint32_t dw = RB_DMUBWIN_SEG2 + rb_dmubwin_dw(i);
+            g_dmubwin_snap[2u * i]      = dw;
+            g_dmubwin_snap[2u * i + 1u] = orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
+        }
+        rbgpu_diag_set_num("dmub_win_live", 1u);
+        rbgpu_diag_set_num("dmub_win_ok",
+                           rbgpu_publish_blob("RBDMUBWin", g_dmubwin_snap, sizeof(g_dmubwin_snap)) ? 1u : 0u);
+    }
+    if (g_dmubwlog.seen != g_dmubwlog_pub_seen) {
+        g_dmubwlog_pub_seen = g_dmubwlog.seen;
+        rbgpu_diag_set_num("dmub_wlog_seen",    g_dmubwlog.seen);
+        rbgpu_diag_set_num("dmub_wlog_n",       g_dmubwlog.n);
+        rbgpu_diag_set_num("dmub_wlog_denied",  g_dmubwlog.denied);
+        rbgpu_diag_set_num("dmub_wlog_elided",  g_dmubwlog.elided);
+        rbgpu_diag_set_num("dmub_wlog_dropped", g_dmubwlog.dropped);
+        if (g_dmubwlog.n != 0u)
+            rbgpu_publish_blob("RBDMUBWLog", g_dmubwlog.ent,
+                               g_dmubwlog.n * RB_DMUBWLOG_WORDS * (uint32_t)sizeof(uint32_t));
+    }
+}
+
 static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b) {
     (void)a; (void)b;
     g_dmub_live_n++;
@@ -10570,6 +10626,7 @@ static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b)
         g_dmub_live_have = 1u;
     }
     rbgpu_dmub_live_publish(live, sc, s7, rp, wp, cn, c2, adv);
+    rbgpu_dmub_win_publish(live);                                  /* 3bnd-n */
     /* Publish now: the peer's refresh is otherwise only driven by log lines and
      * dials, so an idle machine would never show these values. */
     rbgpu_request_diag_refresh();
@@ -10918,7 +10975,9 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, &use)) {
         orig_dal_atomw_2pj(ctx, use, val);
-        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_ATOM, g_dal_enc);           /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_ATOM, g_dal_enc);     /* 3bnd-d, 3bnd-n */
+    } else {
+        rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_ATOM, g_dal_enc, 1u); /* 3bnd-n */
     }
 }
 static uint32_t hooked_dal_biosr_2pj(void *ctx, uint32_t reg) {
@@ -10934,7 +10993,9 @@ static void hooked_dal_biosw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     /* AmdBiosParserHelper::writeReg32 takes a byte offset before converting to dword. */
     if (rbgpu_dal_allow_enc(reg, RB_DCN_ENC_BYTE, &use)) {
         orig_dal_biosw_2pj(ctx, use, val);
-        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_BIOS, RB_DCN_ENC_BYTE);      /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, use, val, RB_DMUB_ROUTE_BIOS, RB_DCN_ENC_BYTE); /* 3bnd-d, 3bnd-n */
+    } else {
+        rbgpu_dmub_wlog_note(reg, reg, val, RB_DMUB_ROUTE_BIOS, RB_DCN_ENC_BYTE, 1u); /* 3bnd-n */
     }
 }
 
