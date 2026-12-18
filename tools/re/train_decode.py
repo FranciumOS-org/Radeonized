@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decode the DisplayPort training log recorded with -rbgpudal* (3bnd-w).
+"""Decode the DisplayPort training log recorded with -rbgpudal* (3bnd-w, 3bnd-y).
 
 The plugin publishes two ioreg blobs from src/common/rb_trainlog.h:
 RBTrainFirst (the first entries, in order) and RBTrainLast (the newest entries,
@@ -29,8 +29,13 @@ Reply code is reply[0] >> 4 (ACK 0, NACK 1, DEFER 2), the convention of
 tools/re/aux_decode.py. The raw first byte is shown beside it.
 
 Entries are merged from both blobs by sequence number. A gap is printed, not
-hidden (rule 14). Layout: 9 header dwords, then 22 dwords per entry
-(RB_TRAIN_HDR_DW, RB_TRAIN_ENT_DW). A blob whose version word is not 2 is refused.
+hidden (rule 14).
+
+Layouts (rb_trainlog.h), chosen by the version word, word 7 of each blob:
+  version 2: 13 snapshot dwords, 22 dwords per entry (boot 688 and earlier)
+  version 3: 18 snapshot dwords, 27 dwords per entry (3bnd-y, adds DIG2 FIFO,
+             clock/test pattern, RDPCSTX2 PHY_CNTL6, DIG0 BE_EN)
+Any other version is refused, not misread (rule 15).
 """
 
 import argparse
@@ -43,9 +48,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aux_decode  # noqa: E402  (blob() reads an ioreg hex blob by name)
 
 HDR_DW = 9
-ENT_DW = 22
-VER = 2
-SNAP_N = 13
+# version -> (snapshot dwords, dwords per entry); the header is HDR_DW in both.
+LAYOUTS = {2: (13, 22), 3: (18, 27)}
+VER = 3
+SNAP_N = LAYOUTS[VER][0]
+ENT_DW = LAYOUTS[VER][1]
 DATA_MAX = 16
 CODE = {0: "ACK", 1: "NACK", 2: "DEFER", 0xFF: "none"}
 FLAG_BITS = [(1 << 1, "INC"), (1 << 2, "LENMIS"), (1 << 3, "TRUNC"),
@@ -65,7 +72,8 @@ DPCD = {
     0x600: "SET_POWER", 0xF0000: "LTTPR_REV", 0xF0003: "PHY_REPEATER_MODE",
 }
 
-# Order of the snapshot in each entry (rb_trainlog.h, rb_train_snap_dw).
+# Order of the snapshot in each entry (rb_trainlog.h, rb_train_snap_dw). The first
+# 13 are the version 2 order; 3bnd-y appends the last five.
 SNAP = [
     ("DP2_DP_DPHY_TRAINING_PATTERN_SEL", 0x57D8),
     ("DP2_DP_DPHY_CNTL", 0x57D7),
@@ -80,6 +88,11 @@ SNAP = [
     ("DIG2_DIG_BE_EN_CNTL", 0x5771),
     ("DP2_DP_DPHY_SYM0", 0x57D9),
     ("DP2_DP_CONFIG", 0x57CB),
+    ("DIG2_DIG_FIFO_STATUS", 0x5751),
+    ("DIG2_DIG_CLOCK_PATTERN", 0x574E),
+    ("DIG2_DIG_TEST_PATTERN", 0x574F),
+    ("RDPCSTX2_RDPCSTX_PHY_CNTL6", 0x5FB6),
+    ("DIG0_DIG_BE_EN_CNTL", 0x5571),
 ]
 
 
@@ -89,8 +102,8 @@ def dpcd_name(addr):
     return "%#x" % addr
 
 
-def decode_entry(w, base):
-    """One entry from dwords w[base : base + ENT_DW]."""
+def decode_entry(w, base, snap_n=SNAP_N):
+    """One entry from dwords w[base : base + 9 + snap_n]."""
     e = {}
     e["seq"] = w[base + 0]
     e["addr"] = w[base + 1]
@@ -108,29 +121,37 @@ def decode_entry(w, base):
         d = w[base + 5 + k]
         data += [(d >> (8 * j)) & 0xFF for j in range(4)]
     e["data"] = data[:e["ndata"]]
-    e["snap"] = list(w[base + 9: base + 9 + SNAP_N])
+    e["snap"] = list(w[base + 9: base + 9 + snap_n])
     return e
 
 
-def header(w):
-    """The header words of one blob; refuses another version (rule 15)."""
+def layout_of(w):
+    """(snapshot dwords, dwords per entry) for a blob; refuses an unknown version."""
     if w is None or len(w) < HDR_DW:
-        return None
-    if w[7] != VER:
-        raise ValueError("version word %d, decoder reads %d" % (w[7], VER))
+        raise ValueError("blob shorter than its header")
+    if w[7] not in LAYOUTS:
+        raise ValueError("version word %d, decoder reads %s"
+                         % (w[7], "/".join(str(v) for v in sorted(LAYOUTS))))
+    return LAYOUTS[w[7]]
+
+
+def header(w):
+    """The header words of one blob, after the version check (rule 15)."""
+    layout_of(w)
     return w
 
 
 def entries_of(w, held, start=None):
     """Entries in order from a blob. The ring starts at `start` (slot order)."""
+    snap_n, ent_dw = layout_of(w)
     cap = w[6]
     out = []
     order = range(held) if start is None else [(start + k) % cap for k in range(held)]
     for slot in order:
-        base = HDR_DW + ENT_DW * slot
-        if base + ENT_DW > len(w):
+        base = HDR_DW + ent_dw * slot
+        if base + ent_dw > len(w):
             break
-        e = decode_entry(w, base)
+        e = decode_entry(w, base, snap_n)
         if e["seq"] != 0:          # an empty slot (never written) has seq 0
             out.append(e)
     return out
@@ -167,8 +188,8 @@ def summarize(name, w):
         tail = "not held %d" % w[2]
     else:
         tail = "next slot %d" % w[2]
-    return ("%s: total %d held %d %s events %d stray %d badreq %d extra %d"
-            % (name, w[0], w[1], tail, w[3], w[4], w[5], w[8]))
+    return ("%s: v%d total %d held %d %s events %d stray %d badreq %d extra %d"
+            % (name, w[7], w[0], w[1], tail, w[3], w[4], w[5], w[8]))
 
 
 def decode_text(text):
@@ -205,9 +226,9 @@ def decode_text(text):
 
 # ---- self test -------------------------------------------------------------
 
-def pack_entry(e):
+def pack_entry(e, snap_n=SNAP_N, ent_dw=ENT_DW):
     """The packing rb_train_pack_ent does, in Python, for the synthetic blobs."""
-    w = [0] * ENT_DW
+    w = [0] * ent_dw
     w[0] = e["seq"]
     w[1] = e["addr"]
     w[2] = (e["rw"] & 0xFF) | ((e["len"] & 0xFF) << 8) | ((e["flags"] & 0xFF) << 16) | \
@@ -218,15 +239,17 @@ def pack_entry(e):
     d = list(e["data"]) + [0] * (DATA_MAX - len(e["data"]))
     for k in range(DATA_MAX // 4):
         w[5 + k] = d[4 * k] | (d[4 * k + 1] << 8) | (d[4 * k + 2] << 16) | (d[4 * k + 3] << 24)
-    snap = e.get("snap", [0] * SNAP_N)
-    for i in range(SNAP_N):
+    snap = e.get("snap", [0] * snap_n)
+    for i in range(snap_n):
         w[9 + i] = snap[i]
     return w
 
 
-def pack_blob(cap, held_entries, total, events, head, stray=0, badreq=0, extra=0):
+def pack_blob(cap, held_entries, total, events, head, stray=0, badreq=0, extra=0,
+              ver=VER):
     """The header and entries as rb_train_pack_first / _last write them."""
-    w = [0] * (HDR_DW + cap * ENT_DW)
+    snap_n, ent_dw = LAYOUTS[ver]
+    w = [0] * (HDR_DW + cap * ent_dw)
     w[0] = total
     w[1] = len(held_entries)
     w[2] = head
@@ -234,11 +257,11 @@ def pack_blob(cap, held_entries, total, events, head, stray=0, badreq=0, extra=0
     w[4] = stray
     w[5] = badreq
     w[6] = cap
-    w[7] = VER
+    w[7] = ver
     w[8] = extra
     for i, e in enumerate(held_entries):
-        base = HDR_DW + i * ENT_DW
-        w[base:base + ENT_DW] = pack_entry(e)
+        base = HDR_DW + i * ent_dw
+        w[base:base + ent_dw] = pack_entry(e, snap_n, ent_dw)
     return w
 
 
@@ -275,7 +298,7 @@ def self_test():
     out, ok = decode_text(as_ioreg("RBTrainFirst", w) + "\n" + as_ioreg("RBTrainLast", w))
     joined = "\n".join(out)
     ck(ok, "small blobs are accepted")
-    ck("RBTrainFirst: total 4 held 4" in joined, "header total and held read back")
+    ck("RBTrainFirst: v3 total 4 held 4" in joined, "header total and held read back")
     ck(sum(1 for l in out if l.startswith("#")) == 4, "four entries, each once")
     ck("SINK_COUNT(0x200)" in joined and "TRAINING_PATTERN_SET(0x102)" in joined,
        "DPCD names")
@@ -289,6 +312,27 @@ def self_test():
     ck("data [21]" in joined, "write payload")
     ck(not any(l.count("DP2_DP_") > 0 and "#00003" in l for l in out),
        "an entry with no snapshot prints no register line")
+
+    # 3bnd-y: the four v3 registers print with their own names and values.
+    ck("RDPCSTX2_RDPCSTX_PHY_CNTL6=00001010" in joined,
+       "v3 RDPCSTX2 PHY_CNTL6 is named (slot 16)")
+    ck("DIG0_DIG_BE_EN_CNTL=00001011" in joined, "v3 DIG0 BE_EN is named (slot 17)")
+    ck("DIG2_DIG_BE_EN_CNTL=0000100a" in joined, "v3 DIG2 BE_EN keeps slot 10")
+
+    # 3bnd-y: a version 2 blob (boot 688 and earlier) decodes with its 13 registers.
+    snap2 = [0x2000 + i for i in range(13)]
+    v2 = pack_blob(4, [ent(1, snap2, addr=0x102, rw=2, len=1, flags=1, nreply=1,
+                           data=[0x21]),
+                       ent(2, None, addr=0x201, rw=1, len=1, nreply=2, data=[0x05])],
+                   total=2, events=10, head=2, ver=2)
+    out_v2, ok_v2 = decode_text(as_ioreg("RBTrainFirst", v2) + "\n" +
+                                as_ioreg("RBTrainLast", v2))
+    j2 = "\n".join(out_v2)
+    ck(ok_v2, "a version 2 blob is accepted")
+    ck("RBTrainFirst: v2 total 2" in j2, "version 2 is read back as version 2")
+    ck("DP2_DP_CONFIG=0000200c" in j2, "version 2 slot 12 is DP2_DP_CONFIG (0x2000+12)")
+    ck("DIG2_DIG_FIFO_STATUS" not in j2, "version 2 does not invent the v3 registers")
+    ck("#00001" in j2 and "#00002" in j2, "version 2 entries decode in order")
 
     # A wrapped ring: total 800, held 768, next slot 32. Seq k is in slot (k-1) % 768.
     cap = 768
@@ -315,15 +359,15 @@ def self_test():
        "a missing entry is a GAP line, not silence")
     ck(not any(l.startswith("#00500 ") for l in out3), "entry 500 is not invented")
 
-    # A blob of another layout version is refused, not misread.
+    # A blob of an unknown layout version is refused, not misread.
     bad = list(w)
-    bad[7] = 1
+    bad[7] = 4
     refused = False
     try:
         header(bad)
     except ValueError:
         refused = True
-    ck(refused, "version 1 blob refused")
+    ck(refused, "version 4 blob refused")
     print("train_decode: %s (%d failures)" % ("ok" if fails == 0 else "FAILED", fails))
     return 1 if fails else 0
 

@@ -427,8 +427,10 @@ static void case_pack(void) {
         if (ent_w(wl, 0, 9u + i) != 0x1000u + i + 0x100u)
             break;
     ck(i == RB_TRAIN_SNAP_N, "T13 snapshot words follow the data");
-    ck(RB_TRAIN_ENT_DW == 22u && RB_TRAIN_LAST_DW == RB_TRAIN_HDR_DW + 768u * 22u,
-       "T13 layout sizes");
+    ck(RB_TRAIN_ENT_DW == 9u + RB_TRAIN_SNAP_N &&
+       RB_TRAIN_LAST_DW == RB_TRAIN_HDR_DW + 768u * RB_TRAIN_ENT_DW,
+       "T13 layout sizes follow the snapshot count (v3)");
+    ck(RB_TRAIN_VER == 3u, "T13 version is 3 (18 snapshot dwords)");
 }
 
 /* T15: a DEFER reply. The code is the high nibble of byte 0; the raw byte is
@@ -498,6 +500,7 @@ static void case_table(void) {
     static const uint32_t off[RB_TRAIN_SNAP_N] = {
         0x2318u, 0x2317u, 0x231eu, 0x2308u, 0x231du, 0x230fu, 0x2313u,
         0x230cu, 0x228bu, 0x22b0u, 0x22b1u, 0x2319u, 0x230bu,
+        0x2291u, 0x228eu, 0x228fu, 0x2af6u, 0x20b1u,   /* 3bnd-y */
     };
     uint32_t i;
     for (i = 0u; i < RB_TRAIN_SNAP_N; i++)

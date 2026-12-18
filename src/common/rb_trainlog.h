@@ -46,13 +46,13 @@
 #define RB_TRAIN_DATA_MAX    16u
 #define RB_TRAIN_REPLY_MAX   17u       /* reply code + 16 data bytes */
 #define RB_TRAIN_REQ_MAX     32u       /* a request is at most 31 bytes (5-bit count) */
-#define RB_TRAIN_SNAP_N      13u
+#define RB_TRAIN_SNAP_N      18u     /* 3bnd-y: 13 -> 18 */
 #define RB_TRAIN_HDR_DW      9u
-#define RB_TRAIN_ENT_DW      (9u + RB_TRAIN_SNAP_N)   /* 22 dwords per entry */
+#define RB_TRAIN_ENT_DW      (9u + RB_TRAIN_SNAP_N)   /* 27 dwords per entry (v3) */
 #define RB_TRAIN_FIRST_DW    (RB_TRAIN_HDR_DW + RB_TRAIN_FIRST_CAP * RB_TRAIN_ENT_DW)
 #define RB_TRAIN_LAST_DW     (RB_TRAIN_HDR_DW + RB_TRAIN_LAST_CAP * RB_TRAIN_ENT_DW)
 #define RB_TRAIN_PUB_EVERY   8u        /* publish every 8th entry, and the first */
-#define RB_TRAIN_VER         2u
+#define RB_TRAIN_VER         3u     /* v2: 13 snapshot dwords, 22 per entry */
 
 /* DP_AUX2 dwords (BASE_IDX 2, 0x34c0 + offset; dcn_3_1_2_offset.h). */
 #define RB_TRAIN_AUX_LO      0x5448u
@@ -93,6 +93,11 @@ static inline uint32_t rb_train_snap_dw(uint32_t i)
         0x5771u,  /* 10 DIG2_DIG_BE_EN_CNTL              0x22b1 */
         0x57d9u,  /* 11 DP2_DP_DPHY_SYM0                 0x2319 */
         0x57cbu,  /* 12 DP2_DP_CONFIG                    0x230b */
+        0x5751u,  /* 13 DIG2_DIG_FIFO_STATUS             0x2291 (3bnd-y) */
+        0x574eu,  /* 14 DIG2_DIG_CLOCK_PATTERN           0x228e (3bnd-y) */
+        0x574fu,  /* 15 DIG2_DIG_TEST_PATTERN            0x228f (3bnd-y) */
+        0x5fb6u,  /* 16 RDPCSTX2_RDPCSTX_PHY_CNTL6       0x2af6 (3bnd-y, rb_dpalt_dw(2)) */
+        0x5571u,  /* 17 DIG0_DIG_BE_EN_CNTL              0x20b1 (3bnd-y, read only: the panel) */
     };
     return (i < RB_TRAIN_SNAP_N) ? tbl[i] : 0u;
 }
