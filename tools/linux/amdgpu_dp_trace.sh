@@ -484,6 +484,11 @@ stop_capture() {
     else
       record FAILED "trace off" "could not write tracing_on"
     fi
+    # Save first: changing current_tracer below empties the ring buffer.
+    if [ -n "$OUT" ]; then
+      cat "$TR/trace" > "$OUT/trace.txt" 2>/dev/null
+      cat "$TR"/per_cpu/cpu*/stats > "$OUT/trace_stats.txt" 2>/dev/null
+    fi
     for ev in amdgpu_dc_wreg amdgpu_dc_rreg; do
       if [ -e "$TR/events/amdgpu_dm/$ev/enable" ]; then wr "$TR/events/amdgpu_dm/$ev/enable" 0; fi
     done
@@ -523,20 +528,12 @@ save_all() {
 
   # (9) trace
   if [ "$TRACE_OK" = 1 ]; then
-    cat "$TR/trace" > "$OUT/trace.txt" 2>/dev/null
     lines=$(wc -l < "$OUT/trace.txt" 2>/dev/null)
     if [ "${lines:-0}" -gt 0 ]; then
       record OK "trace.txt" "$lines lines"
     else
       record FAILED "trace.txt" "empty trace buffer"
     fi
-    {
-      for f in "$TR"/per_cpu/cpu*/stats; do
-        [ -e "$f" ] || continue
-        echo "== $f"
-        cat "$f"
-      done
-    } > "$OUT/trace_stats.txt" 2>/dev/null
     n=$(awk '/^overrun:/ {s += $2} END {print s + 0}' "$OUT/trace_stats.txt" 2>/dev/null)
     record INFO "trace overruns" "${n:-0} events overwritten (if >0, the start of the buffer is lost; raise RBG_BUF_KB)"
     cat "$TR/kprobe_events" > "$OUT/kprobe_events.txt" 2>/dev/null
