@@ -9730,8 +9730,7 @@ static bool     g_dal_aux2    = false;     // -rbgpudalaux2 (scoped AUX2 write p
 // with rbgpudalenc= set. WARNING: this stops and restarts the running display
 // firmware, and the built-in screen may go black until reboot.
 static bool     g_dal_dmub    = false;     // -rbgpudaldmub
-static void    *g_dmub_self   = nullptr;   // last writeReg32 self, for reads
-static uint32_t g_dmub_samples = 0;        // successful DMCUB samples published
+static uint32_t g_dmub_samples = 0;        // DMCUB sample sets published (bounded, 3bnd-f)
 static void rbgpu_dmub_publish_sample(void);
 static uint8_t  g_dal_enc     = 0;         // 0 unknown, 1 dword, 2 byte
 static uint64_t g_dal_passed  = 0;
@@ -9818,15 +9817,26 @@ static void rbgpu_daw_seed(void) {
     rbgpu_diag_set_num("dmub_armed",           (g_dal_dmub && g_dal_enc != 0) ? 1u : 0u);
     rbgpu_diag_set_num("dmub_passed",          0);
     rbgpu_diag_set_num("dmub_denied_nondmcub", 0);
-    rbgpu_diag_set_num("dmub_cntl_last",       0);
-    rbgpu_diag_set_num("dmub_cntl2_before",    0);
-    rbgpu_diag_set_num("dmub_cntl2_after",     0);
+    // 3bnd-f: every value that is a reading seeds to RB_DMUB_UNREAD, so a seed
+    // cannot be mistaken for a value the chip returned (rule 14).
+    rbgpu_diag_set_num("dmub_cntl_last",       RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_cntl2_before",    RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_cntl2_after",     RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_cntl2_read_ok",   0);
     rbgpu_diag_set_num("dmub_release_count",   0);
     rbgpu_diag_set_num("dmub_rel_status",      RB_DMUB_REL_NONE);
+    rbgpu_diag_set_num("dmub_rel_route",       RB_DMUB_ROUTE_NONE);
+    rbgpu_diag_set_num("dmub_rel_first_route", RB_DMUB_ROUTE_NONE);
+    rbgpu_diag_set_num("dmub_enables",         0);
+    rbgpu_diag_set_num("dmub_rel_pending",     0);
+    rbgpu_diag_set_num("dmub_rel_retries",     0);
+    rbgpu_diag_set_num("dmub_self_why",        RB_DMUB_SELF_NONE);
     rbgpu_diag_set_num("dmub_samples",         0);
-    rbgpu_diag_set_num("dmub_scratch0",        0);
-    rbgpu_diag_set_num("dmub_inbox1_rptr",     0);
-    rbgpu_diag_set_num("dmub_inbox1_wptr",     0);
+    rbgpu_diag_set_num("dmub_scratch0",        RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_inbox1_rptr",     RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_inbox1_wptr",     RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_cntl_now",        RB_DMUB_UNREAD);
+    rbgpu_diag_set_num("dmub_cntl2_now",       RB_DMUB_UNREAD);
 }
 
 __attribute__((noinline))
@@ -10157,25 +10167,28 @@ static void rbgpu_dal_record(uint32_t reg, uint32_t val, const char *how, void *
     rbgpu_dal_trace(how[0], reg, val);
 }
 
-static void rbgpu_dmub_after_write(void *self, uint32_t reg, uint32_t val,
-                                    uint32_t route, uint32_t enc);
+static void rbgpu_dmub_after_write(uint32_t reg, uint32_t val,
+                                   uint32_t route, uint32_t enc);
+static void rbgpu_dmub_note_self(void *self);
 
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
+    if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use)) {
         orig_dal_w2_2ph(self, use, val);
-        rbgpu_dmub_after_write(self, reg, val, 2u, g_dal_enc);                 /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_W2, g_dal_enc);        /* 3bnd-d */
     }
 }
 
 static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
                               uint8_t a, uint32_t b) {
     uint32_t use = reg;
+    if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, &use)) {
         orig_dal_w4_2ph(self, use, val, a, b);
-        rbgpu_dmub_after_write(self, reg, val, 4u, g_dal_enc);                 /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_W4, g_dal_enc);        /* 3bnd-d */
     }
 }
 
@@ -10223,74 +10236,165 @@ static t_rbDalAtomW orig_dal_atomw_2pj = nullptr;
 static t_rbDalBiosR orig_dal_biosr_2pj = nullptr;
 static t_rbDalBiosW orig_dal_biosw_2pj = nullptr;
 
-// 3bnd-d: the DMCUB release, and the encoded argument for one DMCUB register.
-// Runs only after a write the gate PASSED. The enable write is the one that
-// matters: Apple's DCN 3.0 reset code does not clear DMCUB_CNTL2 bit 0, and
-// DCN 3.1 releases DMCUB from reset with it, so after an enable write we read
-// CNTL2 and clear bit 0 once. Only the two writeReg32 routes can read back,
-// because only they carry a register-access object as `self`; an enable write
-// through the atom or BIOS routes is counted and published as NOROUTE.
-static uint32_t rbgpu_dmub_arg(uint32_t abs_dw, uint32_t enc) {
-    return (enc == RB_DCN_ENC_BYTE) ? (abs_dw << 2) : abs_dw;
+// 3bnd-d / 3bnd-f: the DMCUB release, and the sampling that checks it.
+// Apple's DCN 3.0 reset code does not clear DMCUB_CNTL2 bit 0, and DCN 3.1
+// releases DMCUB from reset with it, so after an enable write we read CNTL2
+// and clear bit 0 once.
+//
+// 3bnd-f: the enable write can come through ANY route. Boot 0CAE1D0C carried it
+// on the atom route, so the release never read CNTL2 (NOROUTE). The read and the
+// clear need a register-access object, and the writeReg32 hooks see every DAL
+// write BEFORE the gate decides, dropped or not, so they capture it there. The
+// atom and BIOS routes then use that object, in the accessor's own units
+// (g_dal_enc), never the units of the route that carried the write.
+//
+// Lifetime: the object is re-checked before every use against the vtable word
+// captured with it. A recycled object has a different vtable and is refused
+// (SELF_GONE). A freed object whose memory is still mapped and whose vtable is
+// unchanged would pass; nothing here can rule that out.
+static void    *g_dmub_self     = nullptr;  // captured AmdRegisterAccess (writeReg32)
+static uint64_t g_dmub_self_vt  = 0;        // its vtable word at capture
+static uint32_t g_dmub_self_why = RB_DMUB_SELF_NONE;
+static uint32_t g_dmub_rel_pending = 0;     // enable seen with no usable self
+static uint32_t g_dmub_rel_retries = 0;     // bounded by RB_DMUB_RETRY_MAX
+static uint32_t g_dmub_rel_route   = RB_DMUB_ROUTE_NONE;
+static uint32_t g_dmub_enables     = 0;     // DMCUB_CNTL enable writes seen
+
+/* True only while g_dmub_self is an object whose vtable is the captured one.
+ * A changed vtable drops the object and publishes why. */
+static int rbgpu_dmub_self_live(void) {
+    if (g_dmub_self == nullptr || orig_dal_rvr == nullptr || g_dal_enc == 0)
+        return 0;
+    const uint64_t vt = *reinterpret_cast<const uint64_t *>(g_dmub_self);
+    if (rb_dmub_self_still(vt, g_dmub_self_vt))
+        return 1;
+    g_dmub_self = nullptr;
+    g_dmub_self_vt = 0;
+    g_dmub_self_why = RB_DMUB_SELF_GONE;
+    rbgpu_diag_set_num("dmub_self_why", g_dmub_self_why);
+    return 0;
 }
 
-static void rbgpu_dmub_after_write(void *self, uint32_t reg, uint32_t val,
+static uint32_t rbgpu_dmub_release_now(void) {
+    if (!rbgpu_dmub_self_live() || orig_dal_w2_2ph == nullptr)
+        return RB_DMUB_REL_NOSELF;
+    const uint32_t arg2 = rb_dmub_arg(RB_DMUB_CNTL2_ABS, g_dal_enc);
+    const uint32_t c2 = orig_dal_rvr(g_dmub_self, arg2);
+    g_daw.dmub_c2_read_ok = 1u;
+    g_daw.dmub_c2_before = c2;
+    uint32_t out = c2;
+    if (rb_dmub_release_decide(c2, &out) == RB_DMUB_REL_CLEARED) {
+        orig_dal_w2_2ph(g_dmub_self, arg2, out);
+        const uint32_t c2a = orig_dal_rvr(g_dmub_self, arg2);
+        g_daw.dmub_c2_after = c2a;
+        g_daw.dmub_rel++;
+        rbgpu_diag_set_num("dmub_release_count", g_daw.dmub_rel);
+        return rb_dmub_readback_ok(c2a) ? RB_DMUB_REL_CLEARED
+                                        : RB_DMUB_REL_STILLSET;
+    }
+    g_daw.dmub_c2_after = c2;
+    return RB_DMUB_REL_ALREADY;
+}
+
+static void rbgpu_dmub_publish_rel(uint32_t status) {
+    g_daw.dmub_rel_status = status;
+    rbgpu_diag_set_num("dmub_rel_status",     status);
+    rbgpu_diag_set_num("dmub_cntl2_read_ok",  g_daw.dmub_c2_read_ok);
+    rbgpu_diag_set_num("dmub_cntl2_before",
+                       rb_dmub_cntl2_publish(g_daw.dmub_c2_read_ok, g_daw.dmub_c2_before));
+    rbgpu_diag_set_num("dmub_cntl2_after",
+                       rb_dmub_cntl2_publish(g_daw.dmub_c2_read_ok, g_daw.dmub_c2_after));
+    rbgpu_diag_set_num("dmub_rel_pending",    g_dmub_rel_pending);
+    rbgpu_diag_set_num("dmub_rel_retries",    g_dmub_rel_retries);
+}
+
+/* One bounded retry of a release that found no self. Runs from a passed DMCUB
+ * window write or a sample, never from inside the DAL's own write. */
+static void rbgpu_dmub_rel_retry(void) {
+    const uint32_t haveSelf = rbgpu_dmub_self_live() ? 1u : 0u;
+    if (!rb_dmub_retry_go(g_dmub_rel_pending,
+                          rb_dmub_enable_set(g_daw.dmub_cntl_last) ? 1u : 0u,
+                          haveSelf, g_dmub_rel_retries))
+        return;
+    g_dmub_rel_retries++;
+    const uint32_t st = rbgpu_dmub_release_now();
+    if (st != RB_DMUB_REL_NOSELF)
+        g_dmub_rel_pending = 0u;
+    rbgpu_dmub_publish_rel(st);
+}
+
+static void rbgpu_dmub_note_self(void *self) {
+    const uint64_t s = (uint64_t)(uintptr_t)self;
+    if (g_dmub_self != nullptr && s == (uint64_t)(uintptr_t)g_dmub_self)
+        return;                                   /* the common case: one compare */
+    const uint64_t vt = (s >= RB_DMUB_SELF_FLOOR && (s & 7u) == 0u)
+                        ? *reinterpret_cast<const uint64_t *>(self) : 0u;
+    const uint32_t why = rb_dmub_self_why(s, vt);
+    if (why == RB_DMUB_SELF_OK) {
+        g_dmub_self = self;
+        g_dmub_self_vt = vt;
+    }
+    if (why != g_dmub_self_why) {
+        g_dmub_self_why = why;
+        rbgpu_diag_set_num("dmub_self_why", why);
+    }
+}
+
+static void rbgpu_dmub_after_write(uint32_t reg, uint32_t val,
                                    uint32_t route, uint32_t enc) {
     if (!g_dal_dmub || enc == RB_DCN_ENC_NONE)
         return;
     if (enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
         return;
     const uint32_t dw = (enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
-    if (dw != RB_DMUB_CNTL_ABS)
+    if (dw != RB_DMUB_CNTL_ABS) {
+        if (g_dmub_rel_pending != 0u && rb_daw_is_dmub_window(dw))
+            rbgpu_dmub_rel_retry();
         return;
+    }
     g_daw.dmub_cntl_last = val;                 /* every passed CNTL write */
     rbgpu_diag_set_num("dmub_cntl_last", val);
     if (!rb_dmub_enable_set(val))
         return;
 
-    uint32_t status = RB_DMUB_REL_CLEARED;
-    if (route == 0u) {
-        status = RB_DMUB_REL_NOROUTE;
-    } else if (self == nullptr || orig_dal_rvr == nullptr ||
-               orig_dal_w2_2ph == nullptr) {
-        status = RB_DMUB_REL_NOSELF;
-    } else {
-        g_dmub_self = self;
-        const uint32_t arg2 = rbgpu_dmub_arg(RB_DMUB_CNTL2_ABS, enc);
-        const uint32_t c2 = orig_dal_rvr(self, arg2);
-        uint32_t out = c2;
-        g_daw.dmub_c2_before = c2;
-        if (rb_dmub_release_decide(c2, &out) == RB_DMUB_REL_CLEARED) {
-            orig_dal_w2_2ph(self, arg2, out);
-            const uint32_t c2a = orig_dal_rvr(self, arg2);
-            g_daw.dmub_c2_after = c2a;
-            g_daw.dmub_rel++;
-            status = rb_dmub_readback_ok(c2a) ? RB_DMUB_REL_CLEARED
-                                              : RB_DMUB_REL_STILLSET;
-            rbgpu_diag_set_num("dmub_release_count", g_daw.dmub_rel);
-        } else {
-            g_daw.dmub_c2_after = c2;
-            status = RB_DMUB_REL_ALREADY;
-        }
-    }
-    g_daw.dmub_rel_status = status;
-    rbgpu_diag_set_num("dmub_cntl2_before", g_daw.dmub_c2_before);
-    rbgpu_diag_set_num("dmub_cntl2_after",  g_daw.dmub_c2_after);
-    rbgpu_diag_set_num("dmub_rel_status",   status);
+    /* The LAST enable's route goes to dmub_rel_route; the FIRST is kept too,
+     * because a later enable on another route overwrites the last one (rule 14). */
+    g_dmub_rel_route = route;
+    rbgpu_diag_set_num("dmub_rel_route", route);
+    if (g_dmub_enables == 0u)
+        rbgpu_diag_set_num("dmub_rel_first_route", route);
+    g_dmub_enables++;
+    rbgpu_diag_set_num("dmub_enables", g_dmub_enables);
+    const uint32_t status = rbgpu_dmub_release_now();
+    g_dmub_rel_pending = (status == RB_DMUB_REL_NOSELF) ? 1u : 0u;
+    rbgpu_dmub_publish_rel(status);
 }
 
 static void rbgpu_dmub_publish_sample(void) {
-    if (!g_dal_dmub || g_dal_enc == 0 || g_dmub_self == nullptr ||
-        orig_dal_rvr == nullptr)
+    if (!g_dal_dmub || g_dal_enc == 0)
         return;
-    const uint32_t sc = orig_dal_rvr(g_dmub_self, rbgpu_dmub_arg(RB_DMUB_SCRATCH0_ABS, g_dal_enc));
-    const uint32_t wp = orig_dal_rvr(g_dmub_self, rbgpu_dmub_arg(RB_DMUB_INBOX1_WPTR_ABS, g_dal_enc));
-    const uint32_t rp = orig_dal_rvr(g_dmub_self, rbgpu_dmub_arg(RB_DMUB_INBOX1_RPTR_ABS, g_dal_enc));
+    if (g_dmub_rel_pending != 0u)
+        rbgpu_dmub_rel_retry();
+    if (!rb_dmub_sample_due(g_dmub_samples) || !rbgpu_dmub_self_live())
+        return;
+    const uint32_t sc  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_SCRATCH0_ABS, g_dal_enc));
+    const uint32_t wp  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_INBOX1_WPTR_ABS, g_dal_enc));
+    const uint32_t rp  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_INBOX1_RPTR_ABS, g_dal_enc));
+    const uint32_t cn  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL_ABS, g_dal_enc));
+    const uint32_t c2  = orig_dal_rvr(g_dmub_self, rb_dmub_arg(RB_DMUB_CNTL2_ABS, g_dal_enc));
     g_dmub_samples++;
     rbgpu_diag_set_num("dmub_scratch0",    sc);
     rbgpu_diag_set_num("dmub_inbox1_wptr", wp);
     rbgpu_diag_set_num("dmub_inbox1_rptr", rp);
+    rbgpu_diag_set_num("dmub_cntl_now",    cn);
+    rbgpu_diag_set_num("dmub_cntl2_now",   c2);
     rbgpu_diag_set_num("dmub_samples",     g_dmub_samples);
+}
+
+/* 3bnd-f: the peer's periodic refresh calls this, before its own lock. Bounded
+ * by RB_DMUB_SAMPLE_MAX and by the gate, so it costs nothing when the arm is off. */
+void rbgpu_dmub_refresh(void) {
+    rbgpu_dmub_publish_sample();
 }
 
 static void rbgpu_dal_count(const char *key, uint64_t *n) {
@@ -10606,7 +10710,7 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, &use)) {
         orig_dal_atomw_2pj(ctx, use, val);
-        rbgpu_dmub_after_write(nullptr, reg, val, 0u, g_dal_enc);              /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_ATOM, g_dal_enc);           /* 3bnd-d */
     }
 }
 static uint32_t hooked_dal_biosr_2pj(void *ctx, uint32_t reg) {
@@ -10622,7 +10726,7 @@ static void hooked_dal_biosw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     /* AmdBiosParserHelper::writeReg32 takes a byte offset before converting to dword. */
     if (rbgpu_dal_allow_enc(reg, RB_DCN_ENC_BYTE, &use)) {
         orig_dal_biosw_2pj(ctx, use, val);
-        rbgpu_dmub_after_write(nullptr, reg, val, 0u, RB_DCN_ENC_BYTE);              /* 3bnd-d */
+        rbgpu_dmub_after_write(reg, val, RB_DMUB_ROUTE_BIOS, RB_DCN_ENC_BYTE);      /* 3bnd-d */
     }
 }
 

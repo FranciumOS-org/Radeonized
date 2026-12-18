@@ -74943,3 +74943,43 @@ Armed DAL boot (`armed=1`, `arm_why=0`, `-rbgpudalaux2` active, `-rbgpudalpass` 
 **Caveat.** Under `-rbgpunosentinel`, `begin()` returns before any latch or timer exists. The hold still writes `rbgpu-safe=1`, but the next boot's `begin()` also returns early and never reads it. The latch then persists in NVRAM without making the next boot stock. Do not combine the two.
 
 **Unverified.** Nothing on hardware. Build and checks in the commit message.
+
+## 3bnd-f (2026-12-17): boot 19:36 - Apple's DMCUB writes pass, release never ran (atom route), DMCUB not consuming
+
+**Measured (boot 19:36, UUID 0CAE1D0C, armed 1, arm_why 0, sentinel_hold 1, desktop fine).** `dmub_passed` 768. `dmub_cntl_last` 0x1900c6 (ENABLE set). `dmub_rel_status` 4 (NOROUTE). `dmub_release_count` 0. `dmub_scratch0` 0. `dmub_inbox1_wptr` 0x380, `dmub_inbox1_rptr` 0, `dmub_samples` 7. `det_conn_mask` 5, `det_edid_mask` 4, `bind_applied` 1. Built-in panel fine; external display still no picture. `nwt_wait_routed` 1, `nwt_applied` 238.
+
+**Correction to the reading of `cntl2_before`.** The boot read `dmub_cntl2_before` 0 as the seed. The code does not allow that. `g_dmub_self` is set only inside the writeReg32 enable branch (route != 0), and `rbgpu_dmub_publish_sample` returns early unless it is set. `dmub_samples` 7 therefore means an EARLIER writeReg32 enable in the same boot captured the object and read DMCUB_CNTL2. `dmub_release_count` 0 means that read had bit 0 clear, so its status was ALREADY and `dmub_cntl2_before` 0 is a real reading. `dmub_rel_status` 4 is the LAST enable and overwrote the earlier status. Caveat: no capture of 0CAE1D0C is saved under `logs/`, so this rests on the code path, not on the boot's output.
+
+**Label (inferred, not measured).** DMCUB is not consuming its inbox: `dmub_inbox1_wptr` 0x380 with `dmub_inbox1_rptr` 0 across seven samples, and `dmub_scratch0` 0. The earlier label "DMCUB likely still held in reset" is NOT supported. The one reset bit this code reads, DMCUB_CNTL2 bit 0, was clear on the earlier read. Reset may be held by another control, or DMCUB is running and not polling. No boot separates these yet.
+
+**What changed (3bnd-f, not loaded).**
+
+- `src/common/rb_dalwrite.h`: route codes (writeReg32 2-arg 2, 4-arg 4, atom 6, BIOS 8, none 0xffffffff). `rb_dmub_arg(abs, enc)` answers only DWORD and BYTE and returns `RB_DMUB_ARG_BAD` otherwise. `rb_dmub_self_why()` checks the kalloc floor, alignment and that the vtable word is in the kext band. `rb_dmub_self_still()` re-checks the captured vtable before every use. `rb_dmub_cntl2_publish()` publishes `0xffffffff` unless CNTL2 was read. `rb_dmub_retry_go()` bounds the release retry at 64. `rb_dmub_sample_due()` bounds the samples at 32. `rb_daw_state_t` gains `dmub_c2_read_ok`.
+- `src/plugin/kern_start.cpp`:
+  - Both writeReg32 hooks capture `self` BEFORE the gate decides, so dropped and non-DMCUB writes count. Capture runs only under `-rbgpudaldmub`.
+  - The atom and BIOS routes now use the captured `self` and the accessor's units (`g_dal_enc`). The old code used the route's own encoding, so a BIOS byte offset would have been read back through a dword accessor.
+  - Atom and BIOS enables publish `dmub_rel_route` 6 or 8. With no usable `self`, status NOSELF sets `dmub_rel_pending`, and a bounded retry runs from a passed DMCUB-window write or a sample while ENABLE is the last CNTL value.
+  - Samples now read DMCUB_CNTL and DMCUB_CNTL2 (`dmub_cntl_now`, `dmub_cntl2_now`) beside scratch0 and the inbox pointers.
+  - New published keys: `dmub_cntl2_read_ok`, `dmub_rel_first_route`, `dmub_enables`, `dmub_self_why`, `dmub_rel_pending`, `dmub_rel_retries`. Every reading key seeds to `0xffffffff`.
+- `src/plugin/RembrandtGPUPeer.cpp`: `performRefreshDiag()` calls `rbgpu_dmub_refresh()` before its lock, which gives the periodic path the bounded sampler.
+- `tools/hosttest/dalwrite_test.c`: `case_dmub_route_self` covers units, the self band, the CNTL2 sentinel, the retry bound, the sample budget and the route codes.
+
+**Hosttest and break-it.** `make hosttest`: 0 FAIL, 0 `error:`, `dalwrite: ok`. Three guards broken one at a time, each restored byte-identical:
+
+- CNTL2 sentinel to 0: 2 FAIL.
+- Retry bound removed: 1 FAIL.
+- Vtable band check removed: 3 FAIL.
+
+The first two attempts at the retry and vtable breaks did not compile, because the broken function left a parameter unused under `-Werror`. Those two gave zero FAIL lines, so they proved nothing. The breaks were rewritten so the parameter stays used, and the reruns above are the real ones.
+
+**Build.** `make plugin` clean, 45 pre-existing `-Wsign-conversion` warnings (none in the new block). UUID **3E908C72-DC04-3CB0-9B4E-C1F983E0E8B5** (x86_64). `kmutil libraries -p`: 0 from `SystemKernelExtensions.kc`. `IOGraphicsFamily` in Info.plist: 0. Own undefined symbols: 0. The previous build's UUID was not recorded, so "the UUID moved" is shown only by a new value, not a comparison.
+
+**Unverified.**
+
+- Nothing on hardware. Not loaded, not installed.
+- Whether a writeReg32 call precedes the atom enable in the next boot. If none does, the status is NOSELF and the retry is the only path.
+- Whether `readValidateReg32` has side effects. It has returned values for the inbox pointers, so it works as a reader. The side effects are unchecked.
+- Lifetime of the captured object. The vtable re-check refuses a recycled object, but a freed object with unchanged memory would pass.
+- The periodic sampler runs on the refresh thread and the release path on the DAL's hooks. Their flags are plain `uint32_t` with no lock, so a race could double one retry or sample. Not observed.
+
+**What the next boot must read.** `dmub_rel_first_route`, `dmub_enables`, `dmub_cntl2_read_ok`, `dmub_cntl2_before` (sentinel if unread), `dmub_self_why`, `dmub_rel_retries`, then the `dmub_cntl2_now` and `dmub_scratch0` series. Read `armed` and `arm_why` before concluding anything about the boot (rule 8, CLAUDE.md).
