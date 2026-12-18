@@ -202,22 +202,20 @@ static inline int rb_fwhdr_rlc_sub(const uint8_t *file, uint32_t file_len,
     return RB_FWHDR_OK;
 }
 
-/* 3bnd-h: the DMCUB image (yellow_carp_dmcub.bin, linux-firmware 20260910;
- * was 20250917 before 3bnd-az).
+/* 3bnd-h: the DMCUB image (yellow_carp_dmcub.bin, linux-firmware 20250917).
  *
  * Linux's amdgpu_ucode_init_single_fw() takes a DMCUB image under the PSP path
  * as ucode_size = inst_const_bytes and ucode_addr = data + ucode_array_offset
  * (3bnd-g (a)). It is NOT the common header's ucode_size_bytes that Linux
  * hands the PSP for this image - the two agree in the shipped file
- * (0x39710), which is why a test can only tell them apart with a synthetic
+ * (0x39410), which is why a test can only tell them apart with a synthetic
  * container whose two fields differ.
  *
  * struct dmcub_firmware_header_v1_0 (amdgpu_ucode.h): the common header, then
  * inst_const_bytes at 0x20 and bss_data_bytes at 0x24. header_size_bytes is
  * 0x28 in the shipped file, so inst_const sits inside the header. Measured
- * against the real file (20260910, 3bnd-az): header 1.0, ip 3.1, header_size
- * 0x28, ucode_version 0x0400004a, ucode_array_offset 0x100, inst_const 0x39710,
- * bss 0. The 20250917 file had inst_const 0x39410. */
+ * against the real file: header 1.0, ip 3.1, header_size 0x28,
+ * ucode_array_offset 0x100, inst_const 0x39410, bss 0. */
 #define RB_FWHDR_DMCUB_O_INST_CONST    0x20u
 #define RB_FWHDR_DMCUB_HDR_LEN         0x28u
 

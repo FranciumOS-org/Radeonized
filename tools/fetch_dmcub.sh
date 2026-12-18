@@ -17,32 +17,26 @@
 #      never touches that line never needs to run it.
 #   3. IT IS NOT REPRODUCIBLE FROM A BRANCH. 3dmc-b measured TWO DIFFERENT
 #      BUILDS live: linux-firmware's current main is 236048 bytes with
-#      ucode_version 0x04000050, and tag 20250917 (the old pin, 3bnd-az
-#      replaced it) is 234768 bytes with 0x04000045. An unpinned fetch would
-#      silently change which firmware this project is reasoning about, which
-#      for a microcontroller image is the whole experiment.
+#      ucode_version 0x04000050, and tag 20250917 is 234768 bytes with
+#      0x04000045. An unpinned fetch would silently change which firmware this
+#      project is reasoning about, which for a microcontroller image is the
+#      whole experiment.
 #
 # Pinned by TAG and verified by DIGEST. The digest is the real guarantee; the
 # tag only decides which build the digest is allowed to be.
 #
 #   sh tools/fetch_dmcub.sh
-#
-# 3bnd-az: moved from 20250917 (0x04000045) to 20260910 (0x0400004a), the
-# version the Linux kernel on this machine loads (3bnd-ay). Header: 235536
-# bytes, header 0x28, ucode_array_offset 0x100, inst_const 0x39710.
 set -eu
 
-TAG='20260910'
+TAG='20250917'
 REL='amdgpu/yellow_carp_dmcub.bin'
-SHA='fb79b4e09b1df47c19d1768faf5f0ef8acbbf17890fcfae00173f1c6dfc18d40'
+SHA='e758135298cc2652403f3ddd7f5b99463a34036aac406fc93e21bdaa3d54be3f'
 
 # For the record, NOT fetched by default: linux-firmware main as of 2026-11-15
 # was sha256 8d546bbbdcec355625dfb4bb4baef78841793c9c0209be42df5305855094f4eb,
-# 236048 bytes, ucode_version 0x04000050 (revision 80). The previous pin,
-# tag 20250917, was sha256 e758135298cc2652403f3ddd7f5b99463a34036aac406fc93e21bdaa3d54be3f,
-# 234768 bytes, 0x04000045 (revision 69). All are ip_version 3.1 and dal_fw 1.
-# If another build is ever wanted, change all three variables together, never
-# just the tag.
+# 236048 bytes, ucode_version 0x04000050 (revision 80) against this tag's
+# revision 69. Both are ip_version 3.1 and dal_fw 1. If the newer build is ever
+# wanted, change all three variables together, never just the tag.
 
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/firmware/linux"
 DST="${DIR}/yellow_carp_dmcub.bin"

@@ -401,7 +401,7 @@ int fwhdr_tests(void)
      * an absent file is a NOTE here, never a FAIL. The synthetic cases run
      * always and carry the weight, because they are the only ones in which
      * ucode_size_bytes and inst_const_bytes DIFFER - in the shipped file they
-     * are equal (0x39710), so a guard that reads the wrong one fires nothing
+     * are equal (0x39410), so a guard that reads the wrong one fires nothing
      * on the real file. That is rule 48's inert break, recorded by the case. */
     {
         size_t dlen = 0;
@@ -412,16 +412,16 @@ int fwhdr_tests(void)
                    RB_DMCUB_FILE);
         } else {
             sha256(dm, dlen, got);
-            CHECK(strcmp(got, "fb79b4e09b1df47c19d1768faf5f0ef8acbbf17890fcfae00173f1c6dfc18d40") == 0,
-                  "dmcub file sha256 is not the tag 20260910 digest");
+            CHECK(strcmp(got, "e758135298cc2652403f3ddd7f5b99463a34036aac406fc93e21bdaa3d54be3f") == 0,
+                  "dmcub file sha256 is not the tag 20250917 digest");
             uint32_t doff = 0, dsize = 0;
             int drc = rb_fwhdr_dmcub(dm, (uint32_t)dlen, &doff, &dsize);
             CHECK(drc == RB_FWHDR_OK, "dmcub real file refused");
-            CHECK(doff == 0x100u && dsize == 0x39710u,
-                  "dmcub real file: expected offset 0x100, inst_const 0x39710");
+            CHECK(doff == 0x100u && dsize == 0x39410u,
+                  "dmcub real file: expected offset 0x100, inst_const 0x39410");
             if (drc == RB_FWHDR_OK && doff + dsize <= dlen) {
                 sha256(dm + doff, dsize, got);
-                CHECK(strcmp(got, "cdb74d8554e6c3f82ddc98d9c318a18716cc68ef2277a1aa1f3a14f0d43545ba") == 0,
+                CHECK(strcmp(got, "d9b455a3c59b0f470aec9ab53170d90b0193efa502cf0179e1123493099aa3ac") == 0,
                       "dmcub payload sha256 is not the pinned slice");
             }
             free(dm);
@@ -438,7 +438,7 @@ int fwhdr_tests(void)
         PUT32(b, 0x04, 0x28u);
         b[0x08] = 1; b[0x09] = 0;  b[0x0a] = 0; b[0x0b] = 0;   /* header v1.0 */
         b[0x0c] = 3; b[0x0d] = 0;  b[0x0e] = 1; b[0x0f] = 0;   /* ip 3.1 */
-        PUT32(b, 0x10, 0x0400004au);
+        PUT32(b, 0x10, 0x04000045u);
         PUT32(b, 0x14, 0x80u);
         PUT32(b, 0x18, 0x100u);
         PUT32(b, 0x20, 0x40u);
@@ -583,7 +583,7 @@ int fwhdr_tests(void)
             uint32_t rec[RB_DMUBFW_REC_DWORDS];
             uint32_t keep[RB_DMUBFW_REC_DWORDS];
             memcpy(keep, apple, sizeof(apple));
-            rb_dmubfw_build_record(apple, rec, 0xffffff7fabcd1000ull, 0x39710u);
+            rb_dmubfw_build_record(apple, rec, 0xffffff7fabcd1000ull, 0x39410u);
             CHECK(memcmp(apple, keep, sizeof(apple)) == 0,
                   "dmubfw record: Apple's entry was written");
             CHECK(rec[0] == 37u, "dmubfw record: id is not 37");
@@ -592,7 +592,7 @@ int fwhdr_tests(void)
                   "dmubfw record: a field other than id/ptr/size was not copied");
             CHECK(rec[2] == 0xabcd1000u && rec[3] == 0xffffff7fu,
                   "dmubfw record: the DMCUB pointer is not split low/high");
-            CHECK(rec[4] == 0x39710u, "dmubfw record: size is not the slice size");
+            CHECK(rec[4] == 0x39410u, "dmubfw record: size is not the slice size");
         }
 
         /* The SCRATCH7 read is the same window as SCRATCH0, one dword on. */
