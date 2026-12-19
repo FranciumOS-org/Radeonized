@@ -76685,3 +76685,7 @@ Static first (IOPresentment `__text`, unslid base `0x7ff815986000`, scratchpad `
 **Static conflict, not resolved:** re-reading the writer loop (`0x7ff815988880`..`0x7ff815988990`), its stores for sub-entry j are X at e-0x10, handle(X) at e-0x8, Y at e+0, with e = R+0x48+0x408k+0x80j. When companion A (dev+0x08) is non-zero, the same loop overwrites e-0x10 with A and e+0 with 0, for every sub-entry. The matcher reads its regID at R+0x58+0x408k+0x80j (writer +0x10), which the writer never stores. Under these stores the matcher can only see a zero regID, yet the laptop gets an association (3bnd-cd). So one of the two decodes is wrong. Not resolved; the reply would settle it.
 
 **Next (the user runs it, it needs root):** `sudo env -u DYLD_INSERT_LIBRARIES build/out/agdcdump logs/agdcdump-3bnd-ci.bin`. Read `armed` and `arm_why` for that boot before reading the reply (rules 8 and 15): the reply only says something about the AGDC answer in a boot where the plugin is loaded. Claude does not run it.
+
+## 3bnd-cj: GPU reset under Metal too: Minecraft on Vulkan/MoltenVK (2026-12-19, observed once)
+
+Minecraft 26.4.1, max settings, backend Vulkan (MoltenVK 1.4.2) since 01:47:39; OpenGL had been selected but needs a game restart, so was not in use. 01:56:45: MTLCommandBuffer failed with GPU Timeout Error, game crashed; Kernel_2026-12-19-015645 gpuRestart, restart channel 32 GFX. So the GFX reset is not OpenGL-only. Not shown: same cause as the Steam/GL hang (3bnd-cf, channel 0), or a hang rather than an over-long command buffer. n=1.
