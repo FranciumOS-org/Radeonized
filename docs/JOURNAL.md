@@ -76596,3 +76596,23 @@ Static only (IOPresentment `__text`, unslid base `0x7ff815986000`; `otool -Iv` f
 - Whether the Navi21 accelerator lacks `IOAccelIndex`. It was absent from the properties block printed (not exhaustive).
 
 **Smallest plugin change:** not determined. The candidate is an entry in `rbgpu_agdc.cpp` `filter()` answering the `0xa0000002` attribute for Belknap regIDs, with the value the laptop framebuffer gets. That needs the attribute ID first. Next static step: decode the `0xa0000002` input struct (`0x7ff815988836` through `0x7ff81598886b`) and the `0xa0000001` output at `-0x60`.
+
+## 3bnd-cg (2026-12-19): the AGDC request is device-independent; no filter() case is proven
+
+Static only, from the `ioPresentmentCreateAssociationMap` disassembly (3bnd-ce). No build, no load, no boot-args.
+
+**Decoded call sites** (stack args per the 10-argument `IOConnectCallMethod`: output scalars, output count, output struct, output struct size):
+- **Call 1, selector `0xa0000001`:** input struct = the 4-byte value `0x47570002` at `-0x140(%rbp)`, input size 4. Output struct also points at `-0x140`, with the output size at `-0x60(%rbp)` set to 4. So the coordinator's "output at -0x60" is the size, not the data. The output is never read; the call only has to return 0.
+- **Call 2, selector `0xa0000002`:** input and output struct = the 0x23bc-byte buffer at `-0x2510(%rbp)`, zeroed by `bzero` immediately before (`0x7ff8159887a7`). Output size at `-0x120` = `0x23bc`. No scalar input (`rdx` and `rcx` are 0). Nothing writes the buffer between the `bzero` and the call (checked `0x7ff8159887bb` through `0x7ff815988836`).
+- **Gate:** the builder continues only if call 2 returns 0 AND the first dword of the reply (`-0x2510`) is non-zero. On success it stores that dword through the pointer at `-0x2558`. Otherwise it jumps to the failure exit at `0x7ff8159889cc`.
+
+**What this proves:**
+- The request carries no framebuffer ID and no attribute, so it is the same for every framebuffer. Each `ioPresentmentCreateAssociationMap` call makes it once, and every `IOPresentmentCreateForRegistryID` call builds that map.
+- Belknap and the laptop framebuffer both get this same answer. If the gate failed, the laptop would fail too. It does not (3bnd-cd), so this gate is not the per-framebuffer difference.
+- Therefore `filter()` in `src/plugin/rbgpu_agdc.cpp` cannot distinguish Belknap from the laptop on this call. A `filter()` case would change behaviour for every framebuffer, not only Belknap.
+
+**Not proven:**
+- The per-framebuffer difference. It must come from the node map: the `IOAccelerator` and `IOPresentmentClient` nodes (`FindIOServiceMatch`), `ExtractIDs` (`0x7ff81598ebd5`), and the regID comparison loop (`0x7ff8159892a1`..`0x7ff815989315`). Belknap regIDs are not in the list the flag-0 match uses. Not read yet.
+- How Apple's `AppleGraphicsDeviceControlClient` maps selector `0xa0000002` to an attribute. Not extracted.
+
+**Decision:** no `filter()` change, no `-rbgpuno` switch, no hosttest, no plugin build, no UUID. The coordinator's premise (a per-framebuffer attribute in the request) does not hold. Next static step: read `ExtractIDs` and the `0x7ff8159892a1..0x7ff815989315` compare loop to see which field holds the framebuffer regID for the laptop and not for Belknap.
