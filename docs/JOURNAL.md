@@ -76758,3 +76758,28 @@ Boot 02:17, macOS 26.7.3 (25G342). User-space only: no WindowServer, no sudo, no
 1. Capture every selector the enumeration sends on the wrangler and AGDC connections, not only 0xa0000001/2: selector 1, `0x980`, and whatever the connection-level calls are. That is a recorder change in `src/common/rb_wrangler.h` (plugin rebuild and a boot: approval first).
 2. Static, no boot: decode the enumeration loop (`0x7ff815988c18`..`0x7ff8159890b9`), the node-ID compare (`0x7ff815988e60`), and the `0x980` function (`0x7ff8159897d5`), and read which node field Belknap lacks.
 3. Replay again with those captured replies (`presentment_replay.c` takes the files; add files as arguments), with the matcher run on the builder's returned map.
+
+## 3bnd-cn (2026-12-19): the pipe map is filled only by lookup; Belknap misses are never cached
+
+Static, dyld cache CoreDisplay (macOS 26.7.3 25G342): `tools/re/dyldcache.py dump`, `nm -m`, `tools/re/dscdis.sh`. No boot, no kext, no plugin change. DTrace: listing only. `pid204:CoreDisplay:CoreDisplay::GetDisplayPipes()` entry/return probes exist in WindowServer.
+
+**Proven (disassembly, read):**
+- `GetDisplayPipes()` (0x7ff8053567ab): walks the global hash list `CoreDisplay::gDisplayPipes` (`unordered_map<ull, DisplayPipe>`, set up in `__GLOBAL__sub_I_Initialization`, 0x7ff805349404) and returns a vector of every node. No filter, no IOKit call, no rebuild. Its only callers are `Display::GetMasterDisplayPipe` (two sites).
+- `gDisplayPipes` gets entries from exactly one site: the emplace at 0x7ff805352eca inside `FindDisplayPipeForService(unsigned int)` (0x7ff805352ab8, size 0x594). The map is filled by lookups, never by enumerating displays.
+- `FindDisplayPipeForService` first searches a function-local static `gEntryIDs` (guard 0x7ff843ad42b8, one-time init), an `unordered_map` keyed by the 32-bit io_service handle (key at node+0x10, hash at +8). On a miss it resolves the registry ID and emplaces into `gDisplayPipes`. A NULL from the create returns 0 and inserts nothing.
+- Callers of `FindDisplayPipeForService`: `CoreDisplay::DisplayPipeForService(unsigned)` (0x7ff805352a22) and `_CoreDisplay_CreateDisplayForCGXDisplayDevice` (0x7ff80538e3a1). Lookup happens at display creation; no periodic or display-change rebuild site was found.
+- A failed lookup leaves both maps untouched, so every retry repeats the IOPresentment create. This matches the about 8000 per minute "Unable to find display pipe" lines (3bnd-cl).
+
+**DTrace, existing capture `logs/fd.txt` (WindowServer):**
+- handle 0x13f03 -> regID 0x100000582 (laptop): found.
+- handle 0x13e03 -> regID 0x1000005e9 (Belknap): ret 0.
+- handle 0x11003 -> regID 0x1000005e7 (Belknap): ret 0.
+- No `GetDisplayPipes` hits in this capture. Registry IDs differ per boot from 3bnd-cd.
+
+**Answers:**
+1. Enumerated set: no filter in CoreDisplay. It is whatever `FindDisplayPipeForService` has inserted. The laptop is in; Belknap never gets in.
+2. Filter: the only gate seen on this path is the IOPresentment match (3bnd-cm: regID equal and companion non-zero). The erase path and the display-change hooks were not checked, so no claim on them. Online state, IOFBDependentID, IOAccelIndex and AAPL properties are not used by this path as far as read.
+3. Built once or rebuilt: `gEntryIDs` is a one-time static; both maps grow lazily per handle on success only. No rebuild trigger found.
+4. Why Belknap is skipped: the regID miss makes `IOPresentmentCreateForRegistryID` return NULL in WindowServer (fd: ret 0). The companion-zero cause is still GUESSED (3bnd-cm: not reproduced in user space).
+
+**Plugin fix:** none proven, none made. The only plugin-side input is the AGDC reply, which already holds all six IDs (3bnd-cl). Next, read-only: the IOPresentment match inputs for one Belknap regID inside WindowServer, not a `src/plugin` change.
