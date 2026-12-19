@@ -76544,3 +76544,7 @@ UNPROVEN, to check at the first armed boot with `-rbgpuflipprobe`:
 TEARING: the hook writes the record while the refresh thread may be publishing it, with no lock (a hook may not take one). A snapshot can mix two calls; `calls` per slot and `raw_at` say which call each raw block came from.
 
 NOT DONE: no decoder script for RBFlipRaw yet. Layout: the header in `rb_flipraw.h`, all fields uint32, `struct.unpack('<2634I')`.
+
+## 3bnd-cc (2026-12-19): correction to 3bnd-ca
+
+- RBFlipRaw works (copy_ok, no bad/nocopy). On a boot with NO monitor attached: all flips are slot a=0, 1920x1080, out+0x8/0xc = address low/high (0xf4_110e2000), pitch 0x780 at out+0x14 (the panel). So 3bnd-ca "MSI flips are never written" is UNPROVEN: fliprq_calls alone never showed which screen. Re-run with the cable in at boot.
