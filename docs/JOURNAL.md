@@ -76854,3 +76854,89 @@ submittedReturn 0xe0014042, meaning not looked up), transactionInterruptEnabled=
 So the frames were queued and never reported done (not "rejected" at submit, as I first
 said). Guess, unverified: the flip-done interrupt for that pipe never arrives, or DAL's flip
 programming for it does not reach the hardware. Not established why the panel never drew.
+
+## 3bnd-ct — why transaction 1 on fbindex 1 never retires: completion path and index mapping, static (2026-12-19, research only)
+
+No boot, load, sudo or register write. Read: `logs/hang-3bnd-cr/` (log, accel, iop),
+`build/re/AMDRadeonX6000` (AMD pipe overrides), and IOAcceleratorFamily2 extracted from
+SystemKernelExtensions.kc with `tools/re/kc_extract.py` into the session scratchpad.
+Current boot (03:51, not the 3bnd-cr boot): `-rbgpudalpipe` on, `-rbgpuagdcext` off,
+`log show --last 10m` has no `fbindex=` or submit-failure lines.
+
+### MEASURED (log, 3bnd-cr boot, 03:02)
+
+- 03:02:47 timeout: `framebufferIndex=1 wsaa=17`, `eventInterruptEnabled=0`,
+  `transactionInterruptEnabled=1`, `vblInterruptEnabled=0`, queue read 1 write 3,
+  lastCompleted ID 0, pending ID 1 `isTransactionComplete()=0`, dirtyBits 0x3c1,
+  options 0x801, errorCode 0, submittedReturn 0xe0014042. Stamp index 60 then times out
+  once a second from 03:02:52.
+- MSI mode sets: `fbRegID 0x1000005d3` (ATY,Belknap@1) with `displayID 0x1a502bfa` at
+  03:02:40 (720x576). The first "Fallback GPU Display Pipe submission failed" is 03:02:40.29.
+  Belknap@0 (`0x1000005d1`) gets `displayID 0x0` modes only, at 03:02:44.
+- CoreDisplay `Creating FB 2..5 of 6` (03:02:38) each set mode on fbRegID 0x5d3.
+- GPUWrangler lists `fb0..fb5` with a second token of 1..5 for Belknap@0..4 and 0 for
+  RBAMDFramebuffer. That second token is not shown to be the pipe index.
+
+### MEASURED (disassembly)
+
+- **Pipe framebufferIndex = pipe+0x284 = the 4th argument of `IOAccelDisplayPipe::init`.**
+  `IOAccelDisplayMachine::found_framebuffer` appends each framebuffer and passes
+  `count` (discovery order, 0-based) to `IOGraphicsAccelerator2::createDisplayPipe`,
+  which calls init with it. So the index is order of discovery, not the Y in the
+  GPUWrangler list and not necessarily `IOAccelIndex`.
+- The timeout print (`logTransactionTimeoutDiagnosisReport`, os_log at 0x14bcd990) passes
+  `0x29c` as event, `0x2a4` as transaction, `0x2a0` as vbl. So in the log,
+  `vblInterruptEnabled` is pipe+0x2a0. That flag is set by `enable_vbl_interrupt` and
+  `request_notify_gated` and cleared by `vbl_interrupt_gated` and `disable_vbl_interrupt`.
+  It is a VBL-notify request flag, not the hardware IRQ enable. Its 0 says no notify is
+  armed at timeout. It does not say the hardware never raised a vblank.
+- Completion chain: the framebuffer's `'vbl '` callback (registered in
+  `displayModeDidChange` via vt+0xad0, ref stored at pipe+0xd8) calls
+  `signalVBLInterrupt`, which calls `signalTransactionInterrupt` only if byte 0x281 is
+  set. That returns unless pipe+0x2a4 is set (the first transaction sets it), then fires
+  the event source. There is no second completion source in the base class. This
+  settles the 0x281 / 0x2a4 wording in 35842: both gates are real, at different points.
+- AMD override `AMDRadeonX6000_AMDAccelDisplayPipe::enableTransactionInterrupt` calls
+  `setInterruptState(1)` on framebuffer refs 0x390 and 0x398 directly and does not go
+  through the base `enableVBLInterrupt`. If ref 0x390 is null it takes the base fallback.
+  `displayFrameStartInterruptHandler` is an empty stub, so AMD has no frame-start
+  completion. `isTransactionComplete` for the current transaction is
+  `vt[0x190](fbIdx)` on pipe+0x330 and then `getAttribute('amtr') == 0`.
+- `submittedReturn 0xe0014042` is the base `submitTransaction` default: it returns
+  txn+0x58 when nonzero and `0xe0014042` when zero. That is "no status recorded", not a
+  rejection. `0xe0014042` is sub_iokit_graphics (err_sub 5) code 0x42. The name of code
+  0x42 is not in the SDK headers. This corrects 3bnd-cs, which said "not looked up".
+
+### MEASURED (allow lists and live counters)
+
+- `src/common/rb_pipe_allow.h` allows OTG1_INTERRUPT_DEST 0x3617,
+  OTG1_OTG_INTERRUPT_CONTROL 0x5099, OTG1_OTG_VERTICAL_INTERRUPT0..2 0x50a2..0x50a7 and
+  OTG1_OTG_VUPDATE_PARAM 0x50c8. The generator leaves out entries that existing walls
+  cover, so a wall elsewhere could still drop one. Not checked in this pass.
+- The panel's VBL is our thread_call (`RBAMDFramebufferVBL.cpp`). Belknap vblanks come from
+  Apple's DAL interrupt path, which the plugin does not own.
+- Current boot `RBGPUDiag`: `num_drop 0`, `dig2_drop_over 0`, `dal_remap_refused 1`,
+  `dal_wall_first 15083`, `dal_wall_phy 15` (wall semantics not decoded). This is not the
+  3bnd-cr boot, so it holds no drop evidence for it.
+
+### GUESSED
+
+- fbindex 1 is probably not the MSI pipe. If the panel is discovered first, fbindex 1 is
+  whichever Belknap is discovered second, and that is Belknap@0 (fbRegID 0x5d1, displayID
+  0x0 in the log), not Belknap@1 (the MSI). Belknap@1's `IOAccelIndex 2` (3bnd-bf, boot
+  with IOAccelIndex) fits that, but IOAccelIndex is not proven to equal discovery order.
+- Most likely cause (about half): the transaction is queued on a pipe whose OTG is not
+  scanning, so no `'vbl '` ever arrives and the stamp never advances. Second (about a
+  third): the right pipe, but its `'vbl '` / 0x390 / 0x398 interrupt registration is not
+  bound, so no interrupt is delivered.
+- Not in play, by reading: the plugin's allow lists (they allow the OTG1 interrupt
+  registers) and the DCN-side drop counters of the current boot.
+
+### Cheapest next test (one armed boot, no code change)
+
+Boot with `-rbgpudalpipe -rbgpuagdcext` as before, then read the live pipe objects with
+`ioreg` (or the accelerator's pipe list) and record, for each `IOAccelDisplayPipe`, its
+`framebufferIndex` (pipe+0x284) next to the fbRegID of its framebuffer. That turns the
+discovery-order guess into a measurement. If index 1 is Belknap@0, the fix is pipe
+selection (route the MSI transaction to index 2), not interrupt delivery. Restart-free
+alternative: none found; the mapping only exists inside the accelerator.
