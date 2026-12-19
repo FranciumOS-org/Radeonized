@@ -76506,3 +76506,41 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 - msipattern (now on every external screen, display colour space; captures are bit-exact) + rbvram search of VRAM 16MB..160MB (reader refused at 0xa130000): no pattern at DAL's 0x08380000 (it held shader data). Only transient linear, bottom-up copies (0x3c80000, 0x4130000, 0x6720000) that cleared when the window closed.
 - HUBP1 keeps the modeset address 0x1_08380000. The pipe flip hook (3bnd / -rbgpuflipprobe) shows fliprq_calls=35840, ret=1: Apple's display pipe asks to flip and no DCN write follows. So the desktop is in the flip resources, not at the DAL address; boot 717's picture at 0x08380000 was probably a flip surface allocated there (unproven).
 - Next: record the flip resource's VRAM address / pitch / swizzle / DCC per pipe index (read-only), then program HUBP1 from the refresh thread.
+
+## 3bnd-cb (2026-12-19, not loaded): the flip's arguments, and RBFlipRaw
+
+Static reading of `getDisplayPipeTransactionFlip` (0xbe0f706..0xbe0fc18, listing in `build/re/flip_2pe_fn.txt`) and its helper at 0xbe0fbba. Read-only instrument added under `-rbgpuflipprobe`; nothing loaded, nothing written to hardware.
+
+PROVEN (from the code):
+- `a` goes to `self->vtable[0x190](a)`; zero there means nothing is written and ret is 0.
+- The flip runs only if res0 byte 0x1b8 has 0x20 and res0 byte 0xd8 is nonzero.
+- ret is 1 only with `b`, and only when res0 byte 0x1b4 is 0x0f, 0x12, 0x2b or 0x30..0x34. out+0x0 is then 6, 8, 9 or 7.
+- Fast path (self+0x518 bit 0): out+0x28/+0x2c = res0 words 0xb0/0xb2 as floats (width, height). out+0x58 = base + qword(desc+0x80), where desc = res0+0x1a0. out+0x60 = qword(desc+0x10); out+0x68 = dword(desc); out+0x6d = byte(desc+0x34).
+- base = `vtable[0x158]` of (res0+0x88, or res0+0x80 if that is null). The helper addr(obj) = base + (qword obj+0xf8, or dword obj+0xfc when byte obj+0x14 is 0x82). res0's addr goes to `self->vtable[0x230]`.
+- out+0x8 is a count (at most 0x42) and out+0x10 holds 8-byte entries, filled by a callee.
+
+GUESSED (not proven):
+- Pitch or size: qword res0+0xb8 (or +0xc0 when zero) divided by byte res0+0xd8. It is passed to vtable[0x230]; what it means is unknown.
+- The name "class" for byte res0+0x1b4 (it may be a tiling or swizzle enum).
+- DCC/meta address (maybe the out entry list). The embedded struct at res0+0x1dc. What `a` and `self` are.
+- Hence the raw dwords (below).
+
+BUILT (`src/common/rb_flipraw.h`, `tools/hosttest/flipraw_test.c`, hook in `kern_start.cpp`):
+- Per index a (0..7): calls, self/res0/res1/out pointers, ret, self+0x518, every proven field above, last 4 distinct out+0x58 values, and raw dwords of out (0x80 bytes), res0 (0x200), res1 (0x100) and the descriptor (0x90). `other` counts a >= 8.
+- Copies use `_ml_nofault_copy` (resolved with `solveSymbol` at arm time; the kernel exports it). Every pointer must pass `>= 0xffffff8000000000`, else `flipraw_bad` goes up.
+- Publishing is requested with `rbgpu_pub_request(7)` on a slot's first call, on a ring change, and every 1024 calls. The refresh thread publishes `RBFlipRaw` (10536 bytes = 2634 uint32: 10-dword header, then eight 328-dword slots) and the `flipraw_seq|other|bad|nocopy|copy` numbers.
+- The gate for the ring is guessed: ret 1, self+0x518 bit 0, and a descriptor. The raw dwords do not depend on it.
+- Frame limit: res0 and the descriptor are read in their own function, since three buffers in one frame came to 1192 bytes (limit 1024).
+
+VERIFIED:
+- `make hosttest`: all passed, flipraw 0 failures (synthetic buffers).
+- Six break-it mutants (no ret gate, no path gate, no kalloc bound, no self flag, no ring dedupe, out+0x58 read at 0x60) each fail the test. The self-flag case was added after the first run, which did not catch it.
+- `make plugin` builds. `kmutil libraries -p build/out/RembrandtGPU.kext` exits 0. The kernel exports `___memcpy_chk`, `_memcpy`, `_memset`, `_ml_nofault_copy`.
+
+UNPROVEN, to check at the first armed boot with `-rbgpuflipprobe`:
+- The `_ml_nofault_copy` signature `(src, dst, len)` returning bytes copied is from XNU memory, not checked against this kernel. If `flipraw_copy` is 1 but the res0 raw is all zero while `flipraw_nocopy` climbs, the signature or the return convention is wrong.
+- Next question (3bnd-ca): does out+0x58 equal the HUBP1 modeset address 0x1_08380000 for the MSI screen? If it does, the flip's address is the desktop; if it is another value, the desktop sits somewhere else.
+
+TEARING: the hook writes the record while the refresh thread may be publishing it, with no lock (a hook may not take one). A snapshot can mix two calls; `calls` per slot and `raw_at` say which call each raw block came from.
+
+NOT DONE: no decoder script for RBFlipRaw yet. Layout: the header in `rb_flipraw.h`, all fields uint32, `struct.unpack('<2634I')`.

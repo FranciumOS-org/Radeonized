@@ -51,6 +51,7 @@
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
 #include "rb_vramdump.h" /* 3bnd-bz: -rbgpudalpoke, read-only VRAM dump (RBVramRead) */
+#include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_novsc.h"     /* 3bnd-bs: -rbgpudalnovsc, DP1..3 MSA_MISC bit 0x40 cleared (VSC SDP colorimetry) */
 #include "rb_fields.h"    /* 3bnd-bp: -rbgpudalfields, DAL 3.0.2 <-> chip 3.1.2 field layouts */
@@ -9059,6 +9060,84 @@ static bool     g_flip_on    = false;      // -rbgpuflipprobe
 static uint64_t g_flip_calls = 0;
 static uint32_t g_flip_first_arg = 0;
 
+/* 3bnd-cb: the flip record. The hook copies the bytes it needs out of the call's
+ * objects with the kernel's non-faulting copy (_ml_nofault_copy, resolved at arm time),
+ * and rb_flipraw_note() (src/common/rb_flipraw.h) records them. Nothing is locked,
+ * allocated or published here: a publish is requested with RBGPU_PUB_FLIPRAW and the
+ * refresh thread writes RBFlipRaw. Read-only: no register is written. */
+#define RBGPU_PUB_FLIPRAW 7u     /* 3bnd-cb: a bit in rbgpu_pub_run's mask (see below) */
+extern void rbgpu_pub_request(uint32_t id);   /* RembrandtGPUPeer.cpp */
+typedef size_t (*t_rbFlipNoFaultCopy)(uintptr_t src, uintptr_t dst, size_t len);
+static t_rbFlipNoFaultCopy g_fr_copy = nullptr;   /* zero until -rbgpuflipprobe arms */
+static rb_flipraw_state_t  g_fr;                  /* the record; RBFlipRaw is its bytes */
+
+/* One bounded read. A zero pointer is "no object" (not counted); a kernel pointer
+ * outside the kalloc range is refused and counted (rule 19). */
+static bool rbgpu_fr_read(void *dst, uint64_t src, uint32_t len) {
+    if (src == 0u)
+        return false;
+    if (!rb_flipraw_ptr_ok(src)) {
+        g_fr.bad_ptr++;
+        return false;
+    }
+    if (!g_fr_copy)
+        return false;
+    if (g_fr_copy(static_cast<uintptr_t>(src), reinterpret_cast<uintptr_t>(dst), len) != len) {
+        g_fr.nocopy++;
+        return false;
+    }
+    return true;
+}
+
+/* The res0 and descriptor copies have their own frame: all three buffers in one
+ * function is over the 1024-byte frame limit (-Wframe-larger-than). */
+__attribute__((noinline))
+static void rbgpu_flipraw_note_res0(uint32_t a, int ret, rb_flipraw_in_t *in) {
+    uint8_t  r0[RB_FLIPRAW_RES0_B];
+    uint8_t  dsc[RB_FLIPRAW_DESC_B];
+    uint32_t want;
+
+    in->res0_b = r0;
+    in->desc_b = dsc;
+    if (rbgpu_fr_read(r0, in->res0, RB_FLIPRAW_RES0_B)) {
+        in->ok |= RB_FLIPRAW_OK_RES0;
+        in->desc = rb_flipraw_rd64(r0, RB_FLIPRAW_RES0_B, 0x1a0u);   /* res0+0x1a0 */
+        if (rbgpu_fr_read(dsc, in->desc, RB_FLIPRAW_DESC_B))
+            in->ok |= RB_FLIPRAW_OK_DESC;
+    }
+    want = rb_flipraw_note(&g_fr, a, ret, in);
+    if (want)
+        rbgpu_pub_request(RBGPU_PUB_FLIPRAW);   /* the refresh publishes; never here */
+}
+
+__attribute__((noinline))
+static void rbgpu_flipraw_note_call(uint32_t a, void *self, void *res0, void *res1,
+                                    void *out, int ret) {
+    uint8_t  ob[RB_FLIPRAW_OUT_B];
+    uint8_t  r1[RB_FLIPRAW_RES1_B];
+    uint32_t s518 = 0u;
+    rb_flipraw_in_t in;
+
+    if (!g_fr_copy)
+        return;
+    memset(&in, 0, sizeof(in));
+    in.self = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(self));
+    in.res0 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res0));
+    in.res1 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res1));
+    in.out  = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(out));
+    in.out_b = ob;
+    in.res1_b = r1;
+    if (rbgpu_fr_read(&s518, in.self + 0x518u, 4u)) {
+        in.self518 = s518;
+        in.ok |= RB_FLIPRAW_OK_SELF;
+    }
+    if (rbgpu_fr_read(ob, in.out, RB_FLIPRAW_OUT_B))
+        in.ok |= RB_FLIPRAW_OK_OUT;
+    if (rbgpu_fr_read(r1, in.res1, RB_FLIPRAW_RES1_B))
+        in.ok |= RB_FLIPRAW_OK_RES1;
+    rbgpu_flipraw_note_res0(a, ret, &in);
+}
+
 using t_rbPipeFlip = int (*)(void *, uint32_t, void *, void *, int, void *, bool,
                              int, void *);
 static t_rbPipeFlip orig_pipe_flip_2pe = nullptr;
@@ -9084,6 +9163,7 @@ static int hooked_pipe_flip_2pe(void *self, uint32_t a, void *res0, void *res1,
     }
     if ((g_flip_calls & 0xff) == 0)
         rbgpu_diag_set_num("fliprq_calls", g_flip_calls);
+    rbgpu_flipraw_note_call(a, self, res0, res1, flip, ret);   /* 3bnd-cb */
     return ret;
 }
 
@@ -9093,6 +9173,20 @@ static void rbgpu_arm_flip_probe_2pe(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("fliprq_on", g_flip_on ? 1 : 0);
     if (!g_flip_on)
         return;
+    rb_flipraw_init(&g_fr, 0u);
+    {
+        const mach_vm_address_t ncAddr =
+            patcher.solveSymbol(KernelPatcher::KernelID, "_ml_nofault_copy");
+        if (patcher.getError() != KernelPatcher::Error::NoError || ncAddr == 0) {
+            patcher.clearError();
+            g_fr_copy = nullptr;
+            rbgpu_log("3bnd-cb: could not resolve _ml_nofault_copy - RBFlipRaw stays off");
+        } else {
+            g_fr_copy = reinterpret_cast<t_rbFlipNoFaultCopy>(ncAddr);
+            g_fr.copy_ok = 1u;
+        }
+    }
+    rbgpu_diag_set_num("flipraw_copy", g_fr.copy_ok);
     KernelPatcher::RouteRequest fr(
         "__ZN27AMDRadeonX6000_AMDHWDisplay29getDisplayPipeTransactionFlipEjP16IOAccelResource2S1_17_eAMDSwapIntervalP14_AMD_PIPE_FLIPb42AMDAccelDisplayPipeTransactionPipeRotationS4_",
         hooked_pipe_flip_2pe, orig_pipe_flip_2pe);
@@ -11992,6 +12086,16 @@ static void rbgpu_modeallow_publish(void) {
     }
 }
 
+/* 3bnd-cb: RBFlipRaw, the flip record (src/common/rb_flipraw.h). The whole state is one
+ * blob of uint32s; the counters go beside it as numbers. Runs on the refresh thread. */
+static void rbgpu_flipraw_publish(void) {
+    rbgpu_publish_blob("RBFlipRaw", &g_fr, static_cast<uint32_t>(sizeof(g_fr)));
+    rbgpu_diag_set_num("flipraw_seq",    rb_flipraw_get64(g_fr.seq));
+    rbgpu_diag_set_num("flipraw_other",  rb_flipraw_get64(g_fr.other));
+    rbgpu_diag_set_num("flipraw_bad",    g_fr.bad_ptr);
+    rbgpu_diag_set_num("flipraw_nocopy", g_fr.nocopy);
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
@@ -12003,6 +12107,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RBGPU_PUB_MODELOG)) rbgpu_modelog_publish();   /* 3bnd-bg */
     if (want & (1u << RBGPU_PUB_MODEALLOW)) rbgpu_modeallow_publish();   /* 3bi */
     if (want & (1u << RBGPU_PUB_PIPESNAP))  rbgpu_pipesnap_publish();   /* 3bnd-bn */
+    if (want & (1u << RBGPU_PUB_FLIPRAW))   rbgpu_flipraw_publish();    /* 3bnd-cb */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
