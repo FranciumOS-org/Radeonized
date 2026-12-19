@@ -76576,3 +76576,23 @@ Static and read-only ioreg/log only. Boot began 01:19:11, macOS 26.7.3 (25G342).
 **Smallest plugin change:** none proven. No property write is justified until the fill source of the association fields is read (`ioPresentmentCreateAssociationMap`, `0x7ff815988726` to `0x7ff8159890fe`). Next static step: read that fill code and what it reads from each IOAccelerator / IOPresentmentClient service. Next live step (user's decision): boot-arg token `IOPresentment` to expose the `no match` lines.
 
 Scratch: `/private/tmp/claude-501/s/282919646139/scratchpad/iop_text.dis` (IOPresentment `__text` disassembly), `ioreg_all.txt`.
+
+## 3bnd-ce (2026-12-19): the association fill, read; the Belknap gate is the AGDC answer
+
+Static only (IOPresentment `__text`, unslid base `0x7ff815986000`; `otool -Iv` for stub names, `dyldcache.py` for the `__cfstring` table). No boot-args, no load, no rbpoke.
+
+**Proven, from disassembly:**
+- **Builder** `ioPresentmentCreateAssociationMap` (`0x7ff815988726`, frame `0x25c8`):
+  1. `IOConnectCallMethod` selector `0xa0000001`, then `0xa0000002`, on the AGDC user client. The `0xa0000002` call succeeds only if its return is 0 AND the 8-byte output at `-0x2510(%rbp)` is non-zero; then it stores that value through `-0x2558`. Otherwise the device is skipped.
+  2. Node enumeration through `ioPresentmentFindIOServiceMatch` for `IOAccelerator` and `IOPresentmentClient` (`0x7ff81598e6d1`). It uses `IOServiceGetMatchingServices`, `IORegistryEntryGetRegistryEntryID`, and reads `IOAccelIndex` with `IORegistryEntrySearchCFProperty(svc, "IOService", "IOAccelIndex", _, options=0)`. options=0 means the service itself only, no parents. If the key is absent, the running counter is used as the index.
+  3. It writes CFDictionary keys `IOAccelerator`, `IOFramebuffer`, `IOPresentmentClient`, `AppleGraphicsDeviceControl`, `IOAccelIndex` (CFNumber values) into the record. Each node is a 48-byte copy from `ioPresentmentGetNodeMap` (`0x7ff81598e97a`).
+- **Match** (`ioPresentmentMatch`, `0x7ff81598ae77`), as in 3bnd-cd: the flag-0 path needs entry regID == arg AND a companion field non-zero.
+- **Service enumeration gate:** the wrangler name check is `AppleGPUWrangler` (`IORegistryEntryGetName`).
+- **Plugin side:** the AGDC user client is Apple's `AppleGraphicsDeviceControlClient` on our `RembrandtGPUAGDC` (`src/plugin/rbgpu_agdc.cpp`). Our `filter()` answers only attributes 1, 0x980, 0x921 and 0x711 locally (`api` 0/2/3); everything else goes to Apple. So the attribute carried by selector `0xa0000002` decides whether our plugin or Apple answers.
+
+**Not proven:**
+- The attribute ID in the `0xa0000002` input struct, and so which AGDC answer fills the companion field. The input struct is at `-0x60(%rbp)` / `%r15` (not decoded).
+- Why Belknap returns zero there. Measured: AGDC `debug-gpus` lists all six framebuffers (3bnd-cd), so the zero is not a missing list entry.
+- Whether the Navi21 accelerator lacks `IOAccelIndex`. It was absent from the properties block printed (not exhaustive).
+
+**Smallest plugin change:** not determined. The candidate is an entry in `rbgpu_agdc.cpp` `filter()` answering the `0xa0000002` attribute for Belknap regIDs, with the value the laptop framebuffer gets. That needs the attribute ID first. Next static step: decode the `0xa0000002` input struct (`0x7ff815988836` through `0x7ff81598886b`) and the `0xa0000001` output at `-0x60`.
