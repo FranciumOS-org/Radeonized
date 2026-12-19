@@ -29,7 +29,8 @@
  *   R4 dw in the DPCS wedge band      -> WEDGE  (rb_dpg_in_wedge)
  *   R5 dw is AUX, *_INDEX, *_DATA     -> IO     (rb_poke_io_tbl, reads and writes)
  *   R6 read: dw in none of the pipe, DIG2/DP2, RBPipe1Snap or 3bu read table -> NOT_LISTED
- *   R7 write: dw not in the pipe, DIG2/DP2 or 3bu write table (DET1, COMPBUF) -> NOT_LISTED
+ *   R7 write: dw not in the pipe, DIG2/DP2 or write table (DET1, COMPBUF, and the 3bnv
+ *      display-hub GART context 0 dwords 0x3a19..0x3a1f) -> NOT_LISTED
  *   R8 write to display instance 0 (PHY0, DIG0, DP0, DOMAIN0, pipe 0) -> INST0
  *   R9 read with a nonzero value field -> READ_VAL
  *   R10 no live DAL object            -> NO_LIVE
@@ -115,8 +116,9 @@ static inline int rb_poke_is_inst0(uint32_t dw)
 }
 
 /* The write set: the pipe and DIG2/DP2 lists, the same two the DAL path uses, plus
- * the 3bu write table (DCHUBBUB_DET1_CTRL, DCHUBBUB_COMPBUF_CTRL). Pipe 0 is in none
- * of them: rb_poke_wr_tbl holds no instance-0 dword (hosttest T4). */
+ * the write table (DCHUBBUB_DET1_CTRL, DCHUBBUB_COMPBUF_CTRL, and 3bnv the seven
+ * DCN_VM_CONTEXT0 dwords). Pipe 0 is in none of them: rb_poke_wr_tbl holds no
+ * instance-0 dword (hosttest T4, T5). GCVM_CONTEXT0 is read-only (GC_RD). */
 static inline int rb_poke_write_listed(uint32_t dw)
 {
     return (rb_dig2_allowed(dw) || rb_pipe_allowed(dw) ||
@@ -124,7 +126,8 @@ static inline int rb_poke_write_listed(uint32_t dw)
 }
 
 /* The read set: the write set, the RBPipe1Snap list, and the 3bu read-only table
- * (pipe-0 HUBP/MPCC/CNVC/DSCL, DCHUBBUB_DET0..3, COMPBUF, ARB watermark, DCN_VM). */
+ * (pipe-0 HUBP/MPCC/CNVC/DSCL, DCHUBBUB_DET0..3, COMPBUF, ARB watermark, DCN_VM) and
+ * the graphics hub GCVM_CONTEXT0 dwords (poke_gen GC_RD, 3bnv). */
 static inline int rb_poke_read_listed(uint32_t dw)
 {
     return (rb_poke_write_listed(dw) || rb_poke_snap_listed(dw) ||
