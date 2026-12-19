@@ -47,6 +47,7 @@
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
 #include "rb_digfe.h"    /* 3bnd-ae: -rbgpudigfe DIG2 SYMCLKC and BE_CNTL at the same trigger */
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
+#include "rb_dnp0.h"      /* 3bnd-bk: -rbgpudalnopipe0, CC_DC_PIPE_DIS bit 0 ORed in */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
@@ -9898,6 +9899,12 @@ static rb_digfe_t g_digfe    = {};
 static bool     g_tps3_on    = false;
 static rb_tps3_t g_tps3      = {};
 static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
+
+// 3bnd-bk: -rbgpudalnopipe0. ORs bit 0 (pipe 0 harvested) into the DAL's read of
+// CC_DC_PIPE_DIS, dword 0x358a (rb_dnp0.h). Read only; the hook only stages.
+static bool     g_dnp0_on    = false;
+static rb_dnp0_t g_dnp0      = {};
+static rb_dnp0_t g_dnp0_pub  = {};     // the state at the last publish
 // 3bnd-ac: PHY snapshots (read-only) around the DMCUB phyid-2 transmitter commands.
 // Armed by -rbgpudaldig2 and not -rbgpunophysnap. Walks need -rbgpudmubwin.
 static bool     g_physnap_on = false;
@@ -10755,6 +10762,38 @@ static uint32_t rbgpu_tps3_out(uint32_t reg, uint32_t wire, uint32_t out) {
                   g_tps3.last_addr, wire, out & ~(wire ^ mod));
     rbgpu_tps3_publish_if_due();
     return out & ~(wire ^ mod);
+}
+
+static void rbgpu_dnp0_publish(void) {
+    rbgpu_diag_set_num("dnp0_armed",     g_dnp0_on ? 1u : 0u);
+    rbgpu_diag_set_num("dnp0_reads",     g_dnp0.reads);
+    rbgpu_diag_set_num("dnp0_changed",   g_dnp0.changed);
+    rbgpu_diag_set_num("dnp0_last_orig", g_dnp0.last_orig);
+    rbgpu_diag_set_num("dnp0_last_sent", g_dnp0.last_sent);
+    g_dnp0_pub = g_dnp0;
+}
+
+static void rbgpu_dnp0_publish_if_due(void) {
+    const bool ev = g_dnp0.reads != g_dnp0_pub.reads &&
+                    (g_dnp0.reads <= 8u || (g_dnp0.reads % 256u) == 0u);
+    if (ev)
+        rbgpu_dnp0_publish();
+}
+
+// 3bnd-bk: `out` is what the DAL receives for `reg`. Dword 0x358a only.
+static uint32_t rbgpu_dnp0_out(uint32_t reg, uint32_t out) {
+    if (!g_dnp0_on || g_dal_enc == RB_DCN_ENC_NONE)
+        return out;
+    if (g_dal_enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
+        return out;
+    const uint32_t dw = (g_dal_enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
+    const uint32_t readsBefore = g_dnp0.reads;
+    const uint32_t res = rb_dnp0_read(&g_dnp0, 1, dw, out);
+    if (g_dnp0.reads != readsBefore && g_dnp0.reads <= 4u)
+        rbgpu_log("3bnd-bk: DAL read CC_DC_PIPE_DIS (%#x): returned %#x, sent %#x",
+                  reg, out, res);
+    rbgpu_dnp0_publish_if_due();
+    return res;
 }
 
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
@@ -11788,7 +11827,7 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     rbgpu_daw_note_rvr(reg, v);
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
-    return rbgpu_tps3_out(reg, v, v);                                    /* 3bnd-aa */
+    return rbgpu_dnp0_out(reg, rbgpu_tps3_out(reg, v, v));              /* 3bnd-bk, 3bnd-aa */
 }
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
@@ -11805,7 +11844,7 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
     const uint32_t canOut = rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
-    return rbgpu_tps3_out(reg, v, canOut);                    /* 3bnd-aa */
+    return rbgpu_dnp0_out(reg, rbgpu_tps3_out(reg, v, canOut));  /* 3bnd-bk, 3bnd-aa */
 }
 static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {
     const uint32_t hwReg = rbgpu_dpg_remap_read(reg);
@@ -14873,6 +14912,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         g_dal_dmub = false;                                        /* 3bnd-d */
         g_dal_dig2 = false;                                        /* 3bnd-r */
         g_dal_pipe = false;                                        /* 3bnd-t */
+        g_dnp0_on = false;                                         /* 3bnd-bk */
         g_dmubw_on = false;                                        /* 3bnd-o */
         g_dmubopt_on = false;                                      /* 3bnd-bb */
         g_dal_remap = false;
@@ -16228,6 +16268,12 @@ void RGPU::init() {
     rbgpu_tps3_publish();
     rbgpu_log("3bnd-aa: TPS4 hidden from the DAL on DP_MAX_DOWNSPREAD (0x003, 0x2203) %s "
               "(-rbgpudaltps3; needs -rbgpudaldig2 and rbgpudalenc=)", g_tps3_on ? "ARMED" : "off");
+    g_dnp0_on = (g_dal_on && g_dal_enc != 0 && checkKernelArgument("-rbgpudalnopipe0")) ? true : false;  /* 3bnd-bk */
+    rbgpu_dnp0_publish();
+    if (checkKernelArgument("-rbgpudalnopipe0") && !g_dnp0_on)
+        rbgpu_log("3bnd-bk: -rbgpudalnopipe0 REFUSED - it needs -rbgpudal and rbgpudalenc=");
+    rbgpu_log("3bnd-bk: CC_DC_PIPE_DIS (0x358a) bit 0 ORed into the DAL's read %s "
+              "(-rbgpudalnopipe0; needs -rbgpudal and rbgpudalenc=)", g_dnp0_on ? "ARMED" : "off");
     g_physnap_on = (g_dal_dig2 && g_dal_enc != 0 && !checkKernelArgument("-rbgpunophysnap")) ? true : false;  /* 3bnd-ac */
     g_physnap_extra_on = (g_physnap_on && checkKernelArgument("-rbgpuphyregs")) ? true : false;  /* 3bnd-ad */
     rbgpu_physnap_diag();

@@ -76157,3 +76157,28 @@ Log decoder note: with arg 0xcc the pointer is IOFBDisplayModeDescription; the t
 ## 3bnd-bj: monitor listed by macOS; dark because DAL uses pipe 0 (2026-12-18)
 With -rbgpumodeallow (plugin DED3D533): modeallow_refused=changed=1282, System Settings lists MSI MP2412C (twice, 1280x720, on Belknap@0 and @1), link trained 2 lanes and stayed up, DP2_DP_VID_STREAM_CNTL=0x10001, sink status 0x205=0. User: monitor no reaction.
 RBDIG2Drop (logs/boot-modeallow-peer.txt): DAL programs pipe 0 blocks for the external 720p (DPG0_DPG_DIMENSIONS 0x050002d0, DSCL0, FMT0, MPCC0, ODM0, DPP, CNVC) and DIG2_DIG_FE_CNTL source is OTG0; all panel-walled. Inferred: DAL must be made to start at pipe 1, e.g. by reporting pipe 0 fused in CC_DC_PIPE_DIS (dword 0x358a).
+
+## 3bnd-bk: -rbgpudalnopipe0 (CC_DC_PIPE_DIS bit 0 OR); the fuse does not skip pipe 0 on the chip's path (2026-12-18, not loaded)
+
+**Question.** Does Apple's DAL, given CC_DC_PIPE_DIS (dword 0x358a) with bit 0 set, build its pool from pipes 1..3? Static pass first (build/re/fb.dis; the constructors are unnamed, so names come from the DAL's own strings).
+
+**Where the DAL reads it (three sites, nothing else).** `movl $0x358a,%esi` before `callq c064735`, the read helper whose debug string is `read_pipe_fuses`:
+- **c020a94, dcn30_resource_construct** (its own string "Unexpected fuse recipe for navi2x"). Mask `& 0x3f` must be 0 or 0x3e; anything else logs an assert and is forced to 0x3e. The fused count (N minus the set bits among the first N) is stored only to global 0xc20edb8, which has no other reader in fb.dis. Creation is dense for 0..N-1, N read from the object at +0x2a8, which the fuse does not change. **Bit 0 changes nothing here.**
+- **c0b2af0, dcn21_resource_construct.** The return value is discarded. **No effect.**
+- **c108c1c, dcn10_resource_construct.** Mask `& 0xf`; `btl %r15d` skips each fused instance and passes the real instance index to the create calls. **Bit 0 would skip instance 0 (HUBP/DPP/OPP/MPCC).** This is the only constructor that does what 3bnd-bj assumed.
+
+**Which constructor runs.** Dispatcher c007305 is a 16-way jump table on edx, called from c052d97 with edx = object+0x50 (the source of that field is not traced; this is the open point). Case map: 10, 11 = dcn10 (c108bd9); 13 = dcn21; 14 = dcn30; 15 = dcn302 (c06cc0f, `dal/dcn302/dcn302_resource.c`). The plugin's remap is built on the dcn302 premise, so 15 is the likely case.
+
+**dcn302 constructor (c06cc0f): no fuse read.** No `$0x358a` in the function, no call to the read helper. Pipe count is a constant (`movq %rcx,0x2a8`), and the pipes are created densely 0..3. On that path the read hook is never called, so the dial is inert, and the 3bnd-bj inference (fuse -> start at pipe 1) does not hold for dcn21, dcn30 or dcn302. Only dcn10 honours the mask.
+
+**Minimal correct alternative (not implemented).** Change the chip constructor's pipe loop so it creates instances 1..3 (or add the fuse read to dcn302). That means routing or patching c06cc0f, which is unnamed: rule 1 refuses it. It needs your decision: a byte patch at a prologue checked by hand (rule 2, one RouteRequest), or a route through a different named symbol. I did not implement it.
+
+**Code (what was built).** `src/common/rb_dnp0.h` (pure; dword 0x358a only; bit 0 ORed; no write). Hook in `hooked_dal_rvr` and `hooked_dal_hwr_2pj`, last in the chain after the 3bnd-aa TPS4 step; dword decode as in tps3 (byte enc `>>2`, unaligned refused). Gate `g_dal_on && g_dal_enc != 0 && -rbgpudalnopipe0`, refused with a log otherwise, and cleared in the refuse path beside `g_dal_pipe`. Counters: `dnp0_armed`, `dnp0_reads`, `dnp0_changed`, `dnp0_last_orig`, `dnp0_last_sent`. The hook only stages.
+
+**Checks.** `make hosttest` rc 0 (`dnp0: passed`). Break-it (OR removed in a scratch copy): 5 FAIL lines, rc 1; clean control rc 0. `make plugin` rc 0, 45 warnings (same as 3bi), none on the new lines. `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, 377 lines, no unresolved symbol, no IOGraphicsFamily. Plugin UUID `1CE6CE13-3E71-360B-97C0-4AFEF3D6E013` (build/out, dev build: never hand out). Not loaded.
+
+**Prefix check (rule 30).** `-rbgpudalnopipe0` is not a prefix of, nor prefixed by, any other `-rbgpu` token except the umbrella `-rbgpudal` (and `-rbgpu`), which the exact-length boot-arg parse does not match.
+
+**Pipe allow list.** `rb_pipe_allow.h` lists OTG1..3, DPPCLK1..3, DOMAIN1..3, HUBP1..3, VTG1 and MPC_OUT2_MUX, and `pipe_test` checks pipe 0, OTG0 and DOMAIN0 are out. Not re-audited against a full pipe-1 write list in this step. Unchanged.
+
+**Not measured.** Nothing booted. Read `dnp0_armed` and `dnp0_reads` on the next armed boot with `-rbgpudal -rbgpudalenc=dword -rbgpudalnopipe0`. `dnp0_reads` = 0 is a result, not an empty log (rule 14): it says the DAL never reads 0x358a on this path, which is the prediction above. A count above 0 means the dispatch input is 13, 14 or 10/11, and then `dnp0_last_orig` shows the value the DAL saw.
