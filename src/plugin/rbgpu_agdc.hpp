@@ -2,6 +2,12 @@
 #define RBGPU_AGDC_HPP
 #include <Headers/kern_patcher.hpp>
 #include <IOKit/IOService.h>
+
+// 3bnd-ck: AppleGPUWrangler reply recorder (src/common/rb_wrangler.h). rbgpu_wrangler_arm
+// is called once at plugin start; the publish and diag run on the refresh thread.
+void rbgpu_wrangler_arm(bool);
+void rbgpu_wrangler_publish(void);
+void rbgpu_wrangler_diag(void);
 void rbgpu_agdc_load(KernelPatcher &, size_t, mach_vm_address_t, size_t);
 void rbgpu_agdc_framebuffer(IOService *);
 

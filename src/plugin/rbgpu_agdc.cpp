@@ -6,11 +6,17 @@
 #include "RembrandtGPUPeer.hpp"
 #include "rb_agdc.h"
 #include "rb_otg.h"
+#include "rb_wrangler.h"   /* 3bnd-ck: AppleGPUWrangler reply recorder (pure logic) */
 #include <Headers/kern_util.hpp>
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/c++/OSDictionary.h>
 #include <kern/clock.h>
+
+// 3bnd-ck: publish requests are a bit set (RembrandtGPUPeer.cpp); the blob publisher
+// runs on the refresh thread only (kern_start.cpp rbgpu_pub_run).
+extern void rbgpu_pub_request(uint32_t id);
+bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);
 
 namespace {
 constexpr size_t objectSize=0x110, tableBytes=0x8b8, metaTableBytes=0xe8;
@@ -83,6 +89,14 @@ McCtor mcCtor;
 Pre pre;
 Post post;
 Filter originalFilter;
+
+// 3bnd-ck: the AppleGPUWrangler reply recorder. wrWant is set at plugin start
+// (-rbgpudalbind and not -rbgpunowranglerlog). wrOn is set only once the route on
+// filtered_doDeviceAttribute is in place. The state is written by the hook under a
+// try-lock and a seqlock (rb_wrangler.h) and published from the refresh thread.
+rb_wr_state_t wr;
+uint32_t wrBlob[RB_WR_BLOB_DW];
+bool wrWant=false, wrOn=false;
 
 void refuse(unsigned code,const char *reason) {
     rbgpu_diag_set_num("agdc_error",code);
@@ -408,8 +422,38 @@ IOReturn vendor(void *,unsigned attr,unsigned long *,unsigned long inSize,
     return result==0 ? kIOReturnSuccess : kIOReturnBadArgument;
 }
 
+// 3bnd-ck: one capture of the reply Apple's filter just wrote. Runs in the hook, so it
+// only takes the try-lock, copies at most the caller's capacity and the slot maximum
+// from `out` (a kernel pointer, checked), and requests the publish. Never waits.
+void wrangler_capture(int slot,unsigned api,unsigned long inSize,void *out,
+                      unsigned long cap,unsigned long *outSize,IOReturn rc) {
+    if (!rb_wr_begin(&wr))
+        return;
+    const uint64_t len=outSize ? *outSize : 0;
+    const uint64_t p=reinterpret_cast<uintptr_t>(out);
+    uint32_t cut=0, copied=0, badptr=0;
+    const uint32_t n=rb_wr_copy_len(len,cap,slot,&cut);
+    if (n) {
+        if (rb_wr_ptr_ok(p,n)) {
+            memcpy(wr.bytes[slot],out,n);
+            copied=n;
+        } else {
+            badptr=1;
+        }
+    }
+    rb_wr_commit(&wr,slot,static_cast<uint32_t>(rc),api,static_cast<uint32_t>(inSize),
+                 static_cast<uint32_t>(cap),static_cast<uint32_t>(len),copied,cut,badptr,
+                 static_cast<uint32_t>(p>>32));
+    rb_wr_end(&wr);
+    rbgpu_pub_request(RB_WR_PUB_BIT);   /* 3bnd-af: the refresh publishes; never here */
+}
+
 IOReturn filter(void *self,unsigned api,unsigned attr,void *in,
                 unsigned long inSize,void *out,unsigned long *outSize,void *state) {
+    // 3bnd-ck: the recorder reads the caller's capacity BEFORE Apple writes *outSize.
+    const int wslot=wrOn ? rb_wr_slot_of(attr) : -1;
+    const unsigned long wcap=(wslot>=0 && outSize) ? *outSize : 0;
+    if (wrOn) rb_wr_call(&wr);
     // Attribute 1 normally enters the global AGDCPlugin table. Only this
     // service answers it locally. ALL other services/attributes use Apple.
     // newUserClient and authorizeTask remain Apple's unchanged code.
@@ -425,6 +469,8 @@ IOReturn filter(void *self,unsigned api,unsigned attr,void *in,
         ? vendor(self,attr,static_cast<unsigned long *>(in),inSize,
                       static_cast<unsigned long *>(out),outSize,nullptr)
         : originalFilter(self,api,attr,in,inSize,out,outSize,state);
+    if (wslot>=0)
+        wrangler_capture(wslot,api,inSize,out,wcap,outSize,result);
     if (mine) {
         // Record AFTER Apple's filter as well: a request can fail there
         // without ever reaching our vendor callback. No buffers/pointers logged.
@@ -672,13 +718,89 @@ void run(thread_call_param_t,thread_call_param_t) {
 }
 } // namespace
 
+// 3bnd-ck: the AppleGPUWrangler reply recorder. Armed at plugin start (kern_start init),
+// before any kext callback, so the flag is settled when the AGDC kext loads.
+void rbgpu_wrangler_arm(bool want) {
+    wrWant=want;
+    rb_wr_set_route(&wr, want ? RB_WR_ROUTE_WAIT : RB_WR_ROUTE_OFF);
+}
+
+// 3bnd-ck: the recorder's own route, used when the AGDC bridge is not armed (no
+// -rbgpuagdc). The same function and RouteRequest the bridge would use (rule 3: one
+// RouteRequest per function), the measured prologue 55 48 89 e5 41 57 41 56 (rule 2),
+// and nothing else: no class, vtable or service is created. Called from the AGDC
+// kext-load callback. AppleGPUWrangler is an AGDC subclass, so it is opened only after
+// this kext has loaded (3bnd-ck: SystemKernelExtensions.kc, com.apple.AppleGraphicsDeviceControl).
+void rbgpu_wrangler_load(KernelPatcher &p,size_t id,mach_vm_address_t base,size_t size) {
+    if (!wrWant) {
+        rb_wr_set_route(&wr,RB_WR_ROUTE_OFF);
+        return;
+    }
+    static const char fname[]=
+        "__ZN26AppleGraphicsDeviceControl26filtered_doDeviceAttributeENS_19agdc_filtered_api_tEjPmmS1_S1_P17AGDCClientState_t";
+    const auto fn=solve(p,id,fname,base,size,"wr_fn");
+    if (!fn) {
+        rb_wr_set_route(&wr,RB_WR_ROUTE_NOSYM);
+        rbgpu_log("3bnd-ck: filtered_doDeviceAttribute did not resolve; recorder not routed");
+        return;
+    }
+    const uint8_t prologue[]={0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56};
+    if (memcmp(reinterpret_cast<void *>(fn),prologue,sizeof prologue)) {
+        rb_wr_set_route(&wr,RB_WR_ROUTE_PROLOGUE);
+        rbgpu_log("3bnd-ck: prologue mismatch at filtered_doDeviceAttribute; recorder not routed");
+        return;
+    }
+    KernelPatcher::RouteRequest route(fname,filter,originalFilter);
+    if (!p.routeMultiple(id,&route,1,base,size)) {
+        p.clearError();
+        rb_wr_set_route(&wr,RB_WR_ROUTE_FAILED);
+        rbgpu_log("3bnd-ck: routeMultiple refused on filtered_doDeviceAttribute; recorder not routed");
+        return;
+    }
+    wrOn=true;
+    rb_wr_set_route(&wr,RB_WR_ROUTE_ON);
+    rbgpu_log("3bnd-ck: AppleGPUWrangler reply recorder ROUTED on filtered_doDeviceAttribute");
+}
+
+// 3bnd-ck: refresh thread only (kern_start rbgpu_pub_run). A torn copy publishes nothing.
+void rbgpu_wrangler_publish(void) {
+    const uint32_t n=rb_wr_snapshot(&wr,wrBlob,RB_WR_BLOB_DW);
+    if (!n) {
+        rbgpu_diag_set_num("wr_torn",1);
+        return;
+    }
+    rbgpu_publish_blob("RBWrangler",wrBlob,n*(uint32_t)sizeof(uint32_t));
+}
+
+// 3bnd-ck: every refresh, so an empty blob is explained by these counters (rule 14).
+void rbgpu_wrangler_diag(void) {
+    rbgpu_diag_set_num("wr_route",    wr.route);
+    rbgpu_diag_set_num("wr_calls",    wr.calls);
+    rbgpu_diag_set_num("wr_dropped",  wr.dropped);
+    rbgpu_diag_set_num("wr_hit_a",    wr.s[0].hits);
+    rbgpu_diag_set_num("wr_hit_b",    wr.s[1].hits);
+    rbgpu_diag_set_num("wr_rc_a",     wr.s[0].rc);
+    rbgpu_diag_set_num("wr_rc_b",     wr.s[1].rc);
+    rbgpu_diag_set_num("wr_len_a",    wr.s[0].len);
+    rbgpu_diag_set_num("wr_len_b",    wr.s[1].len);
+    rbgpu_diag_set_num("wr_cap_b",    wr.s[1].cap);
+    rbgpu_diag_set_num("wr_copied_b", wr.s[1].copied);
+    rbgpu_diag_set_num("wr_cut_b",    wr.s[1].cut);
+    rbgpu_diag_set_num("wr_badptr",   wr.s[0].badptr + wr.s[1].badptr);
+    rbgpu_diag_set_num("wr_outhi_b",  wr.s[1].outhi);
+}
+
 void rbgpu_agdc_load(KernelPatcher &p,size_t id,mach_vm_address_t base,size_t size) {
     rbgpu_diag_set_num("agdc_on",rbgpu_arg("-rbgpuagdc") ? 1 : 0);
     // 2rh, rule 14: seed the verdict so an ABSENT agdc_tim_err is impossible.
     // 9 means sampleTiming() was never reached at all, which is exactly what
     // boot 157 could not distinguish from a full diag table.
     if (rbgpu_arg("-rbgpuagdc")) rbgpu_diag_set_num("agdc_tim_err",9);
-    if (!rbgpu_arg("-rbgpuagdc")) return;
+    if (!rbgpu_arg("-rbgpuagdc")) {
+        rbgpu_wrangler_load(p,id,base,size);   /* 3bnd-ck: recorder only */
+        return;
+    }
+    if (wrWant) rb_wr_set_route(&wr,RB_WR_ROUTE_AGDC_PEND);
     rbgpu_diag_set_num("agdc_error",0);
     rbgpu_diag_set_num("agdc_base",base);
     rbgpu_diag_set_num("agdc_size",size);
@@ -749,6 +871,10 @@ void rbgpu_agdc_load(KernelPatcher &p,size_t id,mach_vm_address_t base,size_t si
         p.clearError(); refuse(4,"filtered route failed"); return;
     }
     armed=true;
+    if (wrWant) {   /* 3bnd-ck: the bridge's route is the recorder's route (one route, rule 3) */
+        wrOn=true;
+        rb_wr_set_route(&wr,RB_WR_ROUTE_AGDC);
+    }
     rbgpu_diag_set_num("agdc_stage",30);
     rbgpu_diag_set_num("agdc_filter_routed",1);
     rbgpu_diag_set_str("agdc_say","ARMED: waiting for AppleGPUWrangler");
