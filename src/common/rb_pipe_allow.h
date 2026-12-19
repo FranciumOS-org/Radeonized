@@ -4,7 +4,8 @@
  * Per-instance registers of display pipes 1..3 of DCN 3.1.2 (instance 0
  * is the internal panel and is never listed), the DOMAIN1..3 power gates,
  * and the DCCG clock registers of OTG1..3, DP DTO 1..3, DPPCLK1..3 and
- * SYMCLKC. As ABSOLUTE BAR5 dword addresses (base[BASE_IDX] + offset).
+ * SYMCLKC, and DC_IP_REQUEST_CNTL (3bnd-bq). As ABSOLUTE BAR5 dword
+ * addresses (base[BASE_IDX] + offset).
  * Source: third_party/linux-ref/dcn_3_1_2_offset.h
  * Segment bases: 0=0x0012, 1=0x00c0, 2=0x34c0, 3=0x9000, 4=0x2403c00
  * Entries that the existing source walls cover are left out (see the
@@ -15,7 +16,7 @@
 
 #include <stdint.h>
 
-#define RB_PIPE_ALLOW_COUNT 2125u
+#define RB_PIPE_ALLOW_COUNT 2126u
 #define RB_PIPE_ALLOW_LO    0x0144u
 #define RB_PIPE_ALLOW_HI    0x95d4u
 
@@ -43,6 +44,7 @@ static const uint32_t rb_pipe_allow_tbl[RB_PIPE_ALLOW_COUNT] = {
     0x3545u, /* DOMAIN2_PG_STATUS (BASE_IDX 2) */
     0x3546u, /* DOMAIN3_PG_CONFIG (BASE_IDX 2) */
     0x3547u, /* DOMAIN3_PG_STATUS (BASE_IDX 2) */
+    0x3553u, /* DC_IP_REQUEST_CNTL (BASE_IDX 2) */
     0x3617u, /* OTG1_INTERRUPT_DEST (BASE_IDX 2) */
     0x3618u, /* OTG2_INTERRUPT_DEST (BASE_IDX 2) */
     0x3619u, /* OTG3_INTERRUPT_DEST (BASE_IDX 2) */

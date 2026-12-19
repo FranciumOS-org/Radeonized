@@ -34,7 +34,7 @@ static void case_table(void) {
     uint32_t i;
     static const uint32_t unsorted[4] = { 0x0144u, 0x0146u, 0x0145u, 0x0147u };
     static const uint32_t dup[3]      = { 0x0144u, 0x0144u, 0x0145u };
-    ck(RB_PIPE_ALLOW_COUNT == 2125u, "pipe allowlist count is 2125 (2104 + OTG1 H/V + 15 update locks)");
+    ck(RB_PIPE_ALLOW_COUNT == 2126u, "pipe allowlist count is 2126 (2104 + OTG1 H/V + 15 update locks + DC_IP_REQUEST_CNTL)");
     ck(rb_pipe_allow_tbl[0] == RB_PIPE_ALLOW_LO, "LO is the first entry");
     ck(rb_pipe_allow_tbl[RB_PIPE_ALLOW_COUNT - 1u] == RB_PIPE_ALLOW_HI, "HI is the last entry");
     ck(rb_pipe_allow_sorted(rb_pipe_allow_tbl, RB_PIPE_ALLOW_COUNT) == 1,
@@ -63,6 +63,10 @@ static void case_membership(void) {
     ck(rb_pipe_allowed(0x39eeu) == 1, "VTG1_CONTROL is in");
     ck(rb_pipe_allowed(0x9588u) == 1, "MPC_OUT2_MUX is in");
 
+    /* 3bnd-bq: DC_IP_REQUEST_CNTL (3.1.2 dword 0x3553) ungates DOMAIN1. It is in the table;
+     * its 3.0.2 source dword 0x3572 is not (the remap supplies the 3.1.2 one). */
+    ck(rb_pipe_allowed(0x3553u) == 1, "DC_IP_REQUEST_CNTL is in (3bnd-bq)");
+    ck(rb_pipe_allowed(0x3572u) == 0, "DC_IP_REQUEST_CNTL 3.0.2 dword is not a table entry");
     /* DOMAIN0 is the panel's pipe. A power-gate write must never reach it. */
     ck(rb_pipe_allowed(0x3540u) == 0, "DOMAIN0_PG_CONFIG is out (the panel)");
     ck(rb_pipe_allowed(0x3541u) == 0, "DOMAIN0_PG_STATUS is out (the panel)");
@@ -265,6 +269,20 @@ static void case_arm(void) {
 }
 
 /* ---- waits -------------------------------------------------------------- */
+/* 3bnd-bq: the DC_IP_REQUEST_CNTL route. DAL writes 3.0.2 dword 0x3572 (DWORD units).
+ * With -rbgpudalremap the write is REDIRECTed to 3.1.2 0x3553 under the DIG2 route with
+ * the pipe arm; without the pipe arm it is DROPped as before. DOMAIN0 stays out. */
+static void case_dc_ip_request(void) {
+    uint32_t out = 0u, wr = RB_DAW_WALL_NONE;
+    ck(rb_daw_decide_ext(0x3572u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 1, &out, &wr) == RB_DAW_DEC_REDIRECT,
+       "DC_IP_REQUEST_CNTL write redirects under -rbgpudalpipe");
+    ck(out == 0x3553u, "DC_IP_REQUEST_CNTL redirected to 3.1.2 0x3553");
+    ck(rb_daw_decide_ext(0x3572u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 0, 1, &out, &wr) == RB_DAW_DEC_DROP,
+       "DC_IP_REQUEST_CNTL dropped without the pipe arm (as before)");
+    ck(rb_daw_decide_ext(0x3540u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &out, &wr) == RB_DAW_DEC_DROP,
+       "DOMAIN0_PG_CONFIG stays out under the pipe arm");
+}
+
 static void case_waits(void) {
     uint32_t dw = 0xdeadu;
     ck(rb_daw_should_wait_ext(0x3b81u, RB_DCN_ENC_DWORD, 0, 0, 0, 1, 1, 0, &dw) == 1,
@@ -292,6 +310,7 @@ int pipe_tests(void) {
     case_arm();
     case_otg_wall();
     case_waits();
+    case_dc_ip_request();
     printf("pipe: %s (%d failures)\n", fails == before ? "ok" : "FAILED", fails - before);
     return fails - before;
 }
