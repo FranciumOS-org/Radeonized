@@ -76182,3 +76182,23 @@ RBDIG2Drop (logs/boot-modeallow-peer.txt): DAL programs pipe 0 blocks for the ex
 **Pipe allow list.** `rb_pipe_allow.h` lists OTG1..3, DPPCLK1..3, DOMAIN1..3, HUBP1..3, VTG1 and MPC_OUT2_MUX, and `pipe_test` checks pipe 0, OTG0 and DOMAIN0 are out. Not re-audited against a full pipe-1 write list in this step. Unchanged.
 
 **Not measured.** Nothing booted. Read `dnp0_armed` and `dnp0_reads` on the next armed boot with `-rbgpudal -rbgpudalenc=dword -rbgpudalnopipe0`. `dnp0_reads` = 0 is a result, not an empty log (rule 14): it says the DAL never reads 0x358a on this path, which is the prediction above. A count above 0 means the dispatch input is 13, 14 or 10/11, and then `dnp0_last_orig` shows the value the DAL saw.
+
+## 3bnd-bl: no pipe-0 skip built (no safe patch located); pipe-1 audit of RBDIG2Drop (2026-12-18, not loaded)
+
+**Pipe-0 skip: not built, src/ unchanged.** Why:
+- dcn302 constructor c06cc0f creates pipes densely 0..N-1 in loop c06d12d..c06d1db. N is read from obj+0x2a8 (constant 4 on this path). Each pipe is a 0x2b0 object stored at obj+0x30+8*i, plus a 0x12d60 object at obj+0xc0+8*i. r15 (stride 0x540) and r12 (stride 0x1fc) start at index 0 and step per pipe.
+- The obvious 3-byte edit at the loop start (`xorl %r13d,%r13d` at c06d12d to `incl %r13d`) leaves pool slot 0 NULL and mis-strides r15/r12, while DAL still counts 4 pipes. A NULL pipe slot is a panic path. Not safe.
+- The stream-to-pipe acquire function is NOT located. Field 0x2a8 is read at 744 sites and obj+0x30(,idx,8) at 52 sites in build/re/fb.dis. Next step: find the reader of obj+0x30 that tests a free flag over 0..N-1, and patch its start index (not the constructor).
+- Counters npz_* not added (no patch to count).
+
+**Pipe-1 audit (logs/boot-modeallow-peer.txt: 3074 drops, 350 distinct).** Decoder: scratchpad drop.py; mapping: scratchpad pipe1map.py (neither committed). Each pipe-0 drop checked against its pipe-1 counterpart in src/common/rb_pipe_allow.h:
+- Pipe-1 counterpart already passes: MPCC1 (+OGAM1), MPC_OUT1_MUX, DPP_TOP1, DPG1, FMT1, CNVC_CFG1, CNVC_CUR1, CM1, DSCL1, OPP_PIPE1, OPPBUF1, ODM1, CUR1 VUPDATE_LOCK_SET1, VTG1_CONTROL, DOMAIN1.
+- Pipe-1 counterpart walled, kept walled: ABM1 (10 names: DC_ABM1_* and BL1_PWM_*; backlight PWM family, panel backlight). HPD1_DC_HPD_INT_CONTROL (interrupt control block, not pipe-owned).
+- Not pipe-indexed, no change: AZF0ENDPOINT0..5 (audio endpoints), DP_AUX1/3/4 (AUX channels; AUX2 has its own arm).
+- Global/shared, left walled: DCHUBBUB (26), DCN_VM_*, VGA and D1..D6VGA, DC_GPIO_*/DC_GENERIC*, MMHUBBUB, DCCG_AUDIO_*, DCPG, DIO, DOMAIN16..18, PHY_AUX_CNTL, DIG1/3/4, FMON, SURFACE_CHECK*, HPD2..4, DP and VPG2/AFMT2 not listed here (see next).
+- Unnamed in the header (96 drops, e.g. 0x9f7f..0x9fdd, 0x9598..0x959f, 0x1120..0x118f): not mapped, left walled.
+- DIG2 side, not pipe-indexed: VPG2_* (4 names) and AFMT2_* (6 names) were dropped. rb_dig2_allow.h admits only DIG2_*/DP2_* (DIG2_AFMT_CNTL is in; the VPG2/AFMT2 peers are not). Candidate for an allowlist addition; NOT added here (the generator, the 130-entry count in dig2_test.c, and the wall check need a decision).
+
+**Checks.** `make hosttest` rc 0, no FAIL. `make plugin` rc 0. `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, no unresolved symbol. Plugin UUID 1CE6CE13-3E71-360B-97C0-4AFEF3D6E013 (unchanged from 3bnd-bk; build/out dev build, never hand out). Not loaded.
+
+**Not measured.** Nothing booted.
