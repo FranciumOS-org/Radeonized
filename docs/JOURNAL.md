@@ -76484,3 +76484,9 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 - SW_MODE tried at 1280x720: 0x9b/0x9a (64KB_R_X/D_X) closest (large areas coherent), 0x99 (S_X) more black, 0x8a (64KB_D) worst. None readable.
 - **Unproven:** the fixed 8x8 black notches look like DCC: a compressed surface scanned without metadata. Next: find where the accelerator chooses tiling/DCC for this display surface and force linear (matches what DAL programs) or no DCC.
 - Fix needed either way: translate HUBP1 high word 1 -> 0xF4 in the plugin.
+
+## 3bnd-by (2026-12-18, boot with -rbgpumtlkoff): the Metal patcher is not why the MSI desktop is tiled
+
+- With the kernel Metal patcher off (mtlk_stage=0, armed=1) 0xF4_08380000 still is not linear (0x80 = noise); 0x9b shows recognizable window content, same notch/hole pattern. 3bnd-bx guess disproven.
+- macOS lists three displays: built-in, MSI at x=1920 and MSI at x=3200 (both 1280x720).
+- Next: stop guessing SW_MODE. Read the surface memory (BAR0 covers VRAM +0x08380000) and compare with a CoreGraphics capture of that display to derive layout and see whether holes are DCC-compressed blocks.
