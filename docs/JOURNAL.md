@@ -76474,3 +76474,13 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 - START/END units (page number or address) are unknown.
 
 **Next, user decides.** On the next armed boot (`-rbgpudalpoke -rbgpudalpipe rbgpudalenc=...`), read before any write: `rbpoke r GCVM_CONTEXT0_CNTL GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32 GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32 DCN_VM_CONTEXT0_CNTL DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32 DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32`. Then program DCN_VM_CONTEXT0 from the GCVM values, with a readback of each write.
+
+## 3bnd-bx (2026-12-18, boot 718): the MSI's own desktop is at MC 0xF4_08380000, tiled
+
+- DAL programs HUBP1 0x1_08380000 (same on boots 717 and 718), linear, pitch 768, 720x576, and did not rewrite HUBP1 on later Settings changes.
+- **Proven by observation:** scanning 0xF4_08380000 shows live MSI-desktop content (a Safari window moved there changed the picture; window buttons visible). So the low dword is the VRAM offset; the 0x1_ high word is not a GART VA (GCVM context0 = 0xFF_BFA00000..0xFF_FFE00000, DCN_VM context0 all zero).
+- HUBP DCSURF_ADDR_CONFIG field layout differs from GC GB_ADDR_CONFIG: 0x242 -> 0x21002.
+- Tiled scanout needs DCHUBP_REQ_SIZE_CONFIG swath height 8 (0x055d0303); with 1 line it underflows or shows black.
+- SW_MODE tried at 1280x720: 0x9b/0x9a (64KB_R_X/D_X) closest (large areas coherent), 0x99 (S_X) more black, 0x8a (64KB_D) worst. None readable.
+- **Unproven:** the fixed 8x8 black notches look like DCC: a compressed surface scanned without metadata. Next: find where the accelerator chooses tiling/DCC for this display surface and force linear (matches what DAL programs) or no DCC.
+- Fix needed either way: translate HUBP1 high word 1 -> 0xF4 in the plugin.
