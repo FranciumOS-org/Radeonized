@@ -76548,3 +76548,31 @@ NOT DONE: no decoder script for RBFlipRaw yet. Layout: the header in `rb_flipraw
 ## 3bnd-cc (2026-12-19): correction to 3bnd-ca
 
 - RBFlipRaw works (copy_ok, no bad/nocopy). On a boot with NO monitor attached: all flips are slot a=0, 1920x1080, out+0x8/0xc = address low/high (0xf4_110e2000), pitch 0x780 at out+0x14 (the panel). So 3bnd-ca "MSI flips are never written" is UNPROVEN: fliprq_calls alone never showed which screen. Re-run with the cable in at boot.
+
+## 3bnd-cd (2026-12-19): who fills the CoreDisplay pipe map, and why Belknap misses it
+
+Static and read-only ioreg/log only. Boot began 01:19:11, macOS 26.7.3 (25G342).
+
+**Measured on this boot (log, last 40 min):** regID `0x1000005d1` (ATY,Belknap@0) 71,887 lines, `0x1000005d4` (Belknap@1) 71,354, `0x5d6`, `0x5dc`, `0x5df` (Belknap@2..4) 42 each. The laptop `RBAMDFramebuffer` (`0x100000568`) never appears. The miss is retried on every call (no negative cache), which is a log and CPU cost in its own right. The log has no IOPresentment `no match` / `bad arg` / AGDC lines: those are behind the boot-arg token `IOPresentment`.
+
+**Measured (ioreg):**
+- The one accelerator, `AMDRadeonX6000_AMDNavi21GraphicsAccelerator` (`0x1000005f5`), carries `IOAccelDisplayPipeCapabilities = {DisplayPipeSupported=Yes, TransactionsSupported=Yes}` and one `IOAccelDisplayPipeUserClient2` (`0x735`, pid 204 WindowServer). All five Belknaps point at that same accelerator (`IOAccelTypes`), `IOAccelRevision` 2, `IOAccelIndex` 1..5. The laptop fb has `IOAccelIndex` 0. So capability, transactions and the pipe user client are NOT what separates Belknap from the laptop.
+- All five Belknaps have `IOFBDependentID` = `0x10000056b` (`AMDRadeonX6000_AmdRadeonControllerNavi21`).
+- `RembrandtGPUAGDC` (`0x1000005de`) publishes `debug-gpus` with `fbs` = `4294968785, 4294968788, 4294968790, 4294968796, 4294968799, 4294968680`, i.e. `0x5d1, 0x5d4, 0x5d6, 0x5dc, 0x5df, 0x568`, and `acc` = `0x5f5`. AGDC lists all six framebuffers, Belknap included.
+
+**Static (IOPresentment, dyld cache x86_64h, image base `0x7ff815986000`):**
+- `IOPresentmentCreateForRegistryID(arg0, regID)` at `0x7ff81598a0ae`: a `bad arg` check when arg0 == regID, then `ioPresentmentCreateAssociationMap` (`0x7ff815988726`), then `ioPresentmentMatch(map, assoc, flag, arg0, regID)` twice, flag 1 then flag 0. With arg0 = 0 the flag-1 call returns false at its first test, so the flag-0 path decides. If both fail it logs `no match %#llx %#llx` (site `0x7ff81598a412`) and returns NULL. CoreDisplay's wrapper then throws, which is the `Unable to find display pipe` line (chain from 2qp).
+- Flag-0 path (`0x7ff81598af0f`): an association entry matches when its field at -0x28 equals regID AND (field -0x8 OR field -0x48) is non-zero. Proven from disassembly.
+- `ioPresentmentOpenServiceForID` (`0x7ff81598e884`) is `IOServiceGetMatchingService(IOMainPort, IORegistryEntryIDMatch(regID))`. Its own miss string is `no match %#llx` (line 0x516). The Belknaps are registered, matched and active, so this path is not expected to fail (inferred from ioreg, not run).
+- `IOAccelIndex` is referenced in IOPresentment (string at `0x7ff81599f0a6`), but the reference is through a CFString object and its reader is not yet found.
+
+**CoreDisplay map (prior pass, 2qp, not re-verified here):** `FindDisplayPipeForService` inserts on miss via `IOPresentmentCreateForRegistryID(0, regID)` and `IOPresentmentInitialize`; a NULL throws the backtrace.
+
+**Verdict.**
+- PROVEN: the pipe-lookup miss is IOPresentmentCreateForRegistryID returning NULL in the association-map match. The accelerator and AGDC both list the Belknap IDs. The pipe capability is on the shared accelerator, not per framebuffer. The accelerator pipe is adopted; the CoreDisplay lookup by regID fails for Belknap.
+- GUESSED: that the association entry for each Belknap lacks the companion ID (-0x8 / -0x48) that the flag-0 match needs. Which property fills those fields is NOT read yet.
+- Belknap@0 and @1 both report `port-number` 2, while @2..4 report -1. Read as possibly the external-display path, unproven.
+
+**Smallest plugin change:** none proven. No property write is justified until the fill source of the association fields is read (`ioPresentmentCreateAssociationMap`, `0x7ff815988726` to `0x7ff8159890fe`). Next static step: read that fill code and what it reads from each IOAccelerator / IOPresentmentClient service. Next live step (user's decision): boot-arg token `IOPresentment` to expose the `no match` lines.
+
+Scratch: `/private/tmp/claude-501/s/282919646139/scratchpad/iop_text.dis` (IOPresentment `__text` disassembly), `ioreg_all.txt`.
