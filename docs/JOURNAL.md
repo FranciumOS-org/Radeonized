@@ -76726,3 +76726,7 @@ Built, not loaded. Armed by `-rbgpudalbind`, disarmed by `-rbgpunowranglerlog`. 
 6. The device block is the 3bnd-ci reading, unproven: compare it, do not trust it.
 
 **Watch next boot:** `diag_used` against `diag_max` (1536). This adds 14 `wr_*` keys every refresh, plus `wr_fn` (once resolved) and `wr_torn` (only when a torn copy is refused).
+
+## 3bnd-cl: the GPUWrangler reply is correct; the Belknap IDs are in it (2026-12-19, recorder boot)
+
+armed=1, wr_route=2, 1323 calls, both queries rc 0, 9148 bytes copied uncut. The 0xa0000002 reply holds one device: +0x08 = AmdAgdcServices, +0x220 = accelerator, six subs = Belknap@0..4 (Y 1..5) and RBAMDFramebuffer (Y 0). So "the monitor's ID is missing from the reply" (3bnd-cg/ch) is DISPROVEN. WindowServer still logs "Unable to find display pipe" for Belknap@0 and @1 about 8000 times each per minute. The failure is after the reply: CoreDisplay's own association build or matcher. Capture: logs/ioreg-3bnd-cl.txt (untracked); decode tools/re/wrangler_decode.py.
