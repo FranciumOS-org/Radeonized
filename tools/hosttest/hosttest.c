@@ -72,6 +72,7 @@ int npz_tests(void);        /* 3bnd-bk */
 int pipesnap_tests(void);   /* 3bnd-bn */
 int dprefclk_tests(void);   /* 3bnd-bo */
 int novsc_tests(void);      /* 3bnd-bs */
+int dalpg_tests(void);      /* 3bnd-bt */
 int fields_tests(void);      /* 3bnd-bp */
 int dmubfilter_tests(void);   /* 3bnd-p */
 int dig2_tests(void);         /* 3bnd-r */
@@ -964,6 +965,7 @@ int main(int argc, char **argv)
     failures += pipesnap_tests();   /* 3bnd-bn */
     failures += dprefclk_tests();   /* 3bnd-bo */
     failures += novsc_tests();      /* 3bnd-bs */
+    failures += dalpg_tests();      /* 3bnd-bt */
     failures += fields_tests();      /* 3bnd-bp */
     failures += dmubfilter_tests();   /* 3bnd-p */
     failures += dig2_tests();         /* 3bnd-r */

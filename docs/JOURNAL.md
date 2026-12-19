@@ -76359,3 +76359,36 @@ Counters, staged through the diag only: `fld_armed`, `fld_wr`, `fld_rd`, `fld_la
 **Tool.** `logs/try.sh` moved to `tools/dpstream_try.sh` (`logs/` is gitignored, so the script was never tracked). Stream restart procedure, unchanged.
 
 **Not measured.** Nothing loaded, nothing booted with the boot-arg. Boot 714 used the dial. Next armed boot: `-rbgpudalnovsc` plus the external set, to see whether the boot-arg alone reproduces the dial result. After that: a real plane. DOMAIN1 is still gated, HUBP1 and MPCC1 are empty.
+
+## 3bnd-bt: -rbgpudalpg maps the DAL DOMAIN power gates onto chip pipe 1 (2026-12-18, not loaded)
+
+**Why.** Boot 714: DAL writes its DOMAIN1_PG_CONFIG (dword 0x3542) = 0x100 during the mode set. On the chip that is pipe 1's gate, so HUBP1 and DPP1 programming reads back 0. DAL is DCN 3.0.2 (pipe n: HUBP power DOMAIN 2n, DPP power DOMAIN 2n+1); the chip is 3.1.2 (DOMAIN n per pipe n). Manual ungate, already shown to work: DC_IP_REQUEST_CNTL (0x3553) = 1, DOMAIN1_PG_CONFIG = 0, DC_IP_REQUEST_CNTL = 0, PG_STATUS 0x10000000.
+
+**Dwords** (`third_party/linux-ref/dcn_3_0_2_offset.h` and `dcn_3_1_2_offset.h`, segment 2 base 0x34c0, BASE_IDX 2). DOMAIN0..3 PG_CONFIG/STATUS are 0x3540..0x3547 in BOTH layouts (offsets 0x80..0x87). DC_IP_REQUEST_CNTL is 0x3572 in DAL (offset 0xb2) and 0x3553 on the chip (offset 0x93).
+
+**What.** `src/common/rb_dalpg.h` (pure C):
+- DAL DOMAIN2_PG_CONFIG 0x3544: IP request 1, chip DOMAIN1_PG_CONFIG 0x3542 = the DAL value, IP request 0. All three through the original writer.
+- DAL DOMAIN1_PG_CONFIG 0x3542 and DOMAIN3_PG_CONFIG 0x3546: dropped.
+- DAL DOMAIN2_PG_STATUS 0x3545 and DOMAIN3_PG_STATUS 0x3547: read chip DOMAIN1_PG_STATUS 0x3543.
+- DOMAIN0 (0x3540/0x3541) and every other dword: unchanged.
+
+The route is in `rbgpu_dalpg_route`, called before `rbgpu_dal_allow` in `hooked_dal_w2_2ph`, `hooked_dal_w4_2ph` and `hooked_dal_atomw_2pj`. Status reads go through `rbgpu_dalpg_rd_off`, called at the top of `rbgpu_dal_rd_off` and of `hooked_dal_regwait`. Arms only with `-rbgpudalpipe` and `rbgpudalenc=` (the pipe arm already requires DIG2). Counters `pg_armed`, `pg_seen`, `pg_map`, `pg_drop`, `pg_redir`, `pg_last_reg`, `pg_last_val`; first 8 log lines `3bnd-bt:`. Stage only.
+
+**Allow list, the check asked for.** Checked with a compiled probe against `rb_dcn_absdeny.h` and `rb_pipe_allow.h`:
+- HUBP1_HUBP_CLK_CNTL 0x3b90 (DAL offset 0x6d0): not denied, on the pipe table.
+- DPP_TOP1_DPP_CONTROL 0x42f0 (the DPP1 clock enable, bit 4): not denied, on the pipe table.
+- DPPCLK1_DTO_PARAM 0x15a: on the pipe table.
+So neither clock enable is dropped by the lists. Not proven on a boot.
+- 0x3553 IS on the absolute deny list (DAL DOMAIN9_STATUS maps there). DAL writes to it stay dropped. The IP-request writes go through the original writer and do not pass the wall.
+- 0x3572 is not on the pipe table, so DAL's own IP-request writes stay dropped (`-rbgpudalremap` is still inert).
+
+**Checks.**
+- `make hosttest`: `dalpg: all guards pass`, `hosttest: all passed`. Guards: dword map, chip destinations on the pipe table, disarmed passthrough, DOMAIN2 MAP with the DAL value, DOMAIN1/3 DROP, DOMAIN0 untouched, status redirects, other dwords (0x3572, 0x3553, 0x3b90, 0x42f0, 0x0074) untouched, byte encoding and misaligned addresses, NULL state.
+- Break-it (scratch copy, not the repo): DROP changed to PASS in `rb_dalpg.h` gives `FAIL dalpg: armed: DOMAIN1 write is DROP` and `...DOMAIN3...`, rc 2. The repo header is unchanged.
+- `make plugin`: rc 0, 45 warnings (same as 3bnd-bs), none on the new lines.
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, no missing or undefined lines.
+- Dev plugin UUID `55C0270E-9EEE-3989-97DA-199C524CCABA` (`dwarfdump --uuid`; never hand out).
+
+**Not measured.** Nothing loaded, nothing booted with the boot-arg. Next armed boot: `-rbgpudalpg` with the external set. Read `pg_map`, `pg_drop`, `pg_redir`, then the chip DOMAIN1 status and HUBP1 readback.
+
+**Caveat.** The DAL's DOMAIN1_PG_STATUS read (0x3543) is not redirected, so DAL's DPP0 poll reads chip pipe 1's status, not its own. Left as the spec says. Only the DOMAIN2/3 status reads are mapped.

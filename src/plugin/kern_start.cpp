@@ -53,6 +53,7 @@
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_novsc.h"     /* 3bnd-bs: -rbgpudalnovsc, DP1..3 MSA_MISC bit 0x40 cleared (VSC SDP colorimetry) */
 #include "rb_fields.h"    /* 3bnd-bp: -rbgpudalfields, DAL 3.0.2 <-> chip 3.1.2 field layouts */
+#include "rb_dalpg.h"    /* 3bnd-bt: -rbgpudalpg, DAL DOMAIN PG map onto the chip pipe-1 gate */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
@@ -9913,6 +9914,9 @@ static rb_novsc_t g_novsc = {};
 // 3bnd-bp: -rbgpudalfields. Needs -rbgpudalpipe and rbgpudalenc=. Moves the ODM1..3 OPTC_DATA_SOURCE_SELECT
 // and HUBPRET1..3 HUBPRET_CONTROL fields between DAL 3.0.2 and chip 3.1.2 layouts (rb_fields.h).
 static rb_fields_t g_fields = {};
+// 3bnd-bt: -rbgpudalpg. Needs -rbgpudalpipe and rbgpudalenc=. DAL DOMAIN2 PG config -> chip DOMAIN1 through
+// DC_IP_REQUEST_CNTL; DAL DOMAIN1/3 PG config dropped; DAL DOMAIN2/3 PG status read from chip DOMAIN1 (rb_dalpg.h).
+static rb_dalpg_t g_dalpg = {};
 
 // 3bnd-ac: PHY snapshots (read-only) around the DMCUB phyid-2 transmitter commands.
 // Armed by -rbgpudaldig2 and not -rbgpunophysnap. Walks need -rbgpudmubwin.
@@ -10118,10 +10122,12 @@ static void rbgpu_daw_note_rvr(uint32_t reg, uint32_t val) {
     }
 }
 
+static uint32_t rbgpu_dalpg_rd_off(uint32_t reg);   /* 3bnd-bt, defined with the PG helpers below */
 static uint32_t hooked_dal_regwait(void *ctx, uint32_t reg, uint32_t shift,
                                    uint32_t mask, uint32_t expected_val,
                                    uint32_t delay_us, uint32_t max_tries,
                                    const char *func_name, uint32_t line) {
+    reg = rbgpu_dalpg_rd_off(reg);                                    /* 3bnd-bt */
     uint32_t dw = 0;
     // 3bnd-d: an allowed DMCUB_* wait runs for real under the DMCUB arm. With
     // -rbgpudalnowait off, the route only exists for that arm, so every other
@@ -10354,6 +10360,7 @@ static bool rbgpu_dal_allow(uint32_t reg, uint32_t val, uint32_t *reg_out) {
 // offset really names. A BLOCK offset therefore passes through, which is what
 // happens today in every boot, and it is read-only.
 static uint32_t rbgpu_dal_rd_off(uint32_t reg) {
+    reg = rbgpu_dalpg_rd_off(reg);                                    /* 3bnd-bt */
     if (!g_dal_remap || !g_dal_pass || g_dal_enc == 0) { return reg; }
 
     uint32_t use = reg;
@@ -10869,12 +10876,78 @@ static uint32_t rbgpu_fields_rd_hook(uint32_t hwreg, uint32_t val) {
     return out;
 }
 
+// 3bnd-bt: -rbgpudalpg. Stage only: the counters go to the diag; the first log lines are staged like the others.
+static void rbgpu_dalpg_publish(void) {
+    rbgpu_diag_set_num("pg_armed",    g_dalpg.armed);
+    rbgpu_diag_set_num("pg_seen",     g_dalpg.seen);
+    rbgpu_diag_set_num("pg_map",      g_dalpg.mapped);
+    rbgpu_diag_set_num("pg_drop",     g_dalpg.dropped);
+    rbgpu_diag_set_num("pg_redir",    g_dalpg.redir);
+    rbgpu_diag_set_num("pg_last_reg", g_dalpg.last_reg);
+    rbgpu_diag_set_num("pg_last_val", g_dalpg.last_val);
+}
+
+// A DAL write of `val` to `reg`. Returns RB_DALPG_MAP (the caller writes IPREQ=1, chip DOMAIN1 = val,
+// IPREQ=0 through the original writer, in the DAL's encoding returned in *ipA / *chipA) or
+// RB_DALPG_DROP (the caller consumes the write) or RB_DALPG_PASS (the normal path runs).
+static int rbgpu_dalpg_route(uint32_t reg, uint32_t val, uint32_t *ipA, uint32_t *chipA) {
+    if (g_dalpg.armed == 0u || g_dal_enc == RB_DCN_ENC_NONE)
+        return RB_DALPG_PASS;
+    const int byteEnc = (g_dal_enc == RB_DCN_ENC_BYTE) ? 1 : 0;
+    const uint32_t seenBefore = g_dalpg.seen;
+    const int act = rb_dalpg_wr(&g_dalpg, rb_dalpg_dword(reg, byteEnc), val);
+    if (act == RB_DALPG_PASS)
+        return act;
+    *ipA   = rb_dalpg_addr(RB_DALPG_IPREQ, byteEnc);
+    *chipA = rb_dalpg_addr(RB_DALPG_CHIP_D1_CFG, byteEnc);
+    if (g_dalpg.seen != seenBefore && (g_dalpg.seen <= 16u || (g_dalpg.seen & 255u) == 0u))
+        rbgpu_dalpg_publish();
+    if (act == RB_DALPG_MAP && g_dalpg.mapped <= 8u)
+        rbgpu_log("3bnd-bt: DAL DOMAIN2 PG %#x = %#x -> chip IP request 1, DOMAIN1 = %#x, IP request 0",
+                  reg, (unsigned)val, (unsigned)val);
+    if (act == RB_DALPG_DROP && g_dalpg.dropped <= 8u)
+        rbgpu_log("3bnd-bt: DAL PG %#x = %#x dropped (DOMAIN1/3 would gate chip pipe 1)",
+                  reg, (unsigned)val);
+    return act;
+}
+
+// A DAL read offset: DOMAIN2/3 PG status reads the chip's DOMAIN1 status. Anything else is unchanged.
+static uint32_t rbgpu_dalpg_rd_off(uint32_t reg) {
+    if (g_dalpg.armed == 0u || g_dal_enc == RB_DCN_ENC_NONE)
+        return reg;
+    const int byteEnc = (g_dal_enc == RB_DCN_ENC_BYTE) ? 1 : 0;
+    const uint32_t dw = rb_dalpg_dword(reg, byteEnc);
+    if (!rb_dalpg_is_rd_target(dw))
+        return reg;
+    const uint32_t redirBefore = g_dalpg.redir;
+    const uint32_t out = rb_dalpg_rd(&g_dalpg, dw);
+    if (g_dalpg.redir != redirBefore) {
+        if (g_dalpg.redir <= 16u || (g_dalpg.redir & 255u) == 0u)
+            rbgpu_dalpg_publish();
+        if (g_dalpg.redir <= 8u)
+            rbgpu_log("3bnd-bt: DAL PG status read %#x -> chip DOMAIN1 status %#x", reg, (unsigned)out);
+    }
+    return rb_dalpg_addr(out, byteEnc);
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
     rbgpu_train_feed(RB_AUX2_OP_WRITE, reg, g_dal_enc, val, self);       /* 3bnd-w */
     rbgpu_tps3_write_feed(reg, val);                                     /* 3bnd-aa */
+    {   /* 3bnd-bt: -rbgpudalpg. MAP is the IP-request sequence; DROP consumes the write. */
+        uint32_t ipA = 0u, chipA = 0u;
+        const int pg = rbgpu_dalpg_route(reg, val, &ipA, &chipA);
+        if (pg == RB_DALPG_MAP) {
+            orig_dal_w2_2ph(self, ipA, 1u);
+            orig_dal_w2_2ph(self, chipA, val);
+            orig_dal_w2_2ph(self, ipA, 0u);
+            return;
+        }
+        if (pg == RB_DALPG_DROP)
+            return;
+    }
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
         if (g_digfe_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
@@ -10895,6 +10968,18 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
+    {   /* 3bnd-bt: -rbgpudalpg. */
+        uint32_t ipA = 0u, chipA = 0u;
+        const int pg = rbgpu_dalpg_route(reg, val, &ipA, &chipA);
+        if (pg == RB_DALPG_MAP) {
+            orig_dal_w4_2ph(self, ipA, 1u, a, b);
+            orig_dal_w4_2ph(self, chipA, val, a, b);
+            orig_dal_w4_2ph(self, ipA, 0u, a, b);
+            return;
+        }
+        if (pg == RB_DALPG_DROP)
+            return;
+    }
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
@@ -11985,6 +12070,18 @@ static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {
 static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     rbgpu_dal_count("dal_w_atom", &g_dal_w_atom);
     rbgpu_dal_record(reg, val, "A", __builtin_frame_address(0));
+    {   /* 3bnd-bt: -rbgpudalpg. */
+        uint32_t ipA = 0u, chipA = 0u;
+        const int pg = rbgpu_dalpg_route(reg, val, &ipA, &chipA);
+        if (pg == RB_DALPG_MAP) {
+            orig_dal_atomw_2pj(ctx, ipA, 1u);
+            orig_dal_atomw_2pj(ctx, chipA, val);
+            orig_dal_atomw_2pj(ctx, ipA, 0u);
+            return;
+        }
+        if (pg == RB_DALPG_DROP)
+            return;
+    }
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
@@ -16546,6 +16643,15 @@ void RGPU::init() {
     rbgpu_log("3bnd-bp: DAL field layouts 3.0.2 -> 3.1.2 for ODM1..3 and HUBPRET1..3 %s (-rbgpudalfields; "
               "needs -rbgpudalpipe and rbgpudalenc=; pipe 0 untouched)",
               g_fields.armed ? "ARMED" : "off");
+    /* 3bnd-bt: -rbgpudalpg. Needs -rbgpudalpipe and rbgpudalenc=. Maps the DAL DOMAIN PG dwords onto chip pipe 1 (rb_dalpg.h). */
+    g_dalpg.armed = (g_dal_pipe && g_dal_enc != 0 && checkKernelArgument("-rbgpudalpg")) ? 1u : 0u;
+    rbgpu_dalpg_publish();
+    if (checkKernelArgument("-rbgpudalpg") && !g_dalpg.armed)
+        rbgpu_log("3bnd-bt: -rbgpudalpg REFUSED - it needs -rbgpudalpipe and rbgpudalenc= "
+                  "(DAL DOMAIN PG writes left as the DAL makes them)");
+    rbgpu_log("3bnd-bt: DAL DOMAIN2 PG -> chip DOMAIN1 via DC_IP_REQUEST, DOMAIN1/3 PG dropped, DOMAIN2/3 PG status "
+              "-> chip DOMAIN1 status %s (-rbgpudalpg; needs -rbgpudalpipe and rbgpudalenc=; DOMAIN0 untouched)",
+              g_dalpg.armed ? "ARMED" : "off");
     /* 3bnd-bn: pipe-1 snapshot, read only. The live tick that reads it needs -rbgpudaldmub. */
     g_pipesnap_on = (g_dal_pipe && g_dal_dmub && !checkKernelArgument("-rbgpunopipesnap")) ? true : false;
     g_pipesnap.viol = rb_pipesnap_check(rb_pipesnap_tbl, RB_PIPESNAP_N);
