@@ -76392,3 +76392,28 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 **Not measured.** Nothing loaded, nothing booted with the boot-arg. Next armed boot: `-rbgpudalpg` with the external set. Read `pg_map`, `pg_drop`, `pg_redir`, then the chip DOMAIN1 status and HUBP1 readback.
 
 **Caveat.** The DAL's DOMAIN1_PG_STATUS read (0x3543) is not redirected, so DAL's DPP0 poll reads chip pipe 1's status, not its own. Left as the spec says. Only the DOMAIN2/3 status reads are mapped.
+
+## 3bnd-bu: rbpoke reads pipe 0 and DCHUBBUB state, writes DET1 and COMPBUF only; batch names; poke_seq (2026-12-18, not loaded)
+
+**Live findings (boot 716, user report).** HUBP1 scans 0xF4_00000000 linear. MPCC1 -> OPP1 connected. HUBP1 shows underflow and request timeout. Suspect: pipe 1 has no DET buffer. DCN 3.1.2 DCHUBBUB_DET1_CTRL (0x398d) is not in Apple's DCN 3.0.2 DAL, so DAL never sizes it. The desktop for the MSI is being drawn: screenshots captured it. Last ioreg on 716 (old plugin): poke_armed 1, poke_calls 77, poke_verdict 10 (READ_OK), poke_dw 15298 (0x3b82).
+
+**Why.** Test the no-DET-buffer suspicion without a restart: read pipe 0 and the hub buffers beside pipe 1, and write only the two registers that could give pipe 1 a buffer.
+
+**What.**
+- `tools/re/poke_gen.py` writes `rb_poke_tbl.h` with two new tables. `rb_poke_rd_tbl` (348 dwords, read only): HUBP0_*, HUBPREQ0_*, HUBPRET0_*, MPCC0_*, CNVC_CFG0_*, DSCL0_*, VTG0_*, DCHUBBUB_DET0..3_*, DCHUBBUB_COMPBUF_*, DCHUBBUB_ARB_* with WATERMARK or SAT in the name, DCN_VM_*. `rb_poke_wr_tbl` (2 dwords): DCHUBBUB_COMPBUF_CTRL 0x398b, DCHUBBUB_DET1_CTRL 0x398d. The generator refuses any write-table dword that is instance 0 or IO. It also emits `RB_POKE_DW_<NAME>` for the test.
+- `src/common/rb_poke.h`: write set = pipe + DIG2/DP2 + wr table. Read set = write set + RBPipe1Snap + rd table. Wedge, IO and instance-0 refusals unchanged.
+- Field layout (3.1.2 sh_mask): DET1_SIZE bits 2:0, DET1_SIZE_CURRENT bits 10:8; COMPBUF_SIZE bits 4:0, COMPBUF_SIZE_CURRENT bits 12:8. No value chosen here; the write value is the user's call.
+- `src/plugin/kern_start.cpp`: `rbgpu_poke_body` is the old body. `rbgpu_poke_dial` calls it, then stages `poke_seq` LAST on every path (accepted or refused). One new diag key (diag_used 1440 of 1536 before).
+- `tools/rbpoke.m`: header parsed once per run (one sscanf pass, NSDictionary). Every argument resolves before the first send, so a bad name sends nothing. `r` takes many names; `w` takes NAME VAL pairs. Each send polls `poke_seq` every 20 ms (4 s limit) in place of sleep(2). The set-property return code is shown only when no reply comes, because a refused write returns BadArgument by design.
+
+**Checks.**
+- `make hosttest`: rc 0, `poke: ok`. New T4: write table is exactly COMPBUF and DET1; no instance-0, IO or wedge dword in it; read table has no IO or wedge dword; pipe-0 DET0, HUBP0, MPCC0 and VTG0 read passes and write refuses.
+- Break-it (scratch copy, repo untouched): DCHUBBUB_DET0_CTRL 0x398c planted in the write table gives `FAIL poke: T1 write table sorted`, `FAIL poke: T4 write table is exactly COMPBUF_CTRL and DET1_CTRL`, `FAIL poke: 3bu pipe-0 DET0 write refuses`, rc 1.
+- `make rbpoke`: built clean after one fix (unused block parameter). Refusals checked without sending: unknown name rc 2; odd pair count prints usage, rc 2.
+- `make plugin`: rc 0, 45 warnings (same count as 3bnd-bt), `poke: ok`.
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, zero missing or undefined lines.
+- Dev plugin UUID `E8818968-5196-3431-8DDF-9058136A39F5` (`dwarfdump --uuid`; never hand out).
+
+**Not measured.** Nothing loaded. rbpoke not run (rule). Boot 716 still runs the old plugin with no `poke_seq`, so the new rbpoke against it prints "no reply" after 4 s. The new plugin needs a kext load and restart, the user's call.
+
+**Next, user decides.** On the next armed boot (`-rbgpudalpoke -rbgpudalpipe rbgpudalenc=...`), read first: `rbpoke r DCHUBBUB_DET0_CTRL DCHUBBUB_DET1_CTRL DCHUBBUB_COMPBUF_CTRL HUBP0_DCSURF_SURFACE_CONFIG VTG0_CONTROL`. Read DET1 size and current size before any write. A DET1 write needs a chosen value and a read-back.

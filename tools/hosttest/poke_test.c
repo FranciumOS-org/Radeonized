@@ -13,6 +13,8 @@
  *   T1  both generated tables are strictly sorted and their counts match
  *   T2  the instance-0 table holds no write-listed dword
  *   T3  every IO dword refuses on read and write, including the pipe-listed LUT pairs
+ *   T4  (3bu) write table = exactly COMPBUF_CTRL, DET1_CTRL; no instance-0, IO or wedge
+ *       dword in it; pipe-0 DET0, HUBP0, MPCC0, VTG0 read passes and write refuses
  *   BK  break-it (rule 48): the disjointness counter reports a listed dword that is
  *       planted in a fixture table, so a counter that always returns 0 is caught
  */
@@ -164,6 +166,60 @@ int poke_tests(void) {
         ck(listed_io > 0u, "T3 positive control: the pipe list holds IO dwords");
         ck(bad == 0u, "T3 every IO dword refuses on read and on write");
     }
+
+    /* 3bu, T1/T4: the read-only table and the write table. The write table is exactly
+     * DCHUBBUB_DET1_CTRL and DCHUBBUB_COMPBUF_CTRL: no instance-0 dword, no IO dword,
+     * no pipe-0 dword. The read table holds no IO and no wedge dword. */
+    ck(sorted_strict(rb_poke_rd_tbl, RB_POKE_RD_COUNT), "T1 read table sorted");
+    ck(sorted_strict(rb_poke_wr_tbl, RB_POKE_WR_COUNT), "T1 write table sorted");
+    ck(RB_POKE_WR_COUNT == 2u &&
+       rb_poke_wr_tbl[0] == RB_POKE_DW_DCHUBBUB_COMPBUF_CTRL &&
+       rb_poke_wr_tbl[1] == RB_POKE_DW_DCHUBBUB_DET1_CTRL,
+       "T4 write table is exactly COMPBUF_CTRL and DET1_CTRL");
+    ck(RB_POKE_RD_COUNT > 300u, "T4 read table is populated");
+    {
+        uint32_t i, bad = 0u;
+        for (i = 0u; i < RB_POKE_RD_COUNT; i++)
+            if (rb_poke_is_io(rb_poke_rd_tbl[i]) || rb_dpg_in_wedge(rb_poke_rd_tbl[i])) bad++;
+        ck(bad == 0u, "T4 read table holds no IO and no wedge dword");
+    }
+    ck(rb_poke_in_tbl(rb_poke_rd_tbl, RB_POKE_RD_COUNT, RB_POKE_DW_HUBP0_DCSURF_SURFACE_CONFIG)
+       == 1, "3bu positive control: HUBP0 config is in the read table");
+
+    /* 3bu, R6: pipe-0 reads pass; R7: only DET1 and COMPBUF write, pipe 0 refused. */
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_DCHUBBUB_DET0_CTRL, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bu DET0 read passes (read-only)");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_DCHUBBUB_DET1_CTRL, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bu DET1 read passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_HUBP0_DCSURF_SURFACE_CONFIG, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bu pipe-0 HUBP0 read passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_MPCC0_MPCC_CONTROL, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bu pipe-0 MPCC0 read passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_VTG0_CONTROL, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bu pipe-0 VTG0 read passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_DCHUBBUB_DET1_CTRL, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_WRITE_OK, "3bu DET1 write passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_DCHUBBUB_COMPBUF_CTRL, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_WRITE_OK, "3bu COMPBUF write passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_DCHUBBUB_DET0_CTRL, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bu pipe-0 DET0 write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_HUBP0_DCSURF_SURFACE_CONFIG, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bu pipe-0 HUBP0 write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_MPCC0_MPCC_CONTROL, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bu pipe-0 MPCC0 write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_VTG0_CONTROL, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bu pipe-0 VTG0 write refuses");
 
     /* BK: a fixture that holds a listed dword must count 1, so the counter is live. */
     {
