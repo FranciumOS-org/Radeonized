@@ -76616,3 +76616,25 @@ Static only, from the `ioPresentmentCreateAssociationMap` disassembly (3bnd-ce).
 - How Apple's `AppleGraphicsDeviceControlClient` maps selector `0xa0000002` to an attribute. Not extracted.
 
 **Decision:** no `filter()` change, no `-rbgpuno` switch, no hosttest, no plugin build, no UUID. The coordinator's premise (a per-framebuffer attribute in the request) does not hold. Next static step: read `ExtractIDs` and the `0x7ff8159892a1..0x7ff815989315` compare loop to see which field holds the framebuffer regID for the laptop and not for Belknap.
+
+## 3bnd-cf (2026-12-19): today's GL clear hang, read from the 9 gpuRestart reports (read-only, no boot)
+
+Source: `/Library/Logs/DiagnosticReports/Kernel_2026-12-19-001340` .. `001504` (9 files, 00:13:40-00:15:04, macOS 26.7.3 25G342, Navi21 DID 0x1681). No Steam Helper `.ips` from today in that folder. The only Steam report there is `steam_osx_2026-12-17-234017.hang`, which has no gldClear frame. The 3bnd-u stack is not in the folder any more.
+
+**Proven from the reports**
+- All 9: `Restart Channel: 0 GFX`, uptime 7:40 to 8:55, about one reset every 9 s.
+- Channel 0's pending CB is a GL submission (SubmitContext GL, VMID 3) in 9 of 9. Attributed to Steam Helper (PIDs 2707, 2775, 2834, 2970) in 8 of 9; PID -1 in 001504.
+- In 001504: TS 0x36e was sent 0.56 s after the previous channel-0 reset (0:08:49.50 vs 0:08:48.93). Its IB is fully consumed (ConsumedSize = Size, RemainSize 0) and the TS never completes (CompletedTS 0x36d, SubmittedTS 0x375). PFP and ME HALT, CPFetchers BUSY, MEC0/MEC1 ACTIVE.
+- GRBM_STATUS 0xa0003028 and GRBM_STATUS2 0x50000008 are identical in all 9.
+- The same GL IB (VA 0x400060000) appears in 5 of 9 (001340, 001401, 001422, 001443, 001504), size 0x480 (0x4c0 once). The other 4 are Steam Helper CBs at other VAs, size 0x530.
+- Channel 54 (DisplaysExt, PID 2292, GFX priority 3, VMID 5) is pending, and ComputeUQ0 waits on its TS (`Wait for Channel 54`) in 8 of 9. It is a victim or a bystander, not the reset channel.
+- VM protection faults: count 0. RSMU timeout log: 85 events, all register-read errors (GC, MP1, UMC). Not a page fault.
+- Ring at dword 0x8780 (the read pointer): packet c0032200, then NOP fill. Just before the stall window: ACQUIRE_MEM `c0065800 86287fc3 ffffffff` (full-range coherency flush), then WAIT_REG_MEM `c0053c00` (function EQUAL, register dword 0xc07f, ref 0, mask 0x80000000). The register 0xc07f is not named. The ring dump has two copies, so the exact stall packet is not proven.
+
+**Guessed, not proven**
+- What the clear did. The reports carry no IB bytes. The 0x480-byte buffer at VA 0x400060000 sits in VMID 3's page tables, which these reports do not contain.
+- A fast-clear, DCC, CMASK or HTILE path is a guess. The full-range ACQUIRE_MEM before the stall fits a cache flush before a clear, nothing more. The swizzle (`_X`, 3gl-c/3gl-d) is not implicated by anything in these reports.
+
+**Next cheapest test**
+1. Static, no boot: disassemble `gldClearFramebufferData` in the Apple OpenGL driver (tools/re extract). List the PM4 opcodes it emits and the CB/DCC/CMASK/HTILE register writes behind each clear mode, and check whether the 0x480 IB ends in RELEASE_MEM (`c0064900`). Name register 0xc07f from the Linux gc_10_3 headers (not in repo yet).
+2. Only with a live armed boot the user runs: `rbpoke r` on the GCVM_CONTEXT3 page-table base and the CP_RB0 pointers during a reset, then walk VMID 3's page table for VA 0x400060000. Dump with `RBVramRead` only if the MC is in the carve-out.
