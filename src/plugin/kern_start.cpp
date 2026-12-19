@@ -51,6 +51,7 @@
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
+#include "rb_novsc.h"     /* 3bnd-bs: -rbgpudalnovsc, DP1..3 MSA_MISC bit 0x40 cleared (VSC SDP colorimetry) */
 #include "rb_fields.h"    /* 3bnd-bp: -rbgpudalfields, DAL 3.0.2 <-> chip 3.1.2 field layouts */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
@@ -9907,6 +9908,8 @@ static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
 // 3bnd-bo: -rbgpudaldprefclk. Needs -rbgpudalpipe and rbgpudalenc=. Substitutes the
 // DPREFCLK value (600000000) for Apple's 730000000 in DP_DTO1..3_MODULO writes (rb_dprefclk.h).
 static rb_dprefclk_t g_dprefclk = {};
+// 3bnd-bs: -rbgpudalnovsc. Needs -rbgpudaldig2 and rbgpudalenc=. Clears MSA_MISC bit 0x40 on DP1..3 (rb_novsc.h).
+static rb_novsc_t g_novsc = {};
 // 3bnd-bp: -rbgpudalfields. Needs -rbgpudalpipe and rbgpudalenc=. Moves the ODM1..3 OPTC_DATA_SOURCE_SELECT
 // and HUBPRET1..3 HUBPRET_CONTROL fields between DAL 3.0.2 and chip 3.1.2 layouts (rb_fields.h).
 static rb_fields_t g_fields = {};
@@ -10796,6 +10799,31 @@ static uint32_t rbgpu_dprefclk_sub(uint32_t reg, uint32_t val) {
     return out;
 }
 
+// 3bnd-bs: -rbgpudalnovsc. Stage only: the counters go to the diag, and the first log lines are staged like the others.
+static void rbgpu_novsc_publish(void) {
+    rbgpu_diag_set_num("novsc_armed",    g_novsc.armed);
+    rbgpu_diag_set_num("novsc_seen",     g_novsc.seen);
+    rbgpu_diag_set_num("novsc_hits",     g_novsc.hits);
+    rbgpu_diag_set_num("novsc_last_reg", g_novsc.last_reg);
+    rbgpu_diag_set_num("novsc_last_in",  g_novsc.last_in);
+    rbgpu_diag_set_num("novsc_last_out", g_novsc.last_out);
+}
+
+static uint32_t rbgpu_novsc_sub(uint32_t reg, uint32_t val) {
+    if (g_novsc.armed == 0u || g_dal_enc == RB_DCN_ENC_NONE)
+        return val;
+    const uint32_t hitsBefore = g_novsc.hits;
+    const uint32_t out = rb_novsc_write(&g_novsc,
+                                        rb_novsc_dword(reg, g_dal_enc == RB_DCN_ENC_BYTE),
+                                        val);
+    if (g_novsc.hits != hitsBefore || g_novsc.seen <= 16u || (g_novsc.seen & 255u) == 0u)
+        rbgpu_novsc_publish();
+    if (g_novsc.hits != hitsBefore && g_novsc.hits <= 8u)
+        rbgpu_log("3bnd-bs: DP MSA_MISC at %#x: %#x -> %#x (bit 0x40 cleared)", reg,
+                  (unsigned)val, (unsigned)out);
+    return out;
+}
+
 /* 3bnd-bp: -rbgpudalfields. Stage only: the counters go to the diag, and the log
  * lines are the first few, staged like rbgpu_dprefclk_sub's. No lock, no allocation. */
 static void rbgpu_fields_publish(void) {
@@ -10853,7 +10881,7 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
             rbgpu_digfe_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-ae */
         if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
             rbgpu_digen_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-y */
-        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, rbgpu_fields_wr_hook(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bp */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, rbgpu_fields_wr_hook(use, val))), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bp, 3bnd-bs */
         orig_dal_w2_2ph(self, use, v2);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W2, g_dal_enc);  /* 3bnd-d, 3bnd-n */
@@ -10869,7 +10897,7 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
-        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, val), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
         orig_dal_w4_2ph(self, use, v2, a, b);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W4, g_dal_enc);  /* 3bnd-d, 3bnd-n */
@@ -11960,7 +11988,7 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
-        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, val), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
         orig_dal_atomw_2pj(ctx, use, v2);
         rbgpu_dmubw_post(ix);                                                    /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_ATOM, g_dal_enc);     /* 3bnd-d, 3bnd-n */
@@ -16500,6 +16528,15 @@ void RGPU::init() {
     rbgpu_log("3bnd-bo: DP DTO 1..3 modulo 730000000 -> 600000000 %s (-rbgpudaldprefclk; "
               "needs -rbgpudalpipe and rbgpudalenc=; DP_DTO0 untouched)",
               g_dprefclk.armed ? "ARMED" : "off");
+    /* 3bnd-bs: -rbgpudalnovsc. Needs -rbgpudaldig2 and rbgpudalenc=. */
+    g_novsc.armed = (g_dal_dig2 && g_dal_enc != 0 && checkKernelArgument("-rbgpudalnovsc")) ? 1u : 0u;
+    rbgpu_novsc_publish();
+    if (checkKernelArgument("-rbgpudalnovsc") && !g_novsc.armed)
+        rbgpu_log("3bnd-bs: -rbgpudalnovsc REFUSED - it needs -rbgpudaldig2 and rbgpudalenc= "
+                  "(DP MSA_MISC left as the DAL writes it)");
+    rbgpu_log("3bnd-bs: DP1..3 MSA_MISC bit 0x40 (VSC SDP colorimetry) %s (-rbgpudalnovsc; "
+              "needs -rbgpudaldig2 and rbgpudalenc=; DP0 untouched)",
+              g_novsc.armed ? "CLEARED" : "off");
     /* 3bnd-bp: -rbgpudalfields. Needs -rbgpudalpipe and rbgpudalenc=. ODM1..3 OPTC_DATA_SOURCE_SELECT and
      * HUBPRET1..3 HUBPRET_CONTROL fields move between the DAL's 3.0.2 layout and the chip's 3.1.2 (rb_fields.h). */
     g_fields.armed = (g_dal_pipe && g_dal_enc != 0 && checkKernelArgument("-rbgpudalfields")) ? 1u : 0u;

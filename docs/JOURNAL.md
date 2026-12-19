@@ -76340,3 +76340,22 @@ Counters, staged through the diag only: `fld_armed`, `fld_wr`, `fld_rd`, `fld_la
 **Checks.** `make hosttest`: all passed, `poke: ok` (cases R1..R10, U1, T1..T3, break-it BK). Break-it: IO guard (R5) removed from a scratch copy of `rb_poke.h` gives 3 `FAIL poke` lines (AUX read, AUX write, T3) and rc 1. Intact copy: `poke: ok`, rc 0. `make plugin`: rc 0, 45 warnings (same count as 3bnd-bq), none on poke lines. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, no undefined or missing lines, 0 lines from `SystemKernelExtensions.kc`. `make rbpoke`: built, no warnings. Dev plugin UUID `472EC4DF-8093-365C-9508-3347FF566607` (`dwarfdump --uuid`; never hand out).
 
 **Not measured.** Nothing loaded, nothing booted. Next armed boot needs `-rbgpudalpoke -rbgpudalpipe` plus the external set. Decide `-rbgpudalpass` (or the gate) first, or the remap stays refused.
+
+## 3bnd-bs: FIRST LIGHT on the external monitor; -rbgpudalnovsc clears the VSC colorimetry bit (2026-12-18, not loaded)
+
+**Signal (boot 714).** Runtime `rbpoke` dial (user-run, not by Claude): DAL sets DP2_DP_MSA_MISC (0x57ce) = 0x40. Bit 6 is MSA_MISC1 "colorimetry comes from the VSC SDP". The VSC SDP packet writes (VPG2) are dropped, so the sink never syncs (DPCD 0x205 = 00). Clearing bit 6 and restarting the stream (`tools/dpstream_try.sh`) gave DPCD 0x204 = 81 and 0x205 = 01, and a picture (solid DPG colour). YCbCr444 kept: PIXEL_FORMAT 0x01000002, MSA_COLORIMETRY 0x3c000000. The pink screen was DPG YCbCr black shown while the pixel format was briefly RGB.
+
+**What.** `src/common/rb_novsc.h` (pure C). Clears bit 0x40 only, in DP1..3 MSA_MISC: dwords 0x56ce, 0x57ce, 0x58ce (0x220e / 0x230e / 0x240e + 0x34c0, segment 2, BASE_IDX 2; `third_party/linux-ref/dcn_3_1_2_offset.h`). DP0 (0x55ce, panel) is never a target. `rbgpu_novsc_sub` sits after the fields and DPREFCLK substitutions in `hooked_dal_w2_2ph`, `hooked_dal_w4_2ph` and `hooked_dal_atomw_2pj`. Arms only with `-rbgpudaldig2` and `rbgpudalenc=`; refused otherwise, with a log line. Never blocks; counters are staged through diag: `novsc_armed`, `novsc_seen`, `novsc_hits`, `novsc_last_reg`, `novsc_last_in`, `novsc_last_out`. Log `3bnd-bs:` for the first 8 hits.
+
+**Coverage.** The hook runs only after `rbgpu_dal_allow` passes the write. `0x57ce` is in `rb_dig2_allow.h`. `0x56ce` and `0x58ce` are in neither the DIG2 nor the pipe allow table (checked by grep), so DP2 is the only instance that reaches the hook. DP1 and DP3 are matched in the header so the guard does not depend on the tables; they stay unreachable until an allow list changes (not changed here). Masked path: the DAL's REG_UPDATE is read-modify-write, so the write hook gets the full dword with bit 6 set. All three write hooks (w2, w4, atomw) apply the clear. Not verified on hardware. On the next armed boot, `novsc_seen` should match the DAL writes to 0x57ce, and `novsc_hits` should move with it. A `seen` of 0 while the DAL writes 0x40 means a write path is missed.
+
+**Checks.**
+- `make hosttest`: `novsc: all guards pass`. Guards N1..N10: dword map, DP0 and neighbours not targets, disarmed passthrough, DP2 0x40 to 0, DP1 and DP3, other bits kept, DP0 untouched, byte encoding and misaligned address, DP2 in the DIG2 allow table, NULL state.
+- Break-it: the bit clear removed from `rb_novsc.h` (`out = val`) gives FAIL novsc lines and rc 2. Restored, all guards pass again.
+- `make plugin`: rc 0, 45 warnings (same count as 3bnd-br), none on novsc lines.
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, no undefined or missing lines.
+- Dev plugin UUID `F5259887-2357-3615-A2EC-D74013834D10` (`dwarfdump --uuid`; never hand out).
+
+**Tool.** `logs/try.sh` moved to `tools/dpstream_try.sh` (`logs/` is gitignored, so the script was never tracked). Stream restart procedure, unchanged.
+
+**Not measured.** Nothing loaded, nothing booted with the boot-arg. Boot 714 used the dial. Next armed boot: `-rbgpudalnovsc` plus the external set, to see whether the boot-arg alone reproduces the dial result. After that: a real plane. DOMAIN1 is still gated, HUBP1 and MPCC1 are empty.
