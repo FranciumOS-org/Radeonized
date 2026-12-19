@@ -77018,3 +77018,82 @@ unit 2 152. The external periods (15.8 ms, 19.7 ms) are not proof of a hardware 
 Corrects 3bnd-ct: index 1 is not an unused port, it is one of the two MSI entries. Which of
 the two the DAL stream / OTG1 actually drives is NOT established. One monitor on one link can
 only be driven by one of them; the duplicate entry is the next thing to chase.
+
+## 3bnd-cw — why ATY,Belknap@0 also shows the MSI: two framebuffer index schemes, and index 0 is NOT the panel (2026-12-19, static + live read, no build, no load)
+
+Live boot (armed, `-rbgpudalbind`, `bind_armed` 1, `armed` 1): the user sees two online MSI displays. Changing the
+resolution on ATY,Belknap@1 reaches the monitor (480p turned it off); on ATY,Belknap@0 it does nothing. User observation,
+not re-measured here.
+
+TWO INDEXES, NOT ONE (rule 33: name the index before reading a boot)
+- Byte `fb+0x1e0` = `FbInitInfo[0]` (`initWithInfo`, 0xbf68868). It is published as `IOFBDependentIndex` by
+  `start()` (the reader is `movzbl 0x1e0(%rdi)` before the string at 0xbf68b8a). `isConsoleDevice` also compares it.
+  Call it DEPENDENT index.
+- `IOAccelIndex` and the pipe-init `index` (3bnd-cu, pipe+0x284) are a different numbering.
+- LIVE (ioreg, fbs dump):
+  | fb | id | DependentIndex | IOAccelIndex (pipe index) | display-type | port-number | display0 |
+  |---|---|---|---|---|---|---|
+  | ATY,Belknap@0 | 0x1000005c9 | 0 | 1 | LCD | 2 | MSI EDID |
+  | ATY,Belknap@1 | 0x1000005cc | 1 | 2 | LCD | 2 | MSI EDID |
+  | ATY,Belknap@2..4 | | 2..4 | 3..5 | NONE | -1 | none |
+  The RBPipeLog readout (`pl1_idx` 1 -> 0x5c9, `pl2_idx` 2 -> 0x5cc) agrees with the IOAccelIndex column.
+- So 3bnd-cs timeouts were on IOAccel pipe 1 = Belknap@0, and the bind that works is Belknap@1 = pipe 2.
+- `RBAMDFramebuffer` (the panel, pl0) is NOT an AMDRadeonX6000_AmdRadeonFramebuffer and has no DependentIndex.
+  So the "index 0 is the panel" assumption behind 3bnd (rb_dalbind.h header, and the comment in
+  `rbgpu_dalbind_run`: "Index 0 is the panel and is never touched here") is WRONG. AMD index 0 is Belknap@0.
+
+MEASURED (live, this boot)
+- `bind_idxmask` 31 (indexes 0..4 all reached our hook), `bind_calls` 5, `bind_applied` 1, `bind_why` 5 (last call
+  was idx 4, NOT_IDX1), `bind_readback` 2 and `bind_readbackb` 2 (both display objects of the bound fb = link 2),
+  `bind_conn` 1, `bind_fnok` 1, `bind_osok` 1, `fdb_calls` 5, `fdb_guard` 4 (last call, idx 4).
+- Our bind therefore touched exactly one fb: DependentIndex 1 = Belknap@1. Only that fb's records were written by us.
+- `diag_used` 1467 of 1536 at this readout.
+
+CODE-READ (25G342, `build/re/AMDRadeonX6000Framebuffer`, otool -tV)
+- `initializeFixedDisplayBinding` (0xbf691e6): `cmpb $0, 0x1e0(%rdi); jne skip`. So its body RUNS for DependentIndex 0
+  (Belknap@0) and is skipped for 1..4. Body: `controller->vt[0x880](1, &slot)` with `slot` preset to 0xff; if it
+  returns 0 the body reads `slot` as a link index, calls `getLink` (vt 0x8e8), `setStreamState` (vt 0x1b8), then
+  `isConnected` (vt 0x188), and writes display object A (`+0x81d0`) and B (`+0x81c8`): `+0x719` conn, `+0xd0` count 1,
+  `+0xec` link index; then `fb+0x89a4 |= 0x20`. Our bind mirrors this for index 1 with link 2 (3bnd).
+- `reportCapabilities_LinkInfo` (0xbf62380) publishes `port-number`: `port = getLink(recordB[0].+0xec)->vt[0x218]()`
+  when `recordB.+0xd0 != 0`, else -1. So Belknap@0 port 2 means its record 0 names a link whose port is 2.
+  Belknap@1 has port 2 because our bind wrote link 2 there. Belknap@2..4 have count 0, so -1.
+- Writers of a framebuffer's own record link (`+0xec`) inside the framebuffer class: `initializeFixedDisplayBinding`
+  only (0xbf69275, 0xbf6928f). Other writers exist in other classes (AmdBootModeParser::populatePipeConfigWithSavedConfig
+  via parseEfiBootData, AmdAgdcServices::translateConfigToDisplayPath via commitStreamConfiguration). NOT shown whether any
+  of them receives Belknap@0's record. `initializeBootDisplay` calls `setOffline` on fb records (clears `+0x719` only).
+- `handleFixedDisplayChangeEvent` (0xbf6a434) needs `fb+0x89a4 & 0x20`, then `getMyLink(0)` (0xbf6233c reads
+  `recordB[0].+0xec`). A record with count 0 gives no link, so no connect.
+
+CONCLUSION
+- Measured: Belknap@0 is the framebuffer Apple's own index-0 body runs for; it reports port 2 and the MSI EDID; our bind
+  writes only Belknap@1. The only writer of this record inside the framebuffer class is that body.
+- Likely (not measured): Apple's index-0 body bound Belknap@0's record 0 to the USB-C link (port 2) in this boot, and
+  Belknap@0 is the ghost (pipe 1, the timed-out one). The external link index 2 is taken from `vt[0x880]`, not measured.
+- Not established: whether the `vt[0x880]` call returns link 2 for Belknap@0, and whether another writer (AGDC or boot
+  parser) fills the same record. This is why no fix is built.
+
+WHY NOT BUILT (instruction: build only with clear evidence)
+- A boot-arg that skips the index-0 body (`-rbgpudalsolo`) would only remove the ghost if the body is the sole writer.
+  The AGDC and boot-parser writers are unproven, so a pass would not be trustworthy.
+
+ONE MEASUREMENT THAT SETTLES IT (read-only recorder, next plugin build, one armed boot)
+- In `hooked_fdb_3ext`, when `s+0x1e0 == 0` only: record `recordB[0].+0xd0` and `+0xec` and `+0x719` BEFORE and AFTER
+  `orig_fdb_3ext`, plus `port` via `getLink`. Keys `fdb0_pre_cnt`, `fdb0_pre_link`, `fdb0_post_cnt`, `fdb0_post_link`,
+  `fdb0_post_conn`.
+  - pre 0, post 1 with link 2 = the body wrote it (H1 holds).
+  - pre already 1 = another writer ran before the body.
+- Add a stashed-pointer poll on the refresh thread (read-only, the RBPipeLog pattern) to catch a late writer.
+- If H1 holds, the follow-up is `-rbgpudalsolo`: skip the original for DependentIndex 0 only, requires `-rbgpudalbind`,
+  the 25G342 hash, and the OS row; counters `solo_*`. Then read Belknap@0 `port-number` (expect -1) and the user's
+  resolution test.
+
+FOLLOW-UPS (not done here)
+- Fix the wrong comments ("index 0 is the panel") in `src/common/rb_dalbind.h` and `src/plugin/kern_start.cpp`
+  `rbgpu_dalbind_run` on the next plugin build (comment-only).
+- `IOAccelIndex` and DependentIndex differ by one. Name both in every readout key from now on.
+
+VERIFIED (this pass)
+- `sw_vers` 26.7.3 / 25G342 (matches the extracted binary). `sysctl kern.bootargs` shows the full external set with
+  `-rbgpudalbind -rbgpudaldig2 -rbgpudalpipe` etc.
+- No code change, so no `make plugin`, hosttest or kmutil run. Nothing loaded, unloaded, installed or rebooted.
