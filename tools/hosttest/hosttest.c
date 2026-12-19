@@ -69,6 +69,7 @@ int dmubopt_tests(void);     /* 3bnd-bb */
 int modelog_tests(void);     /* 3bnd-bg */
 int modeallow_tests(void);   /* 3bi */
 int npz_tests(void);        /* 3bnd-bk */
+int pipesnap_tests(void);   /* 3bnd-bn */
 int dmubfilter_tests(void);   /* 3bnd-p */
 int dig2_tests(void);         /* 3bnd-r */
 int pipe_tests(void);         /* 3bnd-t */
@@ -956,6 +957,7 @@ int main(int argc, char **argv)
     failures += modelog_tests();     /* 3bnd-bg */
     failures += modeallow_tests();   /* 3bi */
     failures += npz_tests();        /* 3bnd-bk */
+    failures += pipesnap_tests();   /* 3bnd-bn */
     failures += dmubfilter_tests();   /* 3bnd-p */
     failures += dig2_tests();         /* 3bnd-r */
     failures += pipe_tests();         /* 3bnd-t */
