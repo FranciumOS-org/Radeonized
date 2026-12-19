@@ -47,7 +47,7 @@
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
 #include "rb_digfe.h"    /* 3bnd-ae: -rbgpudigfe DIG2 SYMCLKC and BE_CNTL at the same trigger */
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
-#include "rb_dnp0.h"      /* 3bnd-bk: -rbgpudalnopipe0, CC_DC_PIPE_DIS bit 0 ORed in */
+#include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
@@ -9900,11 +9900,6 @@ static bool     g_tps3_on    = false;
 static rb_tps3_t g_tps3      = {};
 static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
 
-// 3bnd-bk: -rbgpudalnopipe0. ORs bit 0 (pipe 0 harvested) into the DAL's read of
-// CC_DC_PIPE_DIS, dword 0x358a (rb_dnp0.h). Read only; the hook only stages.
-static bool     g_dnp0_on    = false;
-static rb_dnp0_t g_dnp0      = {};
-static rb_dnp0_t g_dnp0_pub  = {};     // the state at the last publish
 // 3bnd-ac: PHY snapshots (read-only) around the DMCUB phyid-2 transmitter commands.
 // Armed by -rbgpudaldig2 and not -rbgpunophysnap. Walks need -rbgpudmubwin.
 static bool     g_physnap_on = false;
@@ -10762,38 +10757,6 @@ static uint32_t rbgpu_tps3_out(uint32_t reg, uint32_t wire, uint32_t out) {
                   g_tps3.last_addr, wire, out & ~(wire ^ mod));
     rbgpu_tps3_publish_if_due();
     return out & ~(wire ^ mod);
-}
-
-static void rbgpu_dnp0_publish(void) {
-    rbgpu_diag_set_num("dnp0_armed",     g_dnp0_on ? 1u : 0u);
-    rbgpu_diag_set_num("dnp0_reads",     g_dnp0.reads);
-    rbgpu_diag_set_num("dnp0_changed",   g_dnp0.changed);
-    rbgpu_diag_set_num("dnp0_last_orig", g_dnp0.last_orig);
-    rbgpu_diag_set_num("dnp0_last_sent", g_dnp0.last_sent);
-    g_dnp0_pub = g_dnp0;
-}
-
-static void rbgpu_dnp0_publish_if_due(void) {
-    const bool ev = g_dnp0.reads != g_dnp0_pub.reads &&
-                    (g_dnp0.reads <= 8u || (g_dnp0.reads % 256u) == 0u);
-    if (ev)
-        rbgpu_dnp0_publish();
-}
-
-// 3bnd-bk: `out` is what the DAL receives for `reg`. Dword 0x358a only.
-static uint32_t rbgpu_dnp0_out(uint32_t reg, uint32_t out) {
-    if (!g_dnp0_on || g_dal_enc == RB_DCN_ENC_NONE)
-        return out;
-    if (g_dal_enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
-        return out;
-    const uint32_t dw = (g_dal_enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
-    const uint32_t readsBefore = g_dnp0.reads;
-    const uint32_t res = rb_dnp0_read(&g_dnp0, 1, dw, out);
-    if (g_dnp0.reads != readsBefore && g_dnp0.reads <= 4u)
-        rbgpu_log("3bnd-bk: DAL read CC_DC_PIPE_DIS (%#x): returned %#x, sent %#x",
-                  reg, out, res);
-    rbgpu_dnp0_publish_if_due();
-    return res;
 }
 
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
@@ -11827,7 +11790,7 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     rbgpu_daw_note_rvr(reg, v);
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
-    return rbgpu_dnp0_out(reg, rbgpu_tps3_out(reg, v, v));              /* 3bnd-bk, 3bnd-aa */
+    return rbgpu_tps3_out(reg, v, v);              /* 3bnd-aa */
 }
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
@@ -11844,7 +11807,7 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
     const uint32_t canOut = rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
-    return rbgpu_dnp0_out(reg, rbgpu_tps3_out(reg, v, canOut));  /* 3bnd-bk, 3bnd-aa */
+    return rbgpu_tps3_out(reg, v, canOut);  /* 3bnd-aa */
 }
 static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {
     const uint32_t hwReg = rbgpu_dpg_remap_read(reg);
@@ -14053,6 +14016,72 @@ static void rbgpu_dlc_apply(mach_vm_address_t address, size_t size) {
     }
 }
 
+/* 3bnd-bm: -rbgpudalnopipe0, the free-pipe picker in AMDRadeonX6000Framebuffer
+ * (c009640, dcn-generic). The picker scans the pipe pool from index 0 and gives
+ * the first free entry to a stream; pipe 0 is the panel's. The 34-byte site+loop
+ * pattern, the guards and the verdicts live in src/common/rb_npz.h. Armed only
+ * with -rbgpudalpipe and -rbgpudalnopipe0 under the -rbgpudal gate. One match
+ * (the whole pattern) is rewritten, else nothing. Same write path as 3dlc. */
+__attribute__((noinline))
+static void rbgpu_npz_apply(mach_vm_address_t address, size_t size) {
+    const uint32_t armed = (checkKernelArgument("-rbgpudalnopipe0") &&
+                            checkKernelArgument("-rbgpudalpipe") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
+    const uint32_t textOk =
+        (address && size >= RB_NPZ_PAT_LEN &&
+         rb_fbstubs_text_ok(address) &&
+         rb_fbstubs_text_ok(address + size - 1u)) ? 1u : 0u;
+
+    /* Seeded before anything can refuse, so every key exists on every path. */
+    rbgpu_diag_set_num("npz_armed",   armed);
+    rbgpu_diag_set_num("npz_matches", 0);
+    rbgpu_diag_set_num("npz_applied", 0);
+    rbgpu_diag_set_num("npz_changed", 0);
+    rbgpu_diag_set_num("npz_verdict", 0);   /* RB_NPZ_V_UNSET */
+
+    uint64_t off = 0u;
+    uint32_t matches = 0u;
+    if (osOk && textOk) {
+        matches = rb_npz_scan(reinterpret_cast<const uint8_t *>(address),
+                              static_cast<uint64_t>(size), &off);
+    }
+    uint32_t verdict = rb_npz_plan(armed, osOk, textOk, matches);
+    uint32_t applied = 0u;
+    uint32_t changed = 0u;
+
+    if (verdict == RB_NPZ_V_READY) {
+        uint8_t *live = reinterpret_cast<uint8_t *>(address + off);
+        uint8_t before[RB_NPZ_PAT_LEN];
+        uint8_t after[RB_NPZ_PAT_LEN];
+        uint32_t j;
+        for (j = 0u; j < RB_NPZ_PAT_LEN; j++) { before[j] = live[j]; }
+        uint32_t lockOk = 0u;
+        if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
+            for (j = 0u; j < RB_NPZ_SITE_LEN; j++) { live[j] = rb_npz_new[j]; }
+            MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+            lockOk = 1u;
+        }
+        for (j = 0u; j < RB_NPZ_PAT_LEN; j++) { after[j] = live[j]; }
+        verdict = rb_npz_after(lockOk, rb_npz_window_eq(live, 1u));
+        applied = (verdict == RB_NPZ_V_PATCHED) ? RB_NPZ_SITES : 0u;
+        changed = rb_npz_changed(before, after, RB_NPZ_PAT_LEN);  /* rule 20 */
+    }
+
+    rbgpu_diag_set_num("npz_matches", matches > 255u ? 255u : matches);
+    rbgpu_diag_set_num("npz_applied", applied);
+    rbgpu_diag_set_num("npz_changed", changed);
+    rbgpu_diag_set_num("npz_verdict", verdict);
+    if (armed) {
+        if (applied) {
+            rbgpu_log("3bnd-bm: free-pipe picker patched (site at offset %#llx, changed %u): "
+                      "scan starts at pipe 1", (unsigned long long)off, changed);
+        } else {
+            rbgpu_log("3bnd-bm: free-pipe picker left as Apple ships it (verdict %u osOk %u "
+                      "textOk %u matches %u)", verdict, osOk, textOk, matches);
+        }
+    }
+}
+
 /* 3dls: -rbgpudallinkset, the runtime link dial. Every pure decision and every
  * refusal code is in src/common/rb_dplinkset.h. This part reads memory and makes
  * the one call, Apple's own AmdDalServices::setPreferredDpLinkSettings.
@@ -14912,7 +14941,6 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
         g_dal_dmub = false;                                        /* 3bnd-d */
         g_dal_dig2 = false;                                        /* 3bnd-r */
         g_dal_pipe = false;                                        /* 3bnd-t */
-        g_dnp0_on = false;                                         /* 3bnd-bk */
         g_dmubw_on = false;                                        /* 3bnd-o */
         g_dmubopt_on = false;                                      /* 3bnd-bb */
         g_dal_remap = false;
@@ -14943,6 +14971,8 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     /* 3dlc: the link cap, after the same -rbgpudal gate. Independent of 3smf and
      * 3nwt; its own boot-arg (-rbgpudallinkcap) decides whether it writes. */
     rbgpu_dlc_apply(address, size);
+    /* 3bnd-bm: the free-pipe picker, after 3dlc under the same -rbgpudal gate. */
+    rbgpu_npz_apply(address, size);
     /* 3dls: the runtime link dial's route, under the same -rbgpudal gate. Its own
      * boot-arg (-rbgpudallinkset) decides whether it routes. */
     rbgpu_dls_apply(patcher, id, address, size);
@@ -16268,12 +16298,6 @@ void RGPU::init() {
     rbgpu_tps3_publish();
     rbgpu_log("3bnd-aa: TPS4 hidden from the DAL on DP_MAX_DOWNSPREAD (0x003, 0x2203) %s "
               "(-rbgpudaltps3; needs -rbgpudaldig2 and rbgpudalenc=)", g_tps3_on ? "ARMED" : "off");
-    g_dnp0_on = (g_dal_on && g_dal_enc != 0 && checkKernelArgument("-rbgpudalnopipe0")) ? true : false;  /* 3bnd-bk */
-    rbgpu_dnp0_publish();
-    if (checkKernelArgument("-rbgpudalnopipe0") && !g_dnp0_on)
-        rbgpu_log("3bnd-bk: -rbgpudalnopipe0 REFUSED - it needs -rbgpudal and rbgpudalenc=");
-    rbgpu_log("3bnd-bk: CC_DC_PIPE_DIS (0x358a) bit 0 ORed into the DAL's read %s "
-              "(-rbgpudalnopipe0; needs -rbgpudal and rbgpudalenc=)", g_dnp0_on ? "ARMED" : "off");
     g_physnap_on = (g_dal_dig2 && g_dal_enc != 0 && !checkKernelArgument("-rbgpunophysnap")) ? true : false;  /* 3bnd-ac */
     g_physnap_extra_on = (g_physnap_on && checkKernelArgument("-rbgpuphyregs")) ? true : false;  /* 3bnd-ad */
     rbgpu_physnap_diag();
