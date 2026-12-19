@@ -14667,7 +14667,7 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
 static bool     g_poke_armed = false;
 static uint64_t g_poke_calls = 0;
 
-bool rbgpu_poke_dial(uint64_t arg) {
+static bool rbgpu_poke_body(uint64_t arg) {
     uint32_t op = 0, dw = 0, val = 0, prev = 0, got = 0;
     const int live = rbgpu_dmub_self_live();
     const uint32_t v = rb_poke_plan(arg, g_poke_armed ? 1 : 0, live, &op, &dw, &val);
@@ -14695,6 +14695,16 @@ bool rbgpu_poke_dial(uint64_t arg) {
     rbgpu_diag_set_num("poke_prev", prev);
     rbgpu_diag_set_num("poke_val",  got);
     return true;
+}
+
+/* 3bu: poke_seq is staged LAST, after poke_verdict, poke_prev and poke_val, on every
+ * path (accepted or refused). The tool polls it (tools/rbpoke.m) and reads the rest only
+ * once it has advanced, so a stale verdict is never shown as the answer to a new call.
+ * Pending diag entries drain in staged order (rule 31). */
+bool rbgpu_poke_dial(uint64_t arg) {
+    const bool ok = rbgpu_poke_body(arg);
+    rbgpu_diag_set_num("poke_seq", g_poke_calls);
+    return ok;
 }
 
 /* 3dlp: -rbgpudallinkpref, the DP link preference for EXTERNAL links. Pure logic
