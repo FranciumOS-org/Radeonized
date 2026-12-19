@@ -76783,3 +76783,23 @@ Static, dyld cache CoreDisplay (macOS 26.7.3 25G342): `tools/re/dyldcache.py dum
 4. Why Belknap is skipped: the regID miss makes `IOPresentmentCreateForRegistryID` return NULL in WindowServer (fd: ret 0). The companion-zero cause is still GUESSED (3bnd-cm: not reproduced in user space).
 
 **Plugin fix:** none proven, none made. The only plugin-side input is the AGDC reply, which already holds all six IDs (3bnd-cl). Next, read-only: the IOPresentment match inputs for one Belknap regID inside WindowServer, not a `src/plugin` change.
+
+## 3bnd-co — startup trace of the display pipes; forced WindowServer restart goes black (2026-12-19)
+
+**Correction to 3bnd-cn:** `FindDisplayPipeForService` does not create entries or retry
+(~3500 lookups / 5 s, zero Create calls under DTrace). The map is filled once, at
+WindowServer startup, by `InitializeDisplayPipes` from `IOPresentmentGetMap()`.
+
+**Measured (`dtrace -W WindowServer`):** at startup `IOPresentmentCreateForRegistryID`
+returns 0 for the Belknap entries (C++ throw inside `Framebuffer::Framebuffer`, caught)
+and non-zero for the laptop.
+
+**Reproduces outside WindowServer:** a test binary ad-hoc signed with
+`com.apple.private.gpuwrangler` gets 0 for a Belknap ID, no restart needed (it also got 0
+for the laptop, so it has no positive control yet). IOPresentment's own trace ends
+`F IOPresentmentCreateForRegistryID:3295: no match 0 0x1000005e7`; its device map does list
+all five Belknap entries (`fbN:N+1`) and ours (`fb5:0`). Next: `ioPresentmentMatch`.
+
+**Cost:** `sudo killall -9 WindowServer` (my suggestion; plain `killall` does nothing) left
+the panel black and the MSI solid green, system alive over remote control. Don't repeat.
+Capture: `logs/black-3bnd-co/` (untracked). One occurrence.
