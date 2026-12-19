@@ -117,7 +117,7 @@ LINUX_REF := $(firstword $(wildcard third_party/linux-ref) $(wildcard docs/linux
 # tools/fetch_amd_fw.sh, never committed - see third_party/LICENSE.amdgpu.
 AMD_FW := third_party/amd-fw
 
-HOSTTEST_SRCS := tools/hosttest/hosttest.c tools/hosttest/drr_test.c tools/hosttest/fbmode_test.c tools/hosttest/hidpi_test.c tools/hosttest/vblsrc_test.c tools/hosttest/ddc_test.c tools/hosttest/dcn_addr_test.c tools/hosttest/smu13_test.c tools/hosttest/agdc_test.c tools/hosttest/otg_test.c tools/hosttest/hubp_test.c tools/hosttest/hpd_test.c tools/hosttest/pg_test.c tools/hosttest/dig_test.c tools/hosttest/enc_test.c tools/hosttest/digbe_test.c tools/hosttest/dpaltq_test.c tools/hosttest/aux_test.c tools/hosttest/dpcd_test.c tools/hosttest/dpalt_test.c tools/hosttest/dio_test.c tools/hosttest/dpcspipe_test.c tools/hosttest/strenc_test.c tools/hosttest/strprog_test.c tools/hosttest/phy_test.c tools/hosttest/phyfsm_test.c tools/hosttest/fbstubs_test.c tools/hosttest/csvstages_test.c tools/hosttest/clfilter_test.c tools/hosttest/dmubscr_test.c tools/hosttest/dcio_test.c tools/hosttest/backlight_test.c tools/hosttest/defaults_test.c tools/hosttest/dmub_test.c tools/hosttest/osver_test.c tools/hosttest/retire_test.c tools/hosttest/gpuname_test.c tools/hosttest/dpdto_test.c tools/hosttest/dptx_test.c tools/hosttest/otgprog_test.c tools/hosttest/fwhdr_test.c tools/hosttest/atombios_test.c tools/hosttest/vfct_test.c tools/hosttest/dalring_test.c tools/hosttest/smufast_test.c tools/hosttest/nowait_test.c tools/hosttest/dalregress_test.c tools/hosttest/pcicfg_test.c tools/hosttest/vhs_test.c tools/hosttest/dalphy_test.c tools/hosttest/dalwrite_test.c tools/hosttest/dalbind_test.c tools/hosttest/dmubwin_test.c tools/hosttest/dmubwsub_test.c tools/hosttest/dmubfilter_test.c tools/hosttest/dig2_test.c tools/hosttest/pipe_test.c tools/hosttest/aux2rec_test.c tools/hosttest/trainlog_test.c tools/hosttest/digen_test.c tools/hosttest/digfe_test.c tools/hosttest/tps3_test.c tools/hosttest/physnap_test.c tools/hosttest/pend_test.c tools/hosttest/dallink_test.c tools/hosttest/dplinkset_test.c tools/hosttest/dlpref_test.c tools/hosttest/dmubopt_test.c tools/hosttest/modelog_test.c tools/hosttest/modeallow_test.c tools/hosttest/npz_test.c tools/hosttest/pipesnap_test.c tools/hosttest/dprefclk_test.c tools/hosttest/fields_test.c tools/hosttest/poke_test.c tools/hosttest/novsc_test.c tools/hosttest/dalpg_test.c
+HOSTTEST_SRCS := tools/hosttest/hosttest.c tools/hosttest/drr_test.c tools/hosttest/fbmode_test.c tools/hosttest/hidpi_test.c tools/hosttest/vblsrc_test.c tools/hosttest/ddc_test.c tools/hosttest/dcn_addr_test.c tools/hosttest/smu13_test.c tools/hosttest/agdc_test.c tools/hosttest/otg_test.c tools/hosttest/hubp_test.c tools/hosttest/hpd_test.c tools/hosttest/pg_test.c tools/hosttest/dig_test.c tools/hosttest/enc_test.c tools/hosttest/digbe_test.c tools/hosttest/dpaltq_test.c tools/hosttest/aux_test.c tools/hosttest/dpcd_test.c tools/hosttest/dpalt_test.c tools/hosttest/dio_test.c tools/hosttest/dpcspipe_test.c tools/hosttest/strenc_test.c tools/hosttest/strprog_test.c tools/hosttest/phy_test.c tools/hosttest/phyfsm_test.c tools/hosttest/fbstubs_test.c tools/hosttest/csvstages_test.c tools/hosttest/clfilter_test.c tools/hosttest/dmubscr_test.c tools/hosttest/dcio_test.c tools/hosttest/backlight_test.c tools/hosttest/defaults_test.c tools/hosttest/dmub_test.c tools/hosttest/osver_test.c tools/hosttest/retire_test.c tools/hosttest/gpuname_test.c tools/hosttest/dpdto_test.c tools/hosttest/dptx_test.c tools/hosttest/otgprog_test.c tools/hosttest/fwhdr_test.c tools/hosttest/atombios_test.c tools/hosttest/vfct_test.c tools/hosttest/dalring_test.c tools/hosttest/smufast_test.c tools/hosttest/nowait_test.c tools/hosttest/dalregress_test.c tools/hosttest/pcicfg_test.c tools/hosttest/vhs_test.c tools/hosttest/dalphy_test.c tools/hosttest/dalwrite_test.c tools/hosttest/dalbind_test.c tools/hosttest/dmubwin_test.c tools/hosttest/dmubwsub_test.c tools/hosttest/dmubfilter_test.c tools/hosttest/dig2_test.c tools/hosttest/pipe_test.c tools/hosttest/aux2rec_test.c tools/hosttest/trainlog_test.c tools/hosttest/digen_test.c tools/hosttest/digfe_test.c tools/hosttest/tps3_test.c tools/hosttest/physnap_test.c tools/hosttest/pend_test.c tools/hosttest/dallink_test.c tools/hosttest/dplinkset_test.c tools/hosttest/dlpref_test.c tools/hosttest/dmubopt_test.c tools/hosttest/modelog_test.c tools/hosttest/modeallow_test.c tools/hosttest/npz_test.c tools/hosttest/pipesnap_test.c tools/hosttest/dprefclk_test.c tools/hosttest/fields_test.c tools/hosttest/poke_test.c tools/hosttest/novsc_test.c tools/hosttest/dalpg_test.c tools/hosttest/vramdump_test.c
 
 hosttest: $(COMMON_SRCS) $(COMMON_HDRS) $(HOSTTEST_SRCS) $(BUILD_DIR)/kext/rb_smu13.o tools/hosttest/agdc_lookup_test.cpp src/plugin/rbgpu_agdc_lookup.hpp tools/hosttest/otg_kernel_test.cpp tools/hosttest/otg_kernel_shim.hpp src/plugin/rbgpu_agdc_otg.cpp
 hosttest: tools/hosttest/fb_vbl_test.cpp tools/hosttest/fb_vbl_shim.hpp src/fbkext/RBAMDFramebufferVBL.cpp
@@ -133,7 +133,7 @@ hosttest: tools/hosttest/fb_vbl_test.cpp tools/hosttest/fb_vbl_shim.hpp src/fbke
 	@$(CXX) $(filter-out -std=gnu11,$(HOST_CFLAGS)) -std=c++17 -DRBGPU_FB_VBL_HOSTTEST -Itools/hosttest tools/hosttest/fb_vbl_test.cpp src/fbkext/RBAMDFramebufferVBL.cpp -o $(OUT)/fb_vbl_test
 	@$(OUT)/fb_vbl_test
 
-tools: $(OUT)/rbdump
+tools: $(OUT)/rbdump $(OUT)/rbvram $(OUT)/msipattern
 
 .PHONY: fbvbl
 fbvbl: $(OUT)/fbvbl
@@ -664,7 +664,7 @@ fbpresent:
 # rebuild of the executable inside it. **A rebuild still rewrites the bundle,
 # so re-sign is part of the target, not a manual step** (2x5 lost framepump's
 # grant to exactly this).
-.PHONY: dstream animtest modeset pubms dmubbl ftbudget holdset tripleset drainset tickset dmubwdial linkset rbpoke mtlname dpcdread dpcdwrite dptrain edidread otgprog strencprog
+.PHONY: dstream animtest modeset pubms dmubbl ftbudget holdset tripleset drainset tickset dmubwdial linkset rbpoke rbvram msipattern mtlname dpcdread dpcdwrite dptrain edidread otgprog strencprog
 # 2zn: the DMCUB inbox oracle - reads the locate and the bring-up scan, and
 # sends ONE ABM command by name. See tools/dmubbl.m for why it is a tool and
 # not the slider.
@@ -719,6 +719,22 @@ $(OUT)/rbpoke: tools/rbpoke.m third_party/linux-ref/dcn_3_1_2_offset.h | $(OUT)
 	      -DRBPOKE_HDR=\"$(CURDIR)/third_party/linux-ref/dcn_3_1_2_offset.h\" \
 	      -o $@ $< \
 	      -framework IOKit -framework CoreFoundation -framework Foundation
+	@echo "  TOOL  $@"
+
+# 3bnd-bz: rbvram, the read-only VRAM dump through RembrandtGPUPeer (-rbgpudalpoke).
+# Built by `make tools`; run by the user (root). Packs with src/common/rb_vramdump.h.
+rbvram: $(OUT)/rbvram
+$(OUT)/rbvram: tools/rbvram.m src/common/rb_vramdump.h src/common/rb_dmubwsub.h | $(OUT)
+	clang -O2 -Wall -Wextra -Wno-deprecated-declarations -fobjc-arc -Isrc/common -o $@ $< \
+	      -framework IOKit -framework CoreFoundation -framework Foundation
+	@echo "  TOOL  $@"
+
+# 3bnd-bz: msipattern, the 1:1 device-pixel test pattern on the first external display.
+# Built by `make tools`; run by the user. Stays up until Ctrl-C.
+msipattern: $(OUT)/msipattern
+$(OUT)/msipattern: tools/msipattern.m | $(OUT)
+	clang -O2 -Wall -Wextra -Wno-deprecated-declarations -fobjc-arc -o $@ $< \
+	      -framework Cocoa -framework QuartzCore -framework CoreGraphics
 	@echo "  TOOL  $@"
 
 # 3bnd-o: the -rbgpudmubwin runtime dials. Built only; run by the user (root).

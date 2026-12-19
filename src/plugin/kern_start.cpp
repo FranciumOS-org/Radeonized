@@ -50,6 +50,7 @@
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
+#include "rb_vramdump.h" /* 3bnd-bz: -rbgpudalpoke, read-only VRAM dump (RBVramRead) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_novsc.h"     /* 3bnd-bs: -rbgpudalnovsc, DP1..3 MSA_MISC bit 0x40 cleared (VSC SDP colorimetry) */
 #include "rb_fields.h"    /* 3bnd-bp: -rbgpudalfields, DAL 3.0.2 <-> chip 3.1.2 field layouts */
@@ -14707,6 +14708,52 @@ bool rbgpu_poke_dial(uint64_t arg) {
     return ok;
 }
 
+/* 3bnd-bz: -rbgpudalpoke VRAM dump, the RBVramRead dial. A read of VRAM through
+ * MM_INDEX only (rb_dmubwsub_vram_read, policy in src/common/rb_vramdump.h): no VRAM
+ * write, no BAR0 map. Called from setProperties, never from a hook (3bnd-af).
+ * g_mmidx_lock is taken per 16-dword chunk and released before the next, so it is
+ * never held across a request or a publish. The bytes go to RBVramBlob, and only on an
+ * accepted request. vram_rc, vram_off and vram_len are staged before vram_seq, which the
+ * tool waits on (tools/rbvram.m), so a stale result is never read as the answer. */
+static uint64_t g_vram_calls = 0;
+static uint32_t g_vram_buf[RB_VRAMDUMP_REQ_MAX / 4u];
+
+static uint32_t rbgpu_vram_dump_body(uint64_t arg, uint64_t *off_o, uint32_t *len_o) {
+    const uint32_t v = rb_vramdump_plan(arg, g_poke_armed ? 1 : 0,
+                                        g_mmidx_lock != nullptr ? 1 : 0, off_o, len_o);
+    if (!rb_vramdump_accepted(v))
+        return v;
+    const uint64_t off = *off_o;
+    const uint32_t len = *len_o;
+    uint32_t done = 0u, rd = RB_DMUBWSUB_VR_OK;
+    for (;;) {
+        const uint32_t ndw = rb_vramdump_chunk_dw(len, done);
+        if (ndw == 0u)
+            break;
+        IOSimpleLockLock(g_mmidx_lock);
+        rd = rb_dmubwsub_vram_read(&g_hw, off + done, &g_vram_buf[done / 4u], ndw);
+        IOSimpleLockUnlock(g_mmidx_lock);
+        if (rd != RB_DMUBWSUB_VR_OK)
+            return RB_VRAMDUMP_RD_BASE + rd;
+        done += ndw * 4u;
+    }
+    if (!rbgpu_publish_blob("RBVramBlob", g_vram_buf, len))
+        return RB_VRAMDUMP_PUB;
+    return RB_VRAMDUMP_OK;
+}
+
+bool rbgpu_vram_dial(uint64_t arg) {
+    uint64_t off = 0;
+    uint32_t len = 0;
+    const uint32_t v = rbgpu_vram_dump_body(arg, &off, &len);
+    g_vram_calls++;
+    rbgpu_diag_set_num("vram_rc",  v);
+    rbgpu_diag_set_num("vram_off", off);
+    rbgpu_diag_set_num("vram_len", len);
+    rbgpu_diag_set_num("vram_seq", g_vram_calls);
+    return v == RB_VRAMDUMP_OK;
+}
+
 /* 3dlp: -rbgpudallinkpref, the DP link preference for EXTERNAL links. Pure logic
  * is in src/common/rb_dlpref.h. Two routes on stripped functions, found from the
  * named anchor by fixed deltas (A1), with the prologue bytes checked before any
@@ -16620,6 +16667,12 @@ void RGPU::init() {
     /* 3dpk: -rbgpudalpoke needs the pipe arm (above). Exact boot-arg match; not on a stock boot. */
     g_poke_armed = (checkKernelArgument("-rbgpudalpoke") && g_dal_pipe && !rbgpu_stock());
     rbgpu_diag_set_num("poke_armed", g_poke_armed ? 1u : 0u);
+    /* 3bnd-bz: the VRAM dump dial takes the MM_INDEX lock the walk uses. The walk and the
+     * sampler run only under -rbgpudmubwin, so with the poke arm alone nothing else takes
+     * this lock, and allocating it here is the only change. */
+    if (g_poke_armed && g_mmidx_lock == nullptr)
+        g_mmidx_lock = IOSimpleLockAlloc();
+    rbgpu_diag_set_num("vram_lock", g_mmidx_lock ? 1u : 0u);
     if (pipeWanted && !g_dal_pipe) {
         rbgpu_log("3bnd-t: -rbgpudalpipe REFUSED - it needs -rbgpudaldig2 armed and "
                   "rbgpudalenc= set; display pipes 1..3 stay DROPPED.");
