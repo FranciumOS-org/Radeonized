@@ -76829,3 +76829,17 @@ Open, not measured (no boot):
 - Index-to-list mapping for 0x711 is assumed (index k = list entry k). Not established from IOPresentment.
 - Index > 0 scaler extents are the PANEL's cached timing. That is a substitute (rule 17) for another display's mode, and CoreDisplay may trust it. Decide before reading any pipe result as hardware.
 - Matching-dictionary ownership follows `RembrandtGPUPeer.cpp` (release after `getMatchingServices`), not checked against xnu source.
+
+## 3bnd-cr — first boot with -rbgpuagdcext: MSI pipes created, frame submission fails, panel never leaves boot screen (2026-12-19)
+
+**Seen (one boot, 03:02):** panel frozen on verbose text + finished progress bar, MSI solid
+green from the start; force power-off. Next boot came up stock (sentinel), as designed.
+
+**Log (`logs/hang-3bnd-cr/`, untracked):** "Unable to find display pipe" = 0 (thousands
+before) — the 3bnd-cp fix works in WindowServer. Then 45x "Fallback GPU Display Pipe
+transaction submission failed", all on MSI MP2412C (surfaces 1280x720 and 720x576 BGRA),
+03:02:40..48. No 1920x1080 failure and no panic; the system stayed up (normal logging until
+03:05). Not known: why the panel was never drawn (no diag captured; a stock boot followed).
+
+**Next, before another armed boot with it:** why a Belknap transaction is rejected; consider
+listing one Belknap framebuffer, not five, and keeping the panel main.
