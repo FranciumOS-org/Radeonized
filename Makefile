@@ -101,7 +101,7 @@ KEXT_OBJS := $(BUILD_DIR)/kext/rb_discovery.o $(BUILD_DIR)/kext/rb_probe.o $(BUI
 KEXT_BUNDLE := $(OUT)/RembrandtProbe.kext
 KEXT_BIN    := $(KEXT_BUNDLE)/Contents/MacOS/RembrandtProbe
 
-.PHONY: all hosttest kext fbkext tools plugin mipprobe subret fbperf fbpresent blset mtlcave osrange iosurftex texprobe blitprobe xprobe screenprobe decodescreen permute bitfit surfdump surfwatch mtllinear mtlswizzle usageprobe cavecheck dispclk vramtest accelport slquery skyshaders cdchain useiop ioptest agdcinfo vramprobe lawtest noop ownership-test clean
+.PHONY: all hosttest kext fbkext tools plugin mipprobe subret fbperf fbpresent blset mtlcave osrange iosurftex texprobe blitprobe xprobe screenprobe decodescreen permute bitfit surfdump surfwatch mtllinear mtlswizzle usageprobe cavecheck dispclk vramtest accelport slquery skyshaders cdchain useiop ioptest agdcinfo agdcdump vramprobe lawtest noop ownership-test clean
 
 all: kext tools
 
@@ -133,7 +133,7 @@ hosttest: tools/hosttest/fb_vbl_test.cpp tools/hosttest/fb_vbl_shim.hpp src/fbke
 	@$(CXX) $(filter-out -std=gnu11,$(HOST_CFLAGS)) -std=c++17 -DRBGPU_FB_VBL_HOSTTEST -Itools/hosttest tools/hosttest/fb_vbl_test.cpp src/fbkext/RBAMDFramebufferVBL.cpp -o $(OUT)/fb_vbl_test
 	@$(OUT)/fb_vbl_test
 
-tools: $(OUT)/rbdump $(OUT)/rbvram $(OUT)/msipattern
+tools: $(OUT)/rbdump $(OUT)/rbvram $(OUT)/msipattern $(OUT)/agdcdump
 
 .PHONY: fbvbl
 fbvbl: $(OUT)/fbvbl
@@ -328,6 +328,14 @@ $(OUT)/ioptest: tools/ioptest.m | $(OUT)
 agdcinfo: $(OUT)/agdcinfo
 $(OUT)/agdcinfo: tools/agdcinfo.m | $(OUT)
 	clang -fobjc-arc -O2 -o $@ $< -framework Foundation -framework IOKit
+
+# agdcdump (3bnd-ci): replays the two queries CoreDisplay's association builder
+# makes (selectors 0xa0000001, 0xa0000002) on the AppleGPUWrangler user client it
+# opens (type 0), dumps the reply per node, and matches the reply IDs against
+# every IOFramebuffer and IOAccelerator. User space; no root. Raw reply -> logs/.
+agdcdump: $(OUT)/agdcdump
+$(OUT)/agdcdump: tools/agdcdump.m | $(OUT)
+	clang -fobjc-arc -O2 -Wall -o $@ $< -framework Foundation -framework IOKit
 
 # cdchain (2qc): CALL the ops-table thunks the compositor decision calls,
 # rather than reading a field out of a state dump. Arity of each was read

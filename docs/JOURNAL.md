@@ -76662,3 +76662,26 @@ Static only: `iop_text.dis` (IOPresentment `__text`, base `0x7ff815986000`). mac
 - No plugin change. `filter()` still cannot separate Belknap without an attribute, and the reply is Apple's. No build, no UUID, no hosttest.
 
 **Next static step:** resolve the 0x38 base disagreement above. Then read Apple's `0xa0000002` builder (`AppleGraphicsDeviceControlClient`) for the source of `D_k+8` and `D_k+0x220`.
+
+## 3bnd-ci (2026-12-19): agdcdump replays the builder's two queries; the open is refused without root, so nothing was sent
+
+Static first (IOPresentment `__text`, unslid base `0x7ff815986000`, scratchpad `iop_text.dis`), then one run as the normal user with `env -u DYLD_INSERT_LIBRARIES`. No sudo, no load, no boot-args, no EFI. macOS 26.7.3 (25G342). Tool: `tools/agdcdump.m` (`make agdcdump`, in `make tools`).
+
+**Proven, from disassembly:**
+- Connection (`ioPresentmentFindGPUWrangler`, `0x7ff8159881a0`): `IOMasterPort`, then `IOServiceMatching("AppleGPUWrangler")` (C string at `0x7ff81599f4f8`), `IOServiceGetMatchingServices`, `IOIteratorIsValid` == 1, the FIRST `IOIteratorNext` only (no name test, no loop), then `IOServiceOpen(svc, mach_task_self_, type 0, &conn)` at `0x7ff815988221`. The builder's connection is this one. It is not the type-2 `AppleGraphicsDeviceControl` open that `tools/agdcinfo.m` replays (2r5). The 3bnd-ce label "AGDC user client" is therefore not proven: the type-0 client is whatever `AppleGPUWrangler` returns.
+- Call 1, selector `0xa0000001` (`0x7ff8159887fc`): no scalars; struct in and out are the same 4 bytes `02 00 57 47`; input size 4; output size pointer holds 4. Sent only if the open succeeds.
+- Call 2, selector `0xa0000002` (`0x7ff815988836`): no scalars; struct in and out are the same 0x23bc zero bytes (bzero at `0x7ff8159887b6`); input size 0x23bc; output size pointer holds 0x23bc. Sent only if call 1 returns 0. Gate: rc 0 AND reply dword0 != 0.
+- Reply layout the builder reads: dword0 = device count (cap 16); device k at reply+0x3c+0x238k; sub-entry count at +0x18 (cap 8); companions at +0x08 and +0x220; X_j at +0x20+16j, Y_j at +0x28+16j.
+
+**Measured (normal user, one run):**
+- `IOServiceOpen(type 0)` on `AppleGPUWrangler` returned `0xe00002e2` (kIOReturnNotPermitted). Per the tool's rule, neither call was sent. No reply, so no `logs/agdcdump-3bnd-ci.bin`. Log: `logs/agdcdump-3bnd-ci.txt` (logs/ is git-ignored).
+- Registry, read-only, same run: 6 IOFramebuffer, 1 IOAccelerator.
+  - `RBAMDFramebuffer` regID `0x100000568` (laptop, under `IGPU@0`)
+  - `ATY,Belknap` x5 under `AMDRadeonX6000_AmdRadeonControllerNavi21`: `0x1000005d1`, `0x1000005d4`, `0x1000005d6`, `0x1000005dc`, `0x1000005df`
+  - `AMDRadeonX6000_AMDNavi21GraphicsAccelerator` `0x1000005f5`
+
+**Not proven:** the reply contents; which framebuffer has a reply entry; whether the type-0 client is AGDC; whether root or an entitlement is what the open needs (2qm saw NotPermitted unprivileged; root was not tried here).
+
+**Static conflict, not resolved:** re-reading the writer loop (`0x7ff815988880`..`0x7ff815988990`), its stores for sub-entry j are X at e-0x10, handle(X) at e-0x8, Y at e+0, with e = R+0x48+0x408k+0x80j. When companion A (dev+0x08) is non-zero, the same loop overwrites e-0x10 with A and e+0 with 0, for every sub-entry. The matcher reads its regID at R+0x58+0x408k+0x80j (writer +0x10), which the writer never stores. Under these stores the matcher can only see a zero regID, yet the laptop gets an association (3bnd-cd). So one of the two decodes is wrong. Not resolved; the reply would settle it.
+
+**Next (the user runs it, it needs root):** `sudo env -u DYLD_INSERT_LIBRARIES build/out/agdcdump logs/agdcdump-3bnd-ci.bin`. Read `armed` and `arm_why` for that boot before reading the reply (rules 8 and 15): the reply only says something about the AGDC answer in a boot where the plugin is loaded. Claude does not run it.
