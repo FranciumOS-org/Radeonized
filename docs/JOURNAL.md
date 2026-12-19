@@ -76815,3 +76815,17 @@ framebuffers, so `ioPresentmentMatch` never matches them ("no match").
 IDs (count at +0x30 = 6, IDs u64 from +0x3c) makes `ioPresentmentMatch` accept a Belknap ID;
 it then fails at "Unable to create IOAccelDisplayPipe", exactly like the panel's ID does in
 that process. Masks at +0x00.. need not change for the match. Not yet proven in WindowServer.
+
+## 3bnd-cq (2026-12-19): -rbgpuagdcext lists every framebuffer of the GPU in the 0x980 reply (built, not booted)
+
+Code: `src/common/rb_agdc_ext.h` (new: 0x980 writer, panel at +0x3c, extras at +0x44.. ascending by registry ID, N <= 19 because the last pointer must end inside 0xdc). `rb_agdc.h`: `rb_agdc_extcap_n` and `rb_agdc_reply_n` take `listed`; the old names are wrappers at 1, so the default is the same rule (index 0 only). `rbgpu_agdc.cpp`: `extRebuild()` in vendor(), CAS-guarded; retains held until the next rebuild; exact class; "same GPU" = one of eight providers is our IOPCIDevice; a list over 19 is refused whole (panel alone). Diag keys exist only with the arg: `agdc_ext_on`, `agdc_ext_calls` (rebuilds), `agdc_ext_seen`, `agdc_ext_count` (1+N), `agdc_ext_overflow`, `agdc_ext_busy`, `agdc_ext_req` (0x711 index > 0), `agdc_ext_last_fb`, `agdc_ext_last_ok`. The 1536-key table was not raised; check `diag_used` on the first capture.
+
+Tests: hosttest all passed, `agdcext` section in `tools/hosttest/agdcext_test.c`. Break-it (rule 48): no sort -> 6 FAIL; index check reverted to `!= 0` -> 7 FAIL; duplicate guard removed -> 3 FAIL; MAX 20 -> 5 FAIL (the test is tied to the constant); size guard removed -> 0 FAIL, so it is redundant behind the size-0xdc check and MAX 19 (kept as defence).
+
+Build: `make plugin` (not RELEASE) ok. UUID E983E4CA-5C7B-39D7-9605-AFFB44318871. `kmutil libraries -p` exit 0, 0 symbols from SystemKernelExtensions.kc, no IOGraphicsFamily. The 16 undefined Lilu API symbols are Lilu's own.
+
+Open, not measured (no boot):
+- Whether AMDRadeonX6000_AmdRadeonFramebuffer objects reach our IOPCIDevice through providers. `agdc_ext_seen` says it.
+- Index-to-list mapping for 0x711 is assumed (index k = list entry k). Not established from IOPresentment.
+- Index > 0 scaler extents are the PANEL's cached timing. That is a substitute (rule 17) for another display's mode, and CoreDisplay may trust it. Decide before reading any pipe result as hardware.
+- Matching-dictionary ownership follows `RembrandtGPUPeer.cpp` (release after `getMatchingServices`), not checked against xnu source.

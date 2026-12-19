@@ -162,6 +162,7 @@ External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
 - `-rbgpudigfe` (3bnd-ae, needs `-rbgpudaldig2` and `rbgpudalenc=`): at the DP2 trigger writes, SYMCLKC 0x162 to Linux 0x221 and DIG2_DIG_BE_CNTL 0x5770 bit 10 (`src/common/rb_digfe.h`); readouts `digfe_*`.
 - `-rbgpunomodelog` (3bnd-bg, default ON under `-rbgpudal`): disarms the RBModeLog recorder (validateDetailedTiming / addTimingInfo / validateTimingForSafeMode log; `tools/re/modelog_decode.py`).
 - `-rbgpumodeallow` (3bi, needs `-rbgpudal`): routes notifyModeValidation and returns 0 for 0xe00002e6 only (`src/common/rb_modeallow.h`); counters `modeallow_*`.
+- `-rbgpuagdcext` (3bnd-cq, needs `-rbgpuagdc`): 0x980 lists every `AMDRadeonX6000_AmdRadeonFramebuffer` on this GPU (panel first, then ascending registry ID); 0x711 accepts an index naming a listed entry; readouts `agdc_ext_*` (`src/common/rb_agdc_ext.h`).
 - `-rbgpuhevc` hardware HEVC · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.
 - Other `-rbgpufb*` experiment args: see the long card (git) or grep the journal.

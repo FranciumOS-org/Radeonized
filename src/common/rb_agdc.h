@@ -419,11 +419,15 @@ static inline int rb_agdc_cursor_entry(uint8_t *e) {
     return 0;
 }
 
-static inline int rb_agdc_extcap(void *out, size_t size,
-                                 uint32_t hactive, uint32_t vactive) {
+/* 3bnd-cq: `listed` is how many framebuffers the 0x980 reply listed. The index
+ * must name one of them. The default passes 1, which is the old rule exactly:
+ * index 0 only. */
+static inline int rb_agdc_extcap_n(void *out, size_t size,
+                                   uint32_t hactive, uint32_t vactive,
+                                   unsigned listed) {
     if (!out || size != RB_AGDC_EXTCAP_SIZE) return -1;
     uint8_t *p=(uint8_t *)out;
-    if (p[0] != 0) return -1;             /* one framebuffer, index 0 */
+    if (p[0] >= listed) return -1;        /* must name a listed framebuffer */
     uint32_t type=0;
     for (unsigned i=0;i<4;i++) type|=(uint32_t)p[4+i]<<(8*i);
     /* The scaler is the only type whose reply needs the real mode, so it keeps
@@ -470,14 +474,21 @@ static inline int rb_agdc_extcap(void *out, size_t size,
     return rb_agdc_cursor_entry(e);
 }
 
+static inline int rb_agdc_extcap(void *out, size_t size,
+                                 uint32_t hactive, uint32_t vactive) {
+    return rb_agdc_extcap_n(out,size,hactive,vactive,1);
+}
+
 /* Validate only the operations we implement. Later AGDC operations legitimately
  * have input data (e.g. 0x921 uses a 0xb0-byte input/output structure).
  * Classifying those as malformed hides the missing operation. */
 #define RB_AGDC_BAD_ARGUMENT (-1)
 #define RB_AGDC_UNSUPPORTED  (-2)
-static inline int rb_agdc_reply(unsigned attr, size_t in_size, void *out,
-                                size_t *out_size, uint64_t pci, uint64_t fb,
-                                const void *timing_v2) {
+/* 3bnd-cq: `listed` = framebuffers the 0x980 reply listed (1 unless
+ * -rbgpuagdcext). Only the 0x711 index check reads it. */
+static inline int rb_agdc_reply_n(unsigned attr, size_t in_size, void *out,
+                                  size_t *out_size, uint64_t pci, uint64_t fb,
+                                  const void *timing_v2, unsigned listed) {
     if (attr != 1 && attr != 0x980 && attr != 0x921 && attr != 0x711)
         return RB_AGDC_UNSUPPORTED;
     if (!out_size) return RB_AGDC_BAD_ARGUMENT;
@@ -488,7 +499,7 @@ static inline int rb_agdc_reply(unsigned attr, size_t in_size, void *out,
         const uint8_t *t=(const uint8_t *)timing_v2;
         const uint32_t h=rb_agdc_get32(t+RB_AGDC_V2_HACTIVE);
         const uint32_t v=rb_agdc_get32(t+RB_AGDC_V2_VACTIVE);
-        const int r=rb_agdc_extcap(out,*out_size,h,v);
+        const int r=rb_agdc_extcap_n(out,*out_size,h,v,listed);
         if (r == RB_AGDC_EXTCAP_UNSUPPORTED) return RB_AGDC_UNSUPPORTED;
         return r == 0 ? 0 : RB_AGDC_BAD_ARGUMENT;
     }
@@ -509,5 +520,11 @@ static inline int rb_agdc_reply(unsigned attr, size_t in_size, void *out,
     if (in_size) return RB_AGDC_BAD_ARGUMENT;
     return attr == 1 ? rb_agdc_vendor(out,*out_size)
                      : rb_agdc_capability(out,*out_size,pci,fb);
+}
+
+static inline int rb_agdc_reply(unsigned attr, size_t in_size, void *out,
+                                size_t *out_size, uint64_t pci, uint64_t fb,
+                                const void *timing_v2) {
+    return rb_agdc_reply_n(attr,in_size,out,out_size,pci,fb,timing_v2,1);
 }
 #endif
