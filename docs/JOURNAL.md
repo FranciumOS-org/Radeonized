@@ -77097,3 +77097,65 @@ VERIFIED (this pass)
 - `sw_vers` 26.7.3 / 25G342 (matches the extracted binary). `sysctl kern.bootargs` shows the full external set with
   `-rbgpudalbind -rbgpudaldig2 -rbgpudalpipe` etc.
 - No code change, so no `make plugin`, hosttest or kmutil run. Nothing loaded, unloaded, installed or rebooted.
+
+### 3bnd-cw BUILT: -rbgpudalsolo and the index-0 recorder (2026-12-19, built, not loaded, not booted)
+
+CONFIRMED BY DISASSEMBLY (25G342, `initializeFixedDisplayBinding`, 0xbf691e6)
+- Every exit reaches `xorl %eax,%eax; retq` at 0xbf692a6, so the function returns 0 on the guard path and on
+  all body paths. Skipping the body returns the same value.
+- The body writes only the binding: display objects A (+0x81d0) and B (+0x81c8) get `+0x719` conn, `+0xd0` count,
+  `+0xec` link; `fb+0x89a4 |= 0x20`. Nothing else in the framebuffer is written by it.
+- Index 1..4 already take the guard-skipped path (return 0, no writes) on every boot, so a skipped index 0 is in
+  the state the other framebuffers are in today.
+- NOT covered: the body's `vt[0x880]` query (controller, side effects not known) and its
+  `setStreamState(link 2, 0, 0)`. The index-1 bind makes the same setStreamState call on the same link when armed.
+  The vt[0x880] side effects, if any, are skipped with the body. This is disclosed, not proven absent.
+
+WHAT WAS BUILT
+- `src/common/rb_dalsolo.h`: `rb_dalsolo_pre(selfOk, idx, armed, bindArmed, osOk, fnOk)`, codes OK 0 (skip),
+  W_SELF 1, NOT_IDX0 2 (not a refusal: the original runs), W_NOT_ARMED 3, W_NO_BIND 4, W_OS 5, W_FNHASH 6.
+  `RB_DALSOLO_SKIP_RET` 0.
+- `tools/hosttest/dalsolo_test.c` (wired in the Makefile and hosttest.c): `dalsolo: ok`.
+- `src/plugin/kern_start.cpp`:
+  - `-rbgpudalsolo` read at plugin start (exact match, after `-rbgpudalbind`). The skip needs the bind armed,
+    the OS row (`g_dalbind_osok`) and the 25G342 hash (`g_dalbind_fnok`), both from the existing bind code.
+  - `hooked_fdb_3ext`: reads the dependent byte once (`guard`). For index 0 only (`fdb0`): publishes `fdb0_calls`,
+    takes the pre-state, decides, publishes `fdb0_solo_why` and `fdb0_skipped`, skips or calls the original,
+    then takes the post-state. The recorder (`rec0`) is armed by `-rbgpudalbind` alone and changes nothing.
+  - Pre/post reads use the existing `rbgpu_fdb_read_disp` (pointer-checked, staged diag only, no lock, no log).
+  - Comment fixed in `rbgpu_dalbind_run` and in `src/common/rb_dalbind.h`: index 0 is Belknap@0, not the panel.
+- CLAUDE.md: one bullet for `-rbgpudalsolo` and the `fdb0_*` recorder.
+
+KEYS (seeded at route time, so absence means dropped, rule 14)
+- `solo_armed`, `solo_skips` (count), `fdb0_calls`, `fdb0_solo_why`, `fdb0_skipped`.
+- `fdb0_pre_conn`, `fdb0_pre_cnt`, `fdb0_pre_link`, `fdb0_pre_why`, and the same four with `fdb0_post_`.
+- 13 new keys. Last live `diag_used` 1467 of 1536 (3bnd-cw readout) -> about 1480 projected. Read the real `diag_used`.
+- `fdb0_pre_why` / `fdb0_post_why` 1 = the object pointer was refused; `fdb0_*_conn` then holds the raw slot value.
+
+VERIFIED
+- `make hosttest`: `dalsolo: ok`, all other suites ok.
+- Break-it, one per guard (rule 48), scratch copies of `rb_dalsolo.h`: SELF, IDX, ARMED, BIND, OS, FNHASH each
+  break fired FAIL lines (2, 4, 2, 2, 2, 1). Control clean.
+- `make plugin`: exit 0, 45 warnings (unchanged, all pre-existing). `dalsolo: ok` inside the plugin build.
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: exit 0, no unresolved lines.
+- `grep -c IOGraphicsFamily src/plugin/Info.plist`: 0. `nm -u` for own symbols: 0.
+- Plugin UUID `E5E32807-A6E8-3225-B2B5-E7E074FEB383` (x86_64, `dwarfdump --uuid`).
+
+HOW TO READ THE RESULT (one armed boot each; the user runs the boot-arg commands)
+1. Boot A, `-rbgpudalbind` only (recorder): `ioreg -rl -c RembrandtGPUPeer | grep -o '"fdb0_[a-z_]*"=[0-9]*'`.
+   - `fdb0_pre_cnt` 0 and `fdb0_post_cnt` 1 with `fdb0_post_link` 2 = Apple's index-0 body wrote the record (H1).
+   - `fdb0_pre_cnt` 1 already = another writer ran first (H1 false for the write, the skip cannot remove it).
+   - Late state: `ioreg -rl -n "ATY,Belknap@0" | grep port-number` (2 = bound, -1 = not).
+2. Boot B, `-rbgpudalsolo` added (`sudo tools/efi.sh bootarg add -rbgpudalsolo`, user runs): `solo_armed` 1,
+   `fdb0_solo_why` 0, `fdb0_skipped` 1, `solo_skips` 1, `fdb0_post_cnt` equal to `fdb0_pre_cnt`. Belknap@0
+   `port-number` -1 and no MSI `display0` under it = the ghost is gone. Belknap@1 `port-number` 2 = bind unchanged.
+   Then the user's resolution test on Belknap@1 and the pipe-1 (Belknap@0) submission path.
+
+NOT DONE, STATED
+- No refresh-thread re-read of the index-0 record. It needs a retained framebuffer reference (a behaviour change)
+  or a verified lifetime owner; the framebuffer's teardown order is not verified. Late state is read from ioreg
+  `port-number` instead.
+- Nothing loaded, installed, booted or run under sudo.
+- The skipped `vt[0x880]` query and `setStreamState(link 2, 0, 0)` for index 0 (see above) are a known difference.
+- Bind (`-rbgpudalbind`) for index 1 still depends on the link state the original index-0 body would have left
+  (setStreamState); if the MSI does not come up under `-rbgpudalsolo`, that is the first thing to check.

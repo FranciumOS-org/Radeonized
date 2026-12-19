@@ -1,10 +1,12 @@
 /* rb_dalbind.h - 3bnd: the decision logic for `-rbgpudalbind`.
  *
  * Apple's AMDRadeonX6000_AmdRadeonFramebuffer::initializeFixedDisplayBinding
- * (25G342, VM 0xbf691e6, 195 bytes) does nothing when framebuffer index is not
- * 0: its guard byte at fb+0x1e0 is tested and the body is skipped. Index 0 is
- * the panel. Index 1 is never bound, so the USB-C link (DAL link index 2) has
- * no framebuffer attached to it, which is the 3bnd finding.
+ * (25G342, VM 0xbf691e6, 195 bytes) does nothing when its dependent index byte
+ * at fb+0x1e0 is not 0: the body is skipped. Index 0 is ATY,Belknap@0 (AMD
+ * framebuffer, IOAccelIndex 1), NOT the panel (the panel is RBAMDFramebuffer).
+ * Index 0's body RUNS and binds Belknap@0 to the USB-C link, which is why
+ * Belknap@0 also shows the monitor (journal 3bnd-cw). This bind handles index 1
+ * (ATY,Belknap@1, IOAccelIndex 2), which the original never binds.
  *
  * The opt-in body re-runs the original's sequence for index 1 with link index 2:
  *

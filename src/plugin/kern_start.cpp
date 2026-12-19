@@ -65,6 +65,7 @@
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
+#include "rb_dalsolo.h"  /* 3bnd-cw: -rbgpudalsolo, skip the original for AMD index 0 (Belknap@0) */
 
 #ifndef RB_HWID_MP1
 #define RB_HWID_MP1 1
@@ -12694,9 +12695,32 @@ static bool     g_dalbind_fnok    = false;   /* function bytes are the 25G342 by
 static uint32_t g_dalbind_calls   = 0;
 static uint32_t g_dalbind_idxmask = 0;
 
+/* 3bnd-cw: -rbgpudalsolo skips the ORIGINAL initializeFixedDisplayBinding body for
+ * AMD index 0 (ATY,Belknap@0, dependent index byte fb+0x1e0 == 0). Decision logic:
+ * src/common/rb_dalsolo.h. The read-only recorder for index 0 is armed by
+ * -rbgpudalbind alone and changes nothing. */
+static bool     g_dalsolo_armed = false;   /* -rbgpudalsolo                       */
+static uint32_t g_solo_skips    = 0;       /* original bodies skipped (index 0)   */
+static uint32_t g_fdb0_calls    = 0;       /* calls with dependent index 0        */
+
 /* Publishes every bind_* key at route time, so a key that reads 0 is a measured
  * zero and an absent key is a dropped one (rule 14). */
 static void rbgpu_dalbind_seed(KernelPatcher &patcher, size_t id) {
+    rbgpu_diag_set_num("solo_armed",    g_dalsolo_armed ? 1 : 0);
+    rbgpu_diag_set_num("solo_skips",    0);
+    rbgpu_diag_set_num("fdb0_calls",    0);
+    rbgpu_diag_set_num("fdb0_solo_why", 0);
+    rbgpu_diag_set_num("fdb0_skipped",  0);
+    rbgpu_diag_set_num("fdb0_pre_conn", 0);
+    rbgpu_diag_set_num("fdb0_pre_cnt",  0);
+    rbgpu_diag_set_num("fdb0_pre_link", 0);
+    rbgpu_diag_set_num("fdb0_pre_why",  0);
+    rbgpu_diag_set_num("fdb0_post_conn", 0);
+    rbgpu_diag_set_num("fdb0_post_cnt",  0);
+    rbgpu_diag_set_num("fdb0_post_link", 0);
+    rbgpu_diag_set_num("fdb0_post_why",  0);
+    g_solo_skips = 0;
+    g_fdb0_calls = 0;
     rbgpu_diag_set_num("bind_armed",    g_dalbind_armed ? 1 : 0);
     rbgpu_diag_set_num("bind_calls",    0);
     rbgpu_diag_set_num("bind_idxmask",  0);
@@ -12751,8 +12775,10 @@ static void rbgpu_dalbind_run(uintptr_t s, int selfOk) {
         rbgpu_diag_set_num("bind_idxmask", g_dalbind_idxmask);
     }
 
-    /* Only index 1 reads the controller and the display objects. Index 0 is the
-     * panel and is never touched here; the original has already done its work. */
+    /* Only index 1 reads the controller and the display objects. Index 0 is
+     * ATY,Belknap@0, not the panel (the panel is RBAMDFramebuffer; journal 3bnd-cw).
+     * Its original body runs unless -rbgpudalsolo skips it, and this function never
+     * touches index 0. */
     uint64_t ctrl = 0, dispA = 0, dispB = 0;
     int ctrlOk = 0, dispAOk = 0, dispBOk = 0;
     uint32_t nlinks = 0;
@@ -12868,13 +12894,46 @@ static uint32_t hooked_fdb_3ext(void *self) {
     /* The guard BEFORE the call is the one reading that explains a silent
      * no-op: a non-zero byte here means the body is skipped and the two exits
      * are indistinguishable from the outside, both returning zero. */
+    const uint32_t guard = readable
+        ? *reinterpret_cast<volatile uint8_t *>(s + RB_FDB_OFF_GUARD) : 0xffu;
     if (readable) {
-        rbgpu_diag_set_num("fdb_guard",
-            *reinterpret_cast<volatile uint8_t *>(s + RB_FDB_OFF_GUARD));
+        rbgpu_diag_set_num("fdb_guard", guard);
     }
 
-    const uint32_t ret = orig_fdb_3ext(self);
+    /* 3bnd-cw: AMD index 0 (ATY,Belknap@0). The read-only recorder runs before and
+     * after, armed by -rbgpudalbind alone. -rbgpudalsolo may skip the original body
+     * for this index only (src/common/rb_dalsolo.h). Index 1..4 are untouched. */
+    const bool fdb0 = readable && guard == RB_DALSOLO_IDX0;
+    const bool rec0 = fdb0 && g_dalbind_armed;
+    if (fdb0) {
+        rbgpu_diag_set_num("fdb0_calls", ++g_fdb0_calls);
+    }
+    if (rec0) {
+        rbgpu_fdb_read_disp(s, RB_FDB_OFF_DISP_B, "fdb0_pre_conn", "fdb0_pre_cnt",
+                            "fdb0_pre_link", "fdb0_pre_why");
+    }
+    bool skipped = false;
+    if (fdb0) {
+        const uint32_t why = rb_dalsolo_pre(readable ? 1 : 0, guard, g_dalsolo_armed ? 1 : 0,
+                                            g_dalbind_armed ? 1 : 0,
+                                            g_dalbind_osok ? 1 : 0,
+                                            g_dalbind_fnok ? 1 : 0);
+        skipped = rb_dalsolo_skips(why) != 0;
+        rbgpu_diag_set_num("fdb0_solo_why", why);
+        rbgpu_diag_set_num("fdb0_skipped",  skipped ? 1 : 0);
+        if (skipped) {
+            rbgpu_diag_set_num("solo_skips", ++g_solo_skips);
+        }
+    }
+
+    /* The skipped path returns what the original returns on every exit (25G342,
+     * 0xbf692a6: xorl %eax,%eax; retq). The original is not called at all. */
+    const uint32_t ret = skipped ? RB_DALSOLO_SKIP_RET : orig_fdb_3ext(self);
     rbgpu_diag_set_num("fdb_ret", ret);
+    if (rec0) {
+        rbgpu_fdb_read_disp(s, RB_FDB_OFF_DISP_B, "fdb0_post_conn", "fdb0_post_cnt",
+                            "fdb0_post_link", "fdb0_post_why");
+    }
 
     /* After, so a binding that DID happen is read rather than inferred from the
      * return - which is a constant and therefore says nothing (rule 13). */
@@ -16970,6 +17029,11 @@ void RGPU::init() {
     /* 3bnd: opt-in. The bind runs only inside processX6000FB's sentinel gate. */
     g_dalbind_armed = checkKernelArgument("-rbgpudalbind");
     rbgpu_log("3bnd: fixed-display bind of framebuffer 1 to the USB-C link %s",
+              g_dalbind_armed ? "ARMED by -rbgpudalbind" : "off");
+    /* 3bnd-cw: skip the original for AMD index 0 (Belknap@0). Needs -rbgpudalbind. */
+    g_dalsolo_armed = checkKernelArgument("-rbgpudalsolo");
+    rbgpu_log("3bnd-cw: index-0 solo skip %s; read-only index-0 recorder %s",
+              g_dalsolo_armed ? "ARMED by -rbgpudalsolo" : "off",
               g_dalbind_armed ? "ARMED by -rbgpudalbind" : "off");
     /* 3bnd-ck: AppleGPUWrangler reply recorder. Read only. Armed by -rbgpudalbind, disarmed by
      * -rbgpunowranglerlog. Its route is made from the AGDC kext-load callback (rbgpu_agdc.cpp). */
