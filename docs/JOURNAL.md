@@ -77004,3 +77004,17 @@ UNVERIFIED
 
 NEXT: first armed boot with `-rbgpudalbind` (armed by default). Read the readout above; if pl0 is the panel
 and pl1 is Belknap@0, the MSI transaction's index 1 is the fb that the 3bnd-cs timeouts were on.
+
+## 3bnd-cv — pipe index map measured: fbindex 1 is ATY,Belknap@0, and the MSI is listed twice (2026-12-19)
+
+Normal armed boot 18:34 (no `-rbgpuagdcext`), recorder 3bnd-cu (`pipelog_routed=1`, 6 calls):
+index 0 = RBAMDFramebuffer 0x10000057d, 1 = Belknap@0 0x1000005c9, 2 = Belknap@1
+0x1000005cc, 3 = Belknap@2 0x1000005ce (in Belknap order).
+Both Belknap@0 and @1 are `display-type LCD`, same MSI EDID, both `port-number 2`; CoreGraphics
+lists two online, active, unmirrored MSI displays (units 1 and 2; 1280x720@60 reported,
+pixel counts 1237500 and 540000). CVDisplayLink over 3 s (`logs/vbl.c`): panel 432, unit 1 189,
+unit 2 152. The external periods (15.8 ms, 19.7 ms) are not proof of a hardware vblank
+(CVDisplayLink can run from a timer).
+Corrects 3bnd-ct: index 1 is not an unused port, it is one of the two MSI entries. Which of
+the two the DAL stream / OTG1 actually drives is NOT established. One monitor on one link can
+only be driven by one of them; the duplicate entry is the next thing to chase.
