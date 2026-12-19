@@ -157,6 +157,7 @@ extern uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low);
 extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
 extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
+extern bool rbgpu_poke_dial(uint64_t arg);                  /* 3dpk */
 /* 2CA: the chip's own name and carve-out size, read from the shader-array
  * config and RCC_CONFIG_MEMSIZE in kern_start.cpp (which owns the aperture).
  * The framebuffer cannot do these reads - it runs no discovery and its
@@ -4379,6 +4380,14 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
         handled++;
         if (!rb_dls_accepted(rbgpu_dls_dial(RB_DLS_OP_CLEAR, dls_c->unsigned32BitValue())))
             rc = kIOReturnBadArgument;
+    }
+    /* 3dpk: -rbgpudalpoke, the runtime register dial. RBGPUPoke takes op | dw << 8 |
+     * value << 32 (src/common/rb_poke.h). A refusal is a bad argument; the verdict and
+     * the access are in the diag (poke_*). */
+    OSNumber *pok = OSDynamicCast(OSNumber, dict->getObject("RBGPUPoke"));
+    if (pok) {
+        handled++;
+        if (!rbgpu_poke_dial(pok->unsigned64BitValue())) rc = kIOReturnBadArgument;
     }
     OSNumber *dvr = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWVram"));
     if (dvr) {
