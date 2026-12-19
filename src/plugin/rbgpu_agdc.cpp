@@ -5,6 +5,7 @@
 #include "rbgpu_agdc_lookup.hpp"
 #include "RembrandtGPUPeer.hpp"
 #include "rb_agdc.h"
+#include "rb_agdc_ext.h"   /* 3bnd-cq: -rbgpuagdcext capability list (pure) */
 #include "rb_otg.h"
 #include "rb_wrangler.h"   /* 3bnd-ck: AppleGPUWrangler reply recorder (pure logic) */
 #include <Headers/kern_util.hpp>
@@ -57,6 +58,18 @@ bool early;
 // substituted field (rb_agdc.h names each one), so the default configuration
 // keeps answering the scaler alone - byte-for-byte what boots 165-169 did.
 bool extcapAll;
+// 3bnd-cq: -rbgpuagdcext, OFF by default. With it, the 0x980 reply lists every
+// AMDRadeonX6000_AmdRadeonFramebuffer on this GPU, not only the panel
+// (rb_agdc_ext.h). The list is rebuilt in vendor(), which is a user-client
+// call and not a DAL hook. Its objects are RETAINED until the next rebuild:
+// Apple turns each pointer into a registry ID inside the same call, so the
+// retain is what keeps each object alive until then. Nothing here is released
+// at unload; the kext is never unloaded (rule: no kmutil unload of the stack).
+bool extMode;
+volatile UInt32 extBusy;
+rb_agdc_fb_t extList[RB_AGDC_EXT_MAX];
+unsigned extN;
+volatile UInt32 extListed;   // 1 + extN; the 0x711 index check reads it
 // 2rx: run() may now be entered from THREE places (the wrangler notification,
 // rbgpu_agdc_load and the framebuffer hook) where the restored tree had one
 // live site, because `work` used to be NULL at load time. thread_call_enter on
@@ -291,6 +304,89 @@ void sampleTiming() {
     sampleTimingOtg();
 }
 
+// 3bnd-cq: the exact class. A subclass is not listed (rule: list what Apple's
+// AGDC lists, nothing it has not been asked about).
+const char extClass[]="AMDRadeonX6000_AmdRadeonFramebuffer";
+
+void extRelease() {
+    for (unsigned i=0;i<extN;i++) {
+        if (extList[i].ptr)
+            reinterpret_cast<IOService *>(extList[i].ptr)->release();
+        extList[i].id=0;
+        extList[i].ptr=0;
+    }
+    extN=0;
+}
+
+// 3bnd-cq: "the same GPU" = our IOPCIDevice is one of the first eight providers.
+bool extOnThisGpu(IOService *s) {
+    IOService *p=s->getProvider();
+    for (unsigned hop=0;p && hop<8;hop++) {
+        if (p==pci) return true;
+        p=p->getProvider();
+    }
+    return false;
+}
+
+// 3bnd-cq: rebuild the extra framebuffers for the 0x980 reply. Returns false when
+// another rebuild holds the list; the caller then lists the panel alone and does
+// not read the list. A list over RB_AGDC_EXT_MAX is refused whole (the panel
+// alone), never cut short: a partial list would be a claim about the rest.
+bool extRebuild() {
+    if (!OSCompareAndSwap(0,1,&extBusy)) {
+        rbgpu_diag_inc("agdc_ext_busy");
+        return false;
+    }
+    extRelease();
+    rbgpu_diag_inc("agdc_ext_calls");
+    bool overflow=false;
+    uint32_t seen=0;
+    if (pci && framebuffer) {
+        OSDictionary *m=IOService::serviceMatching(extClass);
+        OSIterator *it=m ? IOService::getMatchingServices(m) : nullptr;
+        if (m) m->release();
+        if (it) {
+            while (OSObject *o=it->getNextObject()) {
+                IOService *s=OSDynamicCast(IOService,o);
+                const OSMetaClass *mc=s ? s->getMetaClass() : nullptr;
+                if (!mc || !mc->getClassName() || strcmp(mc->getClassName(),extClass))
+                    continue;
+                if (s==framebuffer || s->isInactive() || !extOnThisGpu(s))
+                    continue;
+                seen++;
+                bool dup=false;
+                for (unsigned i=0;i<extN && !dup;i++)
+                    dup=extList[i].ptr==reinterpret_cast<uint64_t>(s);
+                if (dup) continue;
+                if (extN>=RB_AGDC_EXT_MAX) { overflow=true; break; }
+                s->retain();
+                extList[extN].id=s->getRegistryEntryID();
+                extList[extN].ptr=reinterpret_cast<uint64_t>(s);
+                extN++;
+            }
+            it->release();
+        }
+    }
+    if (overflow) extRelease();
+    rbgpu_diag_set_num("agdc_ext_seen",seen);
+    rbgpu_diag_set_num("agdc_ext_overflow",overflow ? 1u : 0u);
+    extListed=1u+extN;
+    rbgpu_diag_set_num("agdc_ext_count",extListed);
+    extBusy=0;
+    return true;
+}
+
+// 3bnd-cq: the 0x980 reply in -rbgpuagdcext. A busy rebuild lists the panel
+// alone (n = 0), which is exactly what the default reply says.
+int extCapReply(void *out,unsigned long *outSize) {
+    const bool built=extRebuild();
+    const unsigned n=built ? extN : 0u;
+    const int r=rb_agdc_capability_ext(out,outSize ? *outSize : 0,
+        reinterpret_cast<uint64_t>(pci),reinterpret_cast<uint64_t>(framebuffer),
+        extList,n);
+    return r<0 ? RB_AGDC_BAD_ARGUMENT : 0;
+}
+
 IOReturn vendor(void *,unsigned attr,unsigned long *,unsigned long inSize,
                 unsigned long *out,unsigned long *outSize,void *) {
     rbgpu_diag_set_num("agdc_vendor_attr",attr);
@@ -334,12 +430,27 @@ IOReturn vendor(void *,unsigned attr,unsigned long *,unsigned long inSize,
                    ? static_cast<const void *>(timingCache) : nullptr;
     // KERNEL pointers, not registry IDs. Apple's filtered 0x980 handler
     // still converts these before copying anything to userspace.
-    const int result=rb_agdc_reply(attr,inSize,out,outSize,
-        reinterpret_cast<uint64_t>(pci),reinterpret_cast<uint64_t>(framebuffer),v2);
+    // 3bnd-cq: -rbgpuagdcext lists the whole GPU in 0x980 and accepts a 0x711
+    // index that names a listed entry. Default: the panel alone, index 0 only.
+    const int result=(extMode && attr==0x980)
+        ? extCapReply(out,outSize)
+        : rb_agdc_reply_n(attr,inSize,out,outSize,
+              reinterpret_cast<uint64_t>(pci),reinterpret_cast<uint64_t>(framebuffer),v2,
+              extMode ? static_cast<unsigned>(extListed) : 1u);
     if (attr==0x921) rbgpu_diag_set_num("agdc_link_result",
                                         static_cast<uint64_t>(result));
     if (attr==0x711) {
         rbgpu_diag_set_num("agdc_extcap_result",static_cast<uint64_t>(result));
+        // 3bnd-cq: which non-zero index was asked for, and whether it was
+        // answered. Index 0 is the panel and is not counted here.
+        if (extMode && out && outSize && *outSize>=1) {
+            const uint8_t k=reinterpret_cast<const uint8_t *>(out)[0];
+            if (k) {
+                rbgpu_diag_inc("agdc_ext_req");
+                rbgpu_diag_set_num("agdc_ext_last_fb",k);
+                rbgpu_diag_set_num("agdc_ext_last_ok",result==0 ? 1u : 0u);
+            }
+        }
         if (result==0) rbgpu_diag_inc("agdc_extcap_answered");
         // 2v9: ONE KEY PER TYPE, because a last-wins key cannot express a
         // per-entry fact (rule 14) - `agdc_extcap_answered 0xf` says fifteen
@@ -896,6 +1007,11 @@ void rbgpu_agdc_load(KernelPatcher &p,size_t id,mach_vm_address_t base,size_t si
     rbgpu_diag_set_num("agdc_early",early ? 1u : 0u);
     extcapAll=rbgpu_arg("-rbgpuagdccaps");
     rbgpu_diag_set_num("agdc_extcap_all",extcapAll ? 1u : 0u);
+    // 3bnd-cq: opt-in. Without it no ext key is published and the reply is the
+    // panel alone, byte for byte what the boots before it booted.
+    extMode=rbgpu_arg("-rbgpuagdcext");
+    extListed=1;
+    if (extMode) rbgpu_diag_set_num("agdc_ext_on",1);
     if (!early) {
         // 2rz: the pre-2rx shape, which is the one boot 163 booted clean. The
         // framebuffer hook is then the ONLY trigger, so the publish lands

@@ -90,6 +90,7 @@ int poke_tests(void);         /* 3dpk */
 int vramdump_tests(void);    /* 3bnd-bz */
 int flipraw_tests(void);     /* 3bnd-cb */
 int wrangler_tests(void);     /* 3bnd-ck */
+int agdcext_tests(void);     /* 3bnd-cq */
 int dlpref_tests(void);      /* 3dlp */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
 int retire_tests(void);
@@ -986,6 +987,7 @@ int main(int argc, char **argv)
     failures += vramdump_tests();     /* 3bnd-bz */
     failures += flipraw_tests();      /* 3bnd-cb */
     failures += wrangler_tests();     /* 3bnd-ck */
+    failures += agdcext_tests();      /* 3bnd-cq */
     failures += dlpref_tests();       /* 3dlp */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */
     failures += retire_tests();
