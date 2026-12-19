@@ -50,6 +50,7 @@
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
+#include "rb_fields.h"    /* 3bnd-bp: -rbgpudalfields, DAL 3.0.2 <-> chip 3.1.2 field layouts */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
@@ -9905,6 +9906,9 @@ static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
 // 3bnd-bo: -rbgpudaldprefclk. Needs -rbgpudalpipe and rbgpudalenc=. Substitutes the
 // DPREFCLK value (600000000) for Apple's 730000000 in DP_DTO1..3_MODULO writes (rb_dprefclk.h).
 static rb_dprefclk_t g_dprefclk = {};
+// 3bnd-bp: -rbgpudalfields. Needs -rbgpudalpipe and rbgpudalenc=. Moves the ODM1..3 OPTC_DATA_SOURCE_SELECT
+// and HUBPRET1..3 HUBPRET_CONTROL fields between DAL 3.0.2 and chip 3.1.2 layouts (rb_fields.h).
+static rb_fields_t g_fields = {};
 
 // 3bnd-ac: PHY snapshots (read-only) around the DMCUB phyid-2 transmitter commands.
 // Armed by -rbgpudaldig2 and not -rbgpunophysnap. Walks need -rbgpudmubwin.
@@ -10791,6 +10795,51 @@ static uint32_t rbgpu_dprefclk_sub(uint32_t reg, uint32_t val) {
     return out;
 }
 
+/* 3bnd-bp: -rbgpudalfields. Stage only: the counters go to the diag, and the log
+ * lines are the first few, staged like rbgpu_dprefclk_sub's. No lock, no allocation. */
+static void rbgpu_fields_publish(void) {
+    rbgpu_diag_set_num("fld_armed",    g_fields.armed);
+    rbgpu_diag_set_num("fld_wr",       g_fields.wr);
+    rbgpu_diag_set_num("fld_rd",       g_fields.rd);
+    rbgpu_diag_set_num("fld_last_reg", g_fields.last_reg);
+    rbgpu_diag_set_num("fld_last_in",  g_fields.last_in);
+    rbgpu_diag_set_num("fld_last_out", g_fields.last_out);
+}
+
+static bool rbgpu_fields_due(uint32_t n) {
+    return n <= 16u || (n & 255u) == 0u;
+}
+
+// A DAL write of `val` to `reg` (the destination the original writer gets): 3.0.2 -> 3.1.2.
+static uint32_t rbgpu_fields_wr_hook(uint32_t reg, uint32_t val) {
+    if (g_fields.armed == 0u || g_dal_enc == RB_DCN_ENC_NONE)
+        return val;
+    const uint32_t before = g_fields.wr;
+    const uint32_t out = rb_fields_wr(&g_fields, rb_fields_dword(reg, g_dal_enc == RB_DCN_ENC_BYTE), val);
+    if (g_fields.wr != before) {
+        if (rbgpu_fields_due(g_fields.wr))
+            rbgpu_fields_publish();
+        if (g_fields.wr <= 8u)
+            rbgpu_log("3bnd-bp: write %#x 3.0.2 %#x -> 3.1.2 %#x", reg, val, out);
+    }
+    return out;
+}
+
+// A raw read of `hwreg` (the register the original reader was given) returned `val`: 3.1.2 -> 3.0.2.
+static uint32_t rbgpu_fields_rd_hook(uint32_t hwreg, uint32_t val) {
+    if (g_fields.armed == 0u || g_dal_enc == RB_DCN_ENC_NONE)
+        return val;
+    const uint32_t before = g_fields.rd;
+    const uint32_t out = rb_fields_rd(&g_fields, rb_fields_dword(hwreg, g_dal_enc == RB_DCN_ENC_BYTE), val);
+    if (g_fields.rd != before) {
+        if (rbgpu_fields_due(g_fields.rd))
+            rbgpu_fields_publish();
+        if (g_fields.rd <= 8u)
+            rbgpu_log("3bnd-bp: read %#x 3.1.2 %#x -> 3.0.2 %#x", hwreg, val, out);
+    }
+    return out;
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
@@ -10803,7 +10852,7 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
             rbgpu_digfe_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-ae */
         if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
             rbgpu_digen_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-y */
-        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, val), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, rbgpu_fields_wr_hook(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bp */
         orig_dal_w2_2ph(self, use, v2);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W2, g_dal_enc);  /* 3bnd-d, 3bnd-n */
@@ -11868,11 +11917,12 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
         return subst;
-    const uint32_t v = orig_dal_rvr(self, rbgpu_dal_rd_off(reg));
+    const uint32_t hwr = rbgpu_dal_rd_off(reg);
+    const uint32_t v = orig_dal_rvr(self, hwr);
     rbgpu_daw_note_rvr(reg, v);
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
-    return rbgpu_tps3_out(reg, v, v);              /* 3bnd-aa */
+    return rbgpu_fields_rd_hook(hwr, rbgpu_tps3_out(reg, v, v));   /* 3bnd-aa, 3bnd-bp */
 }
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
@@ -11880,7 +11930,8 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
         return subst;
-    uint32_t v = orig_dal_hwr_2pj(self, rbgpu_dal_rd_off(reg));
+    const uint32_t hwr = rbgpu_dal_rd_off(reg);
+    uint32_t v = orig_dal_hwr_2pj(self, hwr);
     rbgpu_dal_ring_note('r', reg, v, __builtin_frame_address(0));   /* 3dr */
     rbgpu_dal_count("dal_r_hw", &g_dal_r_hw);
     rbgpu_dre_note(reg, v);                                         /* 3dre */
@@ -11889,7 +11940,7 @@ static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     rbgpu_aux2_rec_op(RB_AUX2_OP_READ, reg, g_dal_enc, v);               /* 3bnd-t */
     rbgpu_train_feed(RB_AUX2_OP_READ, reg, g_dal_enc, v, self);          /* 3bnd-w */
     const uint32_t canOut = rbgpu_vhs_canary(self, reg, v);   /* 3vhs-c: returned value only */
-    return rbgpu_tps3_out(reg, v, canOut);  /* 3bnd-aa */
+    return rbgpu_fields_rd_hook(hwr, rbgpu_tps3_out(reg, v, canOut));  /* 3bnd-aa, 3bnd-bp */
 }
 static uint32_t hooked_dal_atomr_2pj(void *ctx, uint32_t reg) {
     const uint32_t hwReg = rbgpu_dpg_remap_read(reg);
@@ -16405,6 +16456,15 @@ void RGPU::init() {
     rbgpu_log("3bnd-bo: DP DTO 1..3 modulo 730000000 -> 600000000 %s (-rbgpudaldprefclk; "
               "needs -rbgpudalpipe and rbgpudalenc=; DP_DTO0 untouched)",
               g_dprefclk.armed ? "ARMED" : "off");
+    /* 3bnd-bp: -rbgpudalfields. Needs -rbgpudalpipe and rbgpudalenc=. ODM1..3 OPTC_DATA_SOURCE_SELECT and
+     * HUBPRET1..3 HUBPRET_CONTROL fields move between the DAL's 3.0.2 layout and the chip's 3.1.2 (rb_fields.h). */
+    g_fields.armed = (g_dal_pipe && g_dal_enc != 0 && checkKernelArgument("-rbgpudalfields")) ? 1u : 0u;
+    rbgpu_fields_publish();
+    if (checkKernelArgument("-rbgpudalfields") && !g_fields.armed)
+        rbgpu_log("3bnd-bp: -rbgpudalfields REFUSED - it needs -rbgpudalpipe and rbgpudalenc=");
+    rbgpu_log("3bnd-bp: DAL field layouts 3.0.2 -> 3.1.2 for ODM1..3 and HUBPRET1..3 %s (-rbgpudalfields; "
+              "needs -rbgpudalpipe and rbgpudalenc=; pipe 0 untouched)",
+              g_fields.armed ? "ARMED" : "off");
     /* 3bnd-bn: pipe-1 snapshot, read only. The live tick that reads it needs -rbgpudaldmub. */
     g_pipesnap_on = (g_dal_pipe && g_dal_dmub && !checkKernelArgument("-rbgpunopipesnap")) ? true : false;
     g_pipesnap.viol = rb_pipesnap_check(rb_pipesnap_tbl, RB_PIPESNAP_N);

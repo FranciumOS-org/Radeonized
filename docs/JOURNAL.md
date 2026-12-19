@@ -76271,3 +76271,31 @@ RBDIG2Drop (logs/boot-modeallow-peer.txt): DAL programs pipe 0 blocks for the ex
 - `make plugin`: rc 0, 45 warnings (same as 3bnd-bn, none on new lines). `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0. Dev plugin UUID 62670896-C855-3531-835C-EEA4F8936489 (never hand out). Not loaded.
 
 **Not measured.** Nothing booted. Next armed boot with the external set plus `-rbgpudaldprefclk`: read `dpref_hits` (must be >= 1 once the DAL programs DTO1), `dpref_last_reg` (0x146 expected for the panel's pipe 1 path), then OTG1 frame rate in RBPipe1Snap (60 Hz expected if the substitution is what the DAL uses). Read `dpref_armed` first (rule 34). The external set holds the sentinel (`-rbgpudaldmub`): after a good boot run `sudo nvram rbgpu-safe=0`.
+
+## 3bnd-bp: DAL field layouts 3.0.2 -> 3.1.2 (-rbgpudalfields) (2026-12-18, not loaded)
+
+**3bnd-bo booted** (`-rbgpudaldprefclk`). `DP_VID_M` reads 0x2336 (was 0x1cf0 at 49.2 Hz), so the pixel clock is fixed. DPCD 0x205 = 00. OPTC1 underflow status is set. The panel's OPTC1 still has no source, which is the field finding below.
+
+**Field-layout finding.** The DAL is built for DCN 3.0.2 and the chip is 3.1.2. Addresses are remapped; the field layouts were not. Proof: `ODM1_OPTC_DATA_SOURCE_SELECT` reads 0x00ff0100, which is the DAL's 3.0.2 `SEG0_SRC_SEL = 1` (mask 0xf00) plus the 3.0.2 SEG2/SEG3 = 0xf. In 3.1.2, SEG0 is at 0xf0000, so SEG0 reads 0xf (no source) and the 0x100 bit lands in `NUM_OF_OUTPUT_SEGMENT`.
+
+**Full comparison.** `logs/fields.py` moved to `tools/re/fields.py` and was extended (run `python3 -I tools/re/fields.py`, `--all` for every register). It checks every dword in the pipe and DIG2 allow lists: 2255 entries, 2239 names with fields in both headers (16 have no fields in one header: debug registers), 0 name/dword mismatches (seg[BASE_IDX] + offset), 0 `__SHIFT` values that disagree with the lowest set bit of `_MASK`. Result: 54 registers differ, 24 moved fields, 40 gone, 53 new.
+- Moved, pipe 1..3, translated (`src/common/rb_fields.h`): `ODM1..3_OPTC_DATA_SOURCE_SELECT` (NUM_OF_OUTPUT_SEGMENT 0xc@2 -> 0x300@8; SEG0..3 0xf00@8, 0xf000@12, 0xf0000@16, 0xf00000@20 -> 0xf0000@16, 0xf00000@20, 0xf000000@24, 0xf0000000@28); `HUBPRET1..3_HUBPRET_CONTROL` (DET_BUF_PLANE1_BASE_ADDRESS 0xfff@0 -> 0x1ff0@4; PACK_3TO2_ELEMENT_DISABLE 0x1000@12 -> 0x8000@15).
+- Moved, not translated: `OTG1..3_OTG_CONTROL` OTG_OUT_MUX, same shift (20), width 1 -> 2 bits. Values 0 and 1 are identical, so no translation is needed.
+- Gone, not translated (40 fields; the DAL's write of these bits lands on whatever 3.1.2 puts at that position; open risk): `HUBP1..3_DCHUBP_CNTL` HUBP_DISABLE; `OTG1..3_OTG_V_TOTAL_CONTROL` OTG_SET_V_TOTAL_MIN; `DOMAIN1..3_PG_CONFIG` and `_PG_STATUS` (DOMAIN_* and PGFSM fields); `HUBPRET1..3_HUBPRET_MEM_PWR_CTRL` and `_MEM_PWR_STATUS` (DET_MEM fields); `HUBPRET1..3_HUBPRET_READ_LINE_CTRL0` PIPE_READ_LINE; `CM1..3_CM_BLNDGAM_LUT_CONTROL` and `CM1..3_CM_GAMCOR_LUT_CONTROL` CM_*_LUT_READ_DBG; `DIG2_DIG_FIFO_STATUS` DIG_FIFO fields. HUBP_DISABLE is the one the DAL is most likely to set; it needs a decision before any armed boot writes HUBP1..3.
+- Pipe 0 is never in the table (ODM0 0x4f8b and HUBPRET0 0x3b2c are not targets).
+
+**What.** `src/common/rb_fields.h` (pure C). Per register: the moved fields as (3.0.2 mask, shift; 3.1.2 mask, shift). `out = (in & ~U) | moved fields`, where U is every moved mask in both layouts. Bits no moved field covers pass through; the same function runs both directions. Dwords: ODM1..3 0x4f9b, 0x4fab, 0x4fbb; HUBPRET1..3 0x3c08, 0x3ce4, 0x3dc0. The DET_BUF field is 12 bits in 3.0.2 and 9 bits in 3.1.2, so a write above 0x1ff loses its top bits (guard documents it).
+
+Hooks (`src/plugin/kern_start.cpp`): write translation in `hooked_dal_w2_2ph` (3.0.2 -> 3.1.2), applied before the DPREFCLK substitution. Read translation in `hooked_dal_rvr` and `hooked_dal_hwr_2pj` (3.1.2 -> 3.0.2), keyed on the register the original reader was given (`rbgpu_dal_rd_off` result, computed once). Not in `hooked_dal_w4_2ph` or the atom hooks: per journal 3bnd-w ("Duplicate cause, verified by disassembly"), the 4-arg writeReg32 is a read-modify-write that tail-calls the raw read and the 2-arg writer, and the atom wrappers tail-call the raw accessors. So a masked update is translated once in each direction. Not re-verified in the binary this session.
+
+Arming: `-rbgpudalfields`, needs `-rbgpudalpipe` and `rbgpudalenc=`. No existing boot-arg is a prefix of it or prefixed by it (`-rbgpudalfb` and `-rbgpudalfbreal` differ at the fourth letter).
+
+Counters, staged through the diag only: `fld_armed`, `fld_wr`, `fld_rd`, `fld_last_reg`, `fld_last_in`, `fld_last_out` (published on the first 16 and every 256th translation). Log lines `3bnd-bp:` for the first 8 writes and reads.
+
+**Checks made.**
+- `make hosttest`: `fields: all guards pass` (`tools/hosttest/fields_test.c`: dwords and pipe 0, disarmed, the proven 0x00ff0100 (3.0.2) -> 0xff010000 (3.1.2) with SEG0 = 1 at mask 0xf0000 and its read back, ODM round trip over all segment combinations, unmoved bits, HUBPRET, counters, NULL). Full run `hosttest: all passed`.
+- Break-it (SEG0 `to_sh` 16 -> 17 in a scratch copy): 5 `FAIL fields`, rc 1. Shipped header: rc 0.
+- `make plugin`: rc 0, 45 warnings, same count as 3bnd-bo, none on new lines. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0. Dev plugin UUID EED78C9D-FF1A-3C54-8D9B-0F5EC310BBED (`dwarfdump --uuid`; never hand out).
+- `tools/fetch_linux_ref.sh`: `dcn_3_0_2_sh_mask.h` sha256 93ac3578...c93dbc4, `dcn_3_1_2_sh_mask.h` sha256 bd256c55...6648c, pinned from the local bytes. The fetch itself was not re-run this session.
+
+**Not measured.** Nothing loaded. Next armed boot: the external set plus `-rbgpudalpipe -rbgpudaldprefclk -rbgpudalfields`. Read `fld_armed` first (rule 34). Then `fld_wr`/`fld_rd` (must be >= 1 once the DAL programs ODM1), `fld_last_reg` (0x4f9b, 0x4fab, 0x4fbb, 0x3c08, 0x3ce4, 0x3dc0), and `fld_last_in`/`fld_last_out`. OPTC1 underflow status is the control: it should clear if the SEG0 source reaches the chip in the 3.1.2 field.
