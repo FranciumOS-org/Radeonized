@@ -76202,3 +76202,32 @@ RBDIG2Drop (logs/boot-modeallow-peer.txt): DAL programs pipe 0 blocks for the ex
 **Checks.** `make hosttest` rc 0, no FAIL. `make plugin` rc 0. `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, no unresolved symbol. Plugin UUID 1CE6CE13-3E71-360B-97C0-4AFEF3D6E013 (unchanged from 3bnd-bk; build/out dev build, never hand out). Not loaded.
 
 **Not measured.** Nothing booted.
+
+## 3bnd-bm: -rbgpudalnopipe0 patches the free-pipe picker c009640 (scan starts at pipe 1) (2026-12-18, not loaded)
+
+**Site.** The free-pipe picker c009640 (dcn-generic, 5 callers) scans the pipe pool from index 0 and gives the first entry whose +8 field is NULL. The 19-byte site at c009736 (file offset 0xb5736 in build/re/AMDRadeonX6000Framebuffer) is replaced. The 15-byte loop at c009749 is kept, and the whole 34 bytes are matched.
+- Stock site: `48 85 c9 | 0f 84 a7 00 00 00 | 49 8d 86 f0 01 00 00 | 45 31 ed` (testq, je c0097e6, leaq 0x1f0(%r14), xorl %r13d).
+- Stock loop: `48 83 38 00 74 13 49 ff c5 48 05 30 05 00 00` (cmpq, je c009762, incq %r13, addq $0x530).
+- New site: `49 8d 86 20 07 00 00 | 41 bd 01 00 00 00 | 66 0f 1f 44 00 00` (leaq 0x720(%r14) = 0x1f0+0x530, movl $1 to %r13d, 6-byte nop).
+- Bytes were read with xxd, not taken from the disassembly text.
+
+**Checks made by hand.**
+- No branch targets c009736..c009748 (grep of fb.dis).
+- The removed test/je flags are not consumed: the loop's own cmpq sets its flags.
+- rcx (the pipe count from +0x2a8, loaded at c00972f) is kept as the loop bound, so the scan covers pipes 1..count-1.
+- Exactly one match of the 34-byte pattern in build/re/AMDRadeonX6000Framebuffer (positive control: the 19-byte site alone also matches once).
+
+**Assumption, not checked at runtime.** The count at +0x2a8 is at least 2 on this chip. The dcn302 constructor stores the constant 4 there. The count-0 guard (old `je c0097e6`) is gone, so a count of 0 would run the loop past the pool. The object identity (r14 pool = the dcn302 pipe pool) comes from the coordinator's identification and was not re-derived here.
+
+**Code.**
+- `src/common/rb_npz.h` (pure C): byte tables, `rb_npz_scan` (exact match, straddle and short-span refusals), `rb_npz_plan` (disarmed, OS, text, zero, ambiguous), `rb_npz_window_eq` (all 34 bytes), `rb_npz_after`, `rb_npz_changed`.
+- `rbgpu_npz_apply` in `src/plugin/kern_start.cpp`, called after `rbgpu_dlc_apply` under the same -rbgpudal gate. Armed only with `-rbgpudalnopipe0` and `-rbgpudalpipe`. Same write path as 3dlc (setKernelWriting, then readback, then the changed bit). Counters `npz_armed`, `npz_matches`, `npz_applied`, `npz_changed`, `npz_verdict`.
+- Removed the inert 3bnd-bk CC_DC_PIPE_DIS OR: `rb_dnp0.h`, `dnp0_test.c`, the dnp0 read-hook wrapper, its counters and its arming.
+
+**Checks.**
+- `tools/hosttest/npz_test.c`: `make hosttest` rc 0, `npz: passed`.
+- Break-it (window compare drops the loop tail, scratch copy): 1 FAIL line (`W1 loop tail byte differs`), rc 1. Control rc 0.
+- `make plugin` rc 0, 45 warnings (same count as before, none on the new lines). `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, no unresolved symbol.
+- Plugin UUID 6B292D41-B4B2-3DEA-B1EB-AC16F2568E8B (build/out, dev build: never hand out). Not loaded.
+
+**Not measured.** Nothing booted. Next armed boot with `-rbgpudal -rbgpudalpipe -rbgpudalnopipe0`: read `npz_matches` (must be 1), `npz_applied`, `npz_changed`, `npz_verdict`. Then check whether DAL's stream lands on pipe 1 (`RBDIG2Pass` / the DPG1 and OTG1 writes) and whether the monitor lights.
