@@ -76843,3 +76843,14 @@ transaction submission failed", all on MSI MP2412C (surfaces 1280x720 and 720x57
 
 **Next, before another armed boot with it:** why a Belknap transaction is rejected; consider
 listing one Belknap framebuffer, not five, and keeping the panel main.
+
+## 3bnd-cs — why 3bnd-cr failed: the first frame on fbindex 1 never completes (2026-12-19)
+
+Kernel log of the same boot (`logs/hang-3bnd-cr/accel.txt`):
+`IOAccelDisplayPipeTransaction time out after 300ms. framebufferIndex=1` — queue read 1,
+write 3, lastCompletedTransaction 0, pendingTransaction ID=1 not complete (errorCode 0,
+submittedReturn 0xe0014042, meaning not looked up), transactionInterruptEnabled=1; then
+225x `IOAccelDisplayPipe (fbindex=1) transaction stamp ... time out`.
+So the frames were queued and never reported done (not "rejected" at submit, as I first
+said). Guess, unverified: the flip-done interrupt for that pipe never arrives, or DAL's flip
+programming for it does not reach the hardware. Not established why the panel never drew.
