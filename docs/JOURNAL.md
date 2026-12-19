@@ -76730,3 +76730,31 @@ Built, not loaded. Armed by `-rbgpudalbind`, disarmed by `-rbgpunowranglerlog`. 
 ## 3bnd-cl: the GPUWrangler reply is correct; the Belknap IDs are in it (2026-12-19, recorder boot)
 
 armed=1, wr_route=2, 1323 calls, both queries rc 0, 9148 bytes copied uncut. The 0xa0000002 reply holds one device: +0x08 = AmdAgdcServices, +0x220 = accelerator, six subs = Belknap@0..4 (Y 1..5) and RBAMDFramebuffer (Y 0). So "the monitor's ID is missing from the reply" (3bnd-cg/ch) is DISPROVEN. WindowServer still logs "Unable to find display pipe" for Belknap@0 and @1 about 8000 times each per minute. The failure is after the reply: CoreDisplay's own association build or matcher. Capture: logs/ioreg-3bnd-cl.txt (untracked); decode tools/re/wrangler_decode.py.
+
+
+## 3bnd-cm (2026-12-19): the captured reply replayed into CoreDisplay's builder in our own process; the companion-zero guess does not reproduce, the matcher verdict is not reached
+
+Boot 02:17, macOS 26.7.3 (25G342). User-space only: no WindowServer, no sudo, no kext, no EFI, no boot-args. Tools: `tools/re/presentment_replay.c` (probe), `tools/re/wrangler_reply_extract.py` (refuses an incomplete or non-zero-rc blob). Scratch build in the session scratchpad.
+
+**Proven (executed):**
+- The reply is the same. The live RBWrangler blob (seq 58) equals the 3bnd-cl capture byte for byte (4 + 9148 bytes).
+- Addresses. IOPresentment's unslid base is `0x7ff815986000`; this boot's runtime base is `0x7ff8214ad000`, so the slide is `0xbb27000`. The builder (`0x7ff815988726`) and matcher (`0x7ff81598ae77`) are the unslid values plus the slide. `IOPresentmentCreateForRegistryID` is at unslid `0x7ff815986a67`, and `dlsym` agrees.
+- Method. Interposing did not reach the cache image, so the probe re-points IOPresentment's own GOT slots behind the `IOServiceOpen`, `IOServiceClose`, `IOConnectCallMethod` and `IOServiceGetMatchingService` stubs. Only AppleGPU* is "opened" (fake handle); selectors `0xa0000001` and `0xa0000002` return the captured bytes; every other connection is refused.
+- The builder accepts both replies (rc 0, device count 1). The writer then runs.
+- Name resolution (`IOServiceGetMatchingService` with `IORegistryEntryID`, hooked in IOPresentment only): every reply ID resolves to a non-zero handle in this process: Belknap `0x5e7, 0x5e9, 0x5ee, 0x5f0, 0x5f2`, laptop `0x582`, accelerator `0x603`, AGDC services `0x709`. Negative control: `0x1000009999` returns handle 0. So the 3bnd-cd guess that the Belknap companion handle is zero is NOT reproduced in an ordinary process. WindowServer itself is untested.
+- Writer effect (scan of the 0x4088-byte block at each lookup): sub j's X sits at `R+0x38+0x80j` and is overwritten by the device-level ID `0x709` (dev+0x08) during the same loop, for every sub. The accelerator `0x603` (dev+0x220) sits at `R+0x18+0x80j`. After the writer no X survives (laptop or Belknap), and no Y values survive either. The laptop and the Belknaps are treated identically by the writer in this process.
+
+**Not reached (the probe stops before the matcher's real operand):**
+- The builder returns NULL after the writer, in the AGDC enumeration. That enumeration opens each AppleGraphicsDeviceControl node, calls selector 1 on the wrangler (gate: dword +0x28 is 1 or 2, length non-zero), then selector `0x980` on another connection (the platform check `ioPresentmentValidatePlatformID`). The probe answers selector 1 with a SYNTHETIC gate (vendor 1, label in the log), refuses the other AGDC nodes, and cannot answer `0x980`, which was never captured.
+- By disassembly (read, not run), the map the builder returns is the value at `-0x2518(%rbp)`, filled from the 0x308-byte allocations, not the 0x4088 block. So the post-writer block the probe snapshots is not the matcher's operand. `T3` (matcher on that block: "no" for all six IDs) is therefore NOT a verdict.
+- Result: which node the laptop matches through, and why Belknap does not, is NOT proven.
+
+**Verdict.**
+- PROVEN: the replay is exact; the name lookup resolves the Belknap IDs in a user process; the writer overwrites every sub's X with the device-level ID when `dev+0x08` resolves.
+- GUESSED: the WindowServer failure is in the AGDC enumeration (the Belknap entries are not matched by it) or in a companion handle that is zero only inside WindowServer.
+- Plugin: no change proposed and none made. The fix cannot be proposed until the enumeration's answers are known.
+
+**Next (the user's decision where it needs a boot):**
+1. Capture every selector the enumeration sends on the wrangler and AGDC connections, not only 0xa0000001/2: selector 1, `0x980`, and whatever the connection-level calls are. That is a recorder change in `src/common/rb_wrangler.h` (plugin rebuild and a boot: approval first).
+2. Static, no boot: decode the enumeration loop (`0x7ff815988c18`..`0x7ff8159890b9`), the node-ID compare (`0x7ff815988e60`), and the `0x980` function (`0x7ff8159897d5`), and read which node field Belknap lacks.
+3. Replay again with those captured replies (`presentment_replay.c` takes the files; add files as arguments), with the matcher run on the builder's returned map.
