@@ -69,6 +69,11 @@ DCCG_PER_INSTANCE = (
 # OTG family above; they are listed here so a missing one is an error.
 DCCG_OTG_PER_INSTANCE = ("OTG{n}_PIXEL_RATE_CNTL", "OTG{n}_PHYPLL_PIXEL_RATE_CNTL")
 DCCG_SINGLE = ("SYMCLKC_CLOCK_ENABLE",)   # UNIPHY_C's symbol clock (DIG2)
+# 3bnd-bq: DC_IP_REQUEST_CNTL (3.1.2 dword 0x3553, BASE_IDX 2). DAL writes it as
+# 3.0.2 dword 0x3572; rb_dcn_remap.h maps that to 0x3553. It is a global
+# register, not per instance: its write ungates DOMAIN1. Not walled; DOMAIN0 is
+# not in this tuple and stays out of the table.
+GLOBAL_SINGLE = ("DC_IP_REQUEST_CNTL",)
 DOMAIN_PER_INSTANCE = ("DOMAIN{n}_PG_CONFIG", "DOMAIN{n}_PG_STATUS")
 # 3bnd-u: per-pipe update locks (VUPDATE_LOCK_SET<n>, BASE_IDX 3). Instance 0
 # is SET0 and is never taken; the regex families do not match these names.
@@ -154,6 +159,11 @@ def select(regs):
                 sys.exit("error: %s is not in %s" % (name, NEW_HDR))
             take(name, "VUPDATE_LOCK")
 
+    for name in GLOBAL_SINGLE:
+        if name not in regs:
+            sys.exit("error: %s is not in %s" % (name, NEW_HDR))
+        take(name, "DCIP")
+
     for name in DCCG_SINGLE:
         if name not in regs:
             sys.exit("error: %s is not in %s" % (name, NEW_HDR))
@@ -188,7 +198,7 @@ def check_forbidden(sel):
     none starts with a global or instance-0 prefix. Fails the generator, so a
     broadened pattern cannot put instance 0 or a shared register in the table."""
     for name in sel:
-        if name in DCCG_SINGLE:
+        if name in DCCG_SINGLE or name in GLOBAL_SINGLE:
             continue
         digit = instance_digit(name)
         if digit == 0:
@@ -274,7 +284,8 @@ def render(sel):
     lines.append(" * Per-instance registers of display pipes 1..3 of DCN 3.1.2 (instance 0")
     lines.append(" * is the internal panel and is never listed), the DOMAIN1..3 power gates,")
     lines.append(" * and the DCCG clock registers of OTG1..3, DP DTO 1..3, DPPCLK1..3 and")
-    lines.append(" * SYMCLKC. As ABSOLUTE BAR5 dword addresses (base[BASE_IDX] + offset).")
+    lines.append(" * SYMCLKC, and DC_IP_REQUEST_CNTL (3bnd-bq). As ABSOLUTE BAR5 dword")
+    lines.append(" * addresses (base[BASE_IDX] + offset).")
     lines.append(" * Source: %s" % NEW_HDR)
     lines.append(" * Segment bases: %s" % ", ".join(
         "%d=0x%04x" % (k, v) for k, v in sorted(g.DEFAULT_BASES.items())))

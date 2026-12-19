@@ -23,8 +23,37 @@ static int name_is(uint32_t i, const char *want) {
  * every entry is readable under the guard. */
 static void case_table(void) {
     uint32_t i, j;
-    ck(RB_PIPESNAP_N == 106u, "entry count is 106");
+    ck(RB_PIPESNAP_N == 175u, "entry count is 175 (106 + 69 DIG/DP/OTG/SYMCLK, 3bnd-bq)");
     ck(RB_PIPESNAP_N <= RB_PIPESNAP_CAP, "entry count within the cap");
+    /* 3bnd-bq: the blob layout is one block of words, no overlap, no gap. */
+    ck(RB_PIPESNAP_W_CMASK == RB_PIPESNAP_W_RMASK + RB_PIPESNAP_MASK_DW, "blob: changed mask follows read mask");
+    ck(RB_PIPESNAP_W_SKIPPED == RB_PIPESNAP_W_CMASK + RB_PIPESNAP_MASK_DW, "blob: skipped follows changed mask");
+    ck(RB_PIPESNAP_W_OTG1_FC == RB_PIPESNAP_W_SKIPPED + 1u, "blob: OTG1 frame follows skipped");
+    ck(RB_PIPESNAP_W_OTG0_FC == RB_PIPESNAP_W_OTG1_FC + 4u, "blob: OTG0 frame follows OTG1 frame");
+    ck(RB_PIPESNAP_W_VIOL == RB_PIPESNAP_W_OTG0_FC + 4u && RB_PIPESNAP_HDR_DW == 34u, "blob: violations then header end at 34");
+    ck(RB_PIPESNAP_VER == 2u, "blob version 2");
+    /* 3bnd-bq: every DIG0/DP0 entry (panel) has its DIG2/DP2 twin (external link). The
+     * DIG2 side has two older entries (DIG2_DIG_OUTPUT_CRC_*) with no panel twin, so the
+     * check is one way: panel -> external. */
+    {
+        uint32_t k, m, c0 = 0u, miss = 0u;
+        for (k = 0u; k < RB_PIPESNAP_N; k++) {
+            const char *nm = rb_pipesnap_tbl[k].name;
+            const char *tw = 0;
+            char buf[64];
+            if (strncmp(nm, "DIG0_", 5) == 0) { snprintf(buf, sizeof(buf), "DIG2_%s", nm + 5); tw = buf; }
+            else if (strncmp(nm, "DP0_", 4) == 0) { snprintf(buf, sizeof(buf), "DP2_%s", nm + 4); tw = buf; }
+            if (!tw)
+                continue;
+            c0++;
+            for (m = 0u; m < RB_PIPESNAP_N; m++)
+                if (strcmp(rb_pipesnap_tbl[m].name, tw) == 0)
+                    break;
+            if (m == RB_PIPESNAP_N)
+                miss++;
+        }
+        ck(c0 == 32u && miss == 0u, "every DIG0/DP0 entry has its DIG2/DP2 twin (32 panel entries)");
+    }
     ck(rb_pipesnap_check(rb_pipesnap_tbl, RB_PIPESNAP_N) == 0u, "table sound (no dup, bounds, wedge, null)");
     for (i = 0u; i < RB_PIPESNAP_N; i++) {
         ck(rb_pipesnap_read_ok(i) == 1, "every table entry passes the read guard");
@@ -51,6 +80,16 @@ static void case_table(void) {
             { "DIG2_DIG_BE_CNTL", 0x5770u },
             { "DP2_DP_VID_STREAM_CNTL", 0x57ccu },
             { "HUBPREQ1_DCSURF_SURFACE_INUSE", 0x3bbdu },
+            /* 3bnd-bq anchors (base 1 = 0xc0, base 2 = 0x34c0). */
+            { "DIG0_DIG_FE_CNTL", 0x554bu },
+            { "DP0_DP_LINK_CNTL", 0x55c8u },
+            { "DP0_DP_VID_STREAM_CNTL", 0x55ccu },
+            { "DIO_LINKA_CNTL", 0x53c4u },
+            { "OPP_PIPE0_OPP_PIPE_CONTROL", 0x4d4cu },
+            { "OTG0_OTG_H_TOTAL", 0x4feau },
+            { "OTG0_PIXEL_RATE_CNTL", 0x0140u },
+            { "SYMCLKA_CLOCK_ENABLE", 0x0160u },
+            { "DPSTREAMCLK_CNTL", 0x010au },
         };
         for (k = 0u; k < sizeof(an) / sizeof(an[0]); k++) {
             int found = 0;
@@ -124,7 +163,7 @@ static void case_record(void) {
     ck(n == RB_PIPESNAP_BLOB_DW, "R1 pack length");
     ck(out[0] == RB_PIPESNAP_VER && out[4] == RB_PIPESNAP_N, "R1 version and N");
     ck(out[RB_PIPESNAP_HDR_DW] == RB_PIPESNAP_UNREAD, "R1 unread entry is UNREAD, not a value");
-    ck(out[14] == RB_PIPESNAP_N, "R1 skipped count in blob");
+    ck(out[RB_PIPESNAP_W_SKIPPED] == RB_PIPESNAP_N, "R1 skipped count in blob");
 
     /* R2: full read, frames 5, 5, 7 for OTG1 and 9, 9, 9 for OTG0. Entry 10 moves,
      * entry 11 does not. */
@@ -158,8 +197,10 @@ static void case_record(void) {
     ck(out[RB_PIPESNAP_HDR_DW + RB_PIPESNAP_IX_OTG0_FC] == RB_PIPESNAP_UNREAD, "R3 unread frame is UNREAD in blob");
     ck(out[RB_PIPESNAP_HDR_DW + 10] == 0x2000u, "R3 blob carries the moved value");
     ck(out[1] == 5u && out[2] == 500u, "R3 seq and ms of the latest");
-    ck(out[15] == 5u && out[16] == 7u && out[17] == 1u && out[18] == 4u, "R3 OTG1 frame words in blob (4 reads)");
-    ck(out[19] == 9u && out[22] == 3u, "R3 OTG0 frame words in blob");
+    ck(out[RB_PIPESNAP_W_OTG1_FC] == 5u && out[RB_PIPESNAP_W_OTG1_FC + 1u] == 7u &&
+       out[RB_PIPESNAP_W_OTG1_FC + 2u] == 1u && out[RB_PIPESNAP_W_OTG1_FC + 3u] == 4u,
+       "R3 OTG1 frame words in blob (4 reads)");
+    ck(out[RB_PIPESNAP_W_OTG0_FC] == 9u && out[RB_PIPESNAP_W_OTG0_FC + 3u] == 3u, "R3 OTG0 frame words in blob");
     ck(n == RB_PIPESNAP_BLOB_DW, "R3 pack length");
 }
 

@@ -29,11 +29,11 @@
 #include "rb_dalphy.h"   /* rb_dpg_in_wedge */
 
 #define RB_PIPESNAP_BAR5_DW     0x20000u     /* BAR5 512 KB, absolute dwords */
-#define RB_PIPESNAP_CAP         128u
-#define RB_PIPESNAP_N           106u
-#define RB_PIPESNAP_MASK_DW     4u           /* 128 bits */
+#define RB_PIPESNAP_CAP         256u
+#define RB_PIPESNAP_N           175u
+#define RB_PIPESNAP_MASK_DW     8u           /* 256 bits (3bnd-bq: was 4 = 128) */
 #define RB_PIPESNAP_UNREAD      0xffffffffu  /* never a value: see read_mask */
-#define RB_PIPESNAP_VER         1u
+#define RB_PIPESNAP_VER         2u           /* 3bnd-bq: layout grew; v1 decoders refuse */
 
 /* Indices of the two frame counters in rb_pipesnap_tbl (checked by name in the test). */
 #define RB_PIPESNAP_IX_OTG1_FC  2u           /* OTG1_OTG_STATUS_FRAME_COUNT */
@@ -44,11 +44,18 @@
 #define RB_PIPESNAP_WHY_NOSELF  1u           /* DAL DMCUB object not live */
 #define RB_PIPESNAP_WHY_NOENC   2u           /* DAL register units unknown */
 
-/* Blob (RBPipe1Snap): dword 0 version, 1 seq, 2 ms of latest, 3 why, 4 N, 5 nolive
- * count, 6..9 read_mask, 10..13 changed_mask, 14 skipped, 15..18 OTG1 frame
- * (first,last,changes,samples), 19..22 OTG0 frame (same), 23 table violations at
- * arm, 24..25 zero, 26.. one value per entry (UNREAD when not read). */
-#define RB_PIPESNAP_HDR_DW      26u
+/* Blob (RBPipe1Snap), version 2: dword 0 version, 1 seq, 2 ms of latest, 3 why,
+ * 4 N, 5 nolive count, 6..13 read_mask, 14..21 changed_mask, 22 skipped,
+ * 23..26 OTG1 frame (first,last,changes,samples), 27..30 OTG0 frame (same),
+ * 31 table violations at arm, 32..33 zero, 34.. one value per entry (UNREAD when
+ * not read). The word indices below are what the decoder and hosttest read. */
+#define RB_PIPESNAP_W_RMASK     6u
+#define RB_PIPESNAP_W_CMASK     14u
+#define RB_PIPESNAP_W_SKIPPED   22u
+#define RB_PIPESNAP_W_OTG1_FC   23u
+#define RB_PIPESNAP_W_OTG0_FC   27u
+#define RB_PIPESNAP_W_VIOL      31u
+#define RB_PIPESNAP_HDR_DW      34u
 #define RB_PIPESNAP_BLOB_DW     (RB_PIPESNAP_HDR_DW + RB_PIPESNAP_N)
 
 typedef struct {
@@ -165,6 +172,78 @@ static const rb_pipesnap_reg_t rb_pipesnap_tbl[RB_PIPESNAP_N] = {
     { 0x5001u, "OTG0_OTG_CONTROL" },  /* base 2 + 0x1b41 */
     { 0x5009u, "OTG0_OTG_STATUS" },  /* base 2 + 0x1b49 */
     { 0x500cu, "OTG0_OTG_STATUS_FRAME_COUNT" },  /* base 2 + 0x1b4c */
+    /* 3bnd-bq: DIG/DP video-output registers, instance 0 (working panel) and 2
+     * (the external link), OTG0/1 timing, OPP_PIPE0/1, DIO, SYMCLK, DPSTREAMCLK.
+     * Appended so the indices of the frame counters above do not move. */
+    { 0x554bu, "DIG0_DIG_FE_CNTL" },  /* base 2 + 0x208b */
+    { 0x5570u, "DIG0_DIG_BE_CNTL" },  /* base 2 + 0x20b0 */
+    { 0x5571u, "DIG0_DIG_BE_EN_CNTL" },  /* base 2 + 0x20b1 */
+    { 0x5551u, "DIG0_DIG_FIFO_STATUS" },  /* base 2 + 0x2091 */
+    { 0x55c8u, "DP0_DP_LINK_CNTL" },  /* base 2 + 0x2108 */
+    { 0x55c9u, "DP0_DP_PIXEL_FORMAT" },  /* base 2 + 0x2109 */
+    { 0x55cbu, "DP0_DP_CONFIG" },  /* base 2 + 0x210b */
+    { 0x55ccu, "DP0_DP_VID_STREAM_CNTL" },  /* base 2 + 0x210c */
+    { 0x55cdu, "DP0_DP_STEER_FIFO" },  /* base 2 + 0x210d */
+    { 0x55d0u, "DP0_DP_VID_TIMING" },  /* base 2 + 0x2110 */
+    { 0x55d1u, "DP0_DP_VID_N" },  /* base 2 + 0x2111 */
+    { 0x55d2u, "DP0_DP_VID_M" },  /* base 2 + 0x2112 */
+    { 0x55d3u, "DP0_DP_LINK_FRAMING_CNTL" },  /* base 2 + 0x2113 */
+    { 0x55cau, "DP0_DP_MSA_COLORIMETRY" },  /* base 2 + 0x210a */
+    { 0x55ceu, "DP0_DP_MSA_MISC" },  /* base 2 + 0x210e */
+    { 0x560cu, "DP0_DP_MSA_TIMING_PARAM1" },  /* base 2 + 0x214c */
+    { 0x560du, "DP0_DP_MSA_TIMING_PARAM2" },  /* base 2 + 0x214d */
+    { 0x560eu, "DP0_DP_MSA_TIMING_PARAM3" },  /* base 2 + 0x214e */
+    { 0x560fu, "DP0_DP_MSA_TIMING_PARAM4" },  /* base 2 + 0x214f */
+    { 0x55ebu, "DP0_DP_SEC_CNTL" },  /* base 2 + 0x212b */
+    { 0x55cfu, "DP0_DP_DPHY_INTERNAL_CTRL" },  /* base 2 + 0x210f */
+    { 0x55d7u, "DP0_DP_DPHY_CNTL" },  /* base 2 + 0x2117 */
+    { 0x55d8u, "DP0_DP_DPHY_TRAINING_PATTERN_SEL" },  /* base 2 + 0x2118 */
+    { 0x55d9u, "DP0_DP_DPHY_SYM0" },  /* base 2 + 0x2119 */
+    { 0x55dau, "DP0_DP_DPHY_SYM1" },  /* base 2 + 0x211a */
+    { 0x55dbu, "DP0_DP_DPHY_SYM2" },  /* base 2 + 0x211b */
+    { 0x55dcu, "DP0_DP_DPHY_8B10B_CNTL" },  /* base 2 + 0x211c */
+    { 0x55deu, "DP0_DP_DPHY_SCRAM_CNTL" },  /* base 2 + 0x211e */
+    { 0x55e4u, "DP0_DP_DPHY_FAST_TRAINING" },  /* base 2 + 0x2124 */
+    { 0x55e5u, "DP0_DP_DPHY_FAST_TRAINING_STATUS" },  /* base 2 + 0x2125 */
+    { 0x5604u, "DP0_DP_DPHY_BS_SR_SWAP_CNTL" },  /* base 2 + 0x2144 */
+    { 0x5605u, "DP0_DP_DPHY_HBR2_PATTERN_CONTROL" },  /* base 2 + 0x2145 */
+    { 0x57cbu, "DP2_DP_CONFIG" },  /* base 2 + 0x230b */
+    { 0x57d3u, "DP2_DP_LINK_FRAMING_CNTL" },  /* base 2 + 0x2313 */
+    { 0x57cfu, "DP2_DP_DPHY_INTERNAL_CTRL" },  /* base 2 + 0x230f */
+    { 0x57d7u, "DP2_DP_DPHY_CNTL" },  /* base 2 + 0x2317 */
+    { 0x57d8u, "DP2_DP_DPHY_TRAINING_PATTERN_SEL" },  /* base 2 + 0x2318 */
+    { 0x57d9u, "DP2_DP_DPHY_SYM0" },  /* base 2 + 0x2319 */
+    { 0x57dau, "DP2_DP_DPHY_SYM1" },  /* base 2 + 0x231a */
+    { 0x57dbu, "DP2_DP_DPHY_SYM2" },  /* base 2 + 0x231b */
+    { 0x57dcu, "DP2_DP_DPHY_8B10B_CNTL" },  /* base 2 + 0x231c */
+    { 0x57deu, "DP2_DP_DPHY_SCRAM_CNTL" },  /* base 2 + 0x231e */
+    { 0x57e4u, "DP2_DP_DPHY_FAST_TRAINING" },  /* base 2 + 0x2324 */
+    { 0x57e5u, "DP2_DP_DPHY_FAST_TRAINING_STATUS" },  /* base 2 + 0x2325 */
+    { 0x5804u, "DP2_DP_DPHY_BS_SR_SWAP_CNTL" },  /* base 2 + 0x2344 */
+    { 0x5805u, "DP2_DP_DPHY_HBR2_PATTERN_CONTROL" },  /* base 2 + 0x2345 */
+    { 0x53c4u, "DIO_LINKA_CNTL" },  /* base 2 + 0x1f04 */
+    { 0x53c6u, "DIO_LINKC_CNTL" },  /* base 2 + 0x1f06 */
+    { 0x010au, "DPSTREAMCLK_CNTL" },  /* base 1 + 0x004a */
+    { 0x0160u, "SYMCLKA_CLOCK_ENABLE" },  /* base 1 + 0x00a0 */
+    { 0x0161u, "SYMCLKB_CLOCK_ENABLE" },  /* base 1 + 0x00a1 */
+    { 0x0163u, "SYMCLKD_CLOCK_ENABLE" },  /* base 1 + 0x00a3 */
+    { 0x0164u, "SYMCLKE_CLOCK_ENABLE" },  /* base 1 + 0x00a4 */
+    { 0x0125u, "SYMCLK32_SE_CNTL" },  /* base 1 + 0x0065 */
+    { 0x4d4cu, "OPP_PIPE0_OPP_PIPE_CONTROL" },  /* base 2 + 0x188c */
+    { 0x0140u, "OTG0_PIXEL_RATE_CNTL" },  /* base 1 + 0x0080 */
+    { 0x4feau, "OTG0_OTG_H_TOTAL" },  /* base 2 + 0x1b2a */
+    { 0x4febu, "OTG0_OTG_H_BLANK_START_END" },  /* base 2 + 0x1b2b */
+    { 0x4fecu, "OTG0_OTG_H_SYNC_A" },  /* base 2 + 0x1b2c */
+    { 0x4fedu, "OTG0_OTG_H_SYNC_A_CNTL" },  /* base 2 + 0x1b2d */
+    { 0x4feeu, "OTG0_OTG_H_TIMING_CNTL" },  /* base 2 + 0x1b2e */
+    { 0x4fefu, "OTG0_OTG_V_TOTAL" },  /* base 2 + 0x1b2f */
+    { 0x4ff3u, "OTG0_OTG_V_TOTAL_CONTROL" },  /* base 2 + 0x1b33 */
+    { 0x4ff6u, "OTG0_OTG_V_BLANK_START_END" },  /* base 2 + 0x1b36 */
+    { 0x4ff7u, "OTG0_OTG_V_SYNC_A" },  /* base 2 + 0x1b37 */
+    { 0x4ff8u, "OTG0_OTG_V_SYNC_A_CNTL" },  /* base 2 + 0x1b38 */
+    { 0x506du, "OTG1_OTG_H_SYNC_A_CNTL" },  /* base 2 + 0x1bad */
+    { 0x506eu, "OTG1_OTG_H_TIMING_CNTL" },  /* base 2 + 0x1bae */
+    { 0x5078u, "OTG1_OTG_V_SYNC_A_CNTL" },  /* base 2 + 0x1bb8 */
 };
 
 typedef struct {
@@ -299,21 +378,21 @@ static inline uint32_t rb_pipesnap_pack(const rb_pipesnap_t *s, uint32_t *out)
     out[4] = RB_PIPESNAP_N;
     out[5] = s->nolive;
     for (i = 0u; i < RB_PIPESNAP_MASK_DW; i++) {
-        out[6u + i]  = s->read_mask[i];
-        out[10u + i] = s->changed_mask[i];
+        out[RB_PIPESNAP_W_RMASK + i] = s->read_mask[i];
+        out[RB_PIPESNAP_W_CMASK + i] = s->changed_mask[i];
     }
-    out[14] = s->skipped;
-    out[15] = s->fc1.first;
-    out[16] = s->fc1.last;
-    out[17] = s->fc1.changes;
-    out[18] = s->fc1.samples;
-    out[19] = s->fc0.first;
-    out[20] = s->fc0.last;
-    out[21] = s->fc0.changes;
-    out[22] = s->fc0.samples;
-    out[23] = s->viol;
-    out[24] = 0u;
-    out[25] = 0u;
+    out[RB_PIPESNAP_W_SKIPPED] = s->skipped;
+    out[RB_PIPESNAP_W_OTG1_FC + 0u] = s->fc1.first;
+    out[RB_PIPESNAP_W_OTG1_FC + 1u] = s->fc1.last;
+    out[RB_PIPESNAP_W_OTG1_FC + 2u] = s->fc1.changes;
+    out[RB_PIPESNAP_W_OTG1_FC + 3u] = s->fc1.samples;
+    out[RB_PIPESNAP_W_OTG0_FC + 0u] = s->fc0.first;
+    out[RB_PIPESNAP_W_OTG0_FC + 1u] = s->fc0.last;
+    out[RB_PIPESNAP_W_OTG0_FC + 2u] = s->fc0.changes;
+    out[RB_PIPESNAP_W_OTG0_FC + 3u] = s->fc0.samples;
+    out[RB_PIPESNAP_W_VIOL] = s->viol;
+    out[32] = 0u;
+    out[33] = 0u;
     for (i = 0u; i < RB_PIPESNAP_N; i++)
         out[RB_PIPESNAP_HDR_DW + i] = rb_pipesnap_mask_get(s->read_mask, i) ? s->last[i]
                                                                              : RB_PIPESNAP_UNREAD;
