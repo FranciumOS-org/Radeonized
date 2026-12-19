@@ -76500,3 +76500,9 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 - **Break-it (V8, 512 MB guard removed in a scratch copy).** Two `FAIL vramdump: V8 ...` lines, rc 1. Repo untouched.
 - **Not run.** Nothing loaded. `rbvram` not run. `msipattern` compiled only, not shown on a display.
 - **Open.** Apple's DAL is not audited for MM_INDEX use (3bnd-p residual gap), so the dump's lock does not cover DAL writes. The 3dpk poke dial does not take this lock either; its accesses go through the DAL register accessors.
+
+## 3bnd-ca (2026-12-19, boot 30644169): the MSI flip is never written to HUBP1
+
+- msipattern (now on every external screen, display colour space; captures are bit-exact) + rbvram search of VRAM 16MB..160MB (reader refused at 0xa130000): no pattern at DAL's 0x08380000 (it held shader data). Only transient linear, bottom-up copies (0x3c80000, 0x4130000, 0x6720000) that cleared when the window closed.
+- HUBP1 keeps the modeset address 0x1_08380000. The pipe flip hook (3bnd / -rbgpuflipprobe) shows fliprq_calls=35840, ret=1: Apple's display pipe asks to flip and no DCN write follows. So the desktop is in the flip resources, not at the DAL address; boot 717's picture at 0x08380000 was probably a flip surface allocated there (unproven).
+- Next: record the flip resource's VRAM address / pitch / swizzle / DCC per pipe index (read-only), then program HUBP1 from the refresh thread.

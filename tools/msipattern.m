@@ -24,20 +24,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static NSScreen *externalScreen(void)
-{
-    for (NSScreen *s in [NSScreen screens]) {
-        NSNumber *num = s.deviceDescription[@"NSScreenNumber"];
-        if (!num)
-            continue;
-        if (!CGDisplayIsBuiltin((CGDirectDisplayID)num.unsignedIntValue))
-            return s;
-    }
-    return nil;
-}
-
 /* The pattern, one 32-bit pixel per device pixel, copied into a CGImage. */
-static CGImageRef makePattern(size_t w, size_t h)
+static CGImageRef makePattern(size_t w, size_t h, unsigned scrn, CGColorSpaceRef cs)
 {
     uint8_t *px = malloc(w * h * 4u);
     if (!px)
@@ -47,75 +35,67 @@ static CGImageRef makePattern(size_t w, size_t h)
             uint8_t *p = px + (y * w + x) * 4u;
             p[0] = (uint8_t)(x & 0xffu);
             p[1] = (uint8_t)(y & 0xffu);
-            p[2] = (uint8_t)(((x >> 8) & 0xfu) | (((y >> 8) & 0xfu) << 4));
+            p[2] = (uint8_t)(((x >> 8) & 0xfu) | (((y >> 8) & 0x3u) << 4) | (scrn << 6));
             p[3] = 255u;
         }
     }
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, w * 4u, cs,
                                              (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
     if (ctx)
         CGContextRelease(ctx);
-    CGColorSpaceRelease(cs);
     free(px);
     return img;
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    (void)argc;
-    (void)argv;
     @autoreleasepool {
-        NSScreen *scr = externalScreen();
-        if (!scr) {
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        NSMutableArray *wins = [NSMutableArray array];
+        unsigned idx = 0;
+        for (NSScreen *scr in [NSScreen screens]) {
+            CGDirectDisplayID id_ = [scr.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+            if (CGDisplayIsBuiltin(id_))
+                continue;
+            NSRect frame = scr.frame;
+            NSRect dev = [scr convertRectToBacking:frame];
+            size_t pw = (size_t)llround(dev.size.width), ph = (size_t)llround(dev.size.height);
+            /* the display's own space, so the values reach memory unconverted */
+            CGColorSpaceRef cs = CGDisplayCopyColorSpace(id_);
+            CGImageRef img = makePattern(pw, ph, idx, cs);
+            CGColorSpaceRelease(cs);
+            if (!img)
+                return 1;
+            NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, frame.size.width, frame.size.height)
+                                                        styleMask:NSWindowStyleMaskBorderless
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO
+                                                           screen:scr];
+            win.level = NSScreenSaverWindowLevel;
+            win.opaque = YES;
+            win.hasShadow = NO;
+            win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                     NSWindowCollectionBehaviorStationary;
+            NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+            view.wantsLayer = YES;
+            view.layer.contents = (__bridge id)img;
+            view.layer.contentsGravity = kCAGravityResize;
+            view.layer.magnificationFilter = kCAFilterNearest;
+            win.contentView = view;
+            [win setFrame:frame display:YES];
+            [win orderFrontRegardless];
+            [wins addObject:win];
+            CGImageRelease(img);
+            printf("screen %u: id %u, %zux%zu at x=%.0f\n", idx, id_, pw, ph, frame.origin.x);
+            idx++;
+        }
+        if (!idx) {
             fprintf(stderr, "msipattern: no external display is attached\n");
             return 1;
         }
-        NSRect frame = scr.frame;
-        NSRect dev = [scr convertRectToBacking:frame];
-        size_t pw = (size_t)llround(dev.size.width);
-        size_t ph = (size_t)llround(dev.size.height);
-        CGImageRef img = makePattern(pw, ph);
-        if (!img) {
-            fprintf(stderr, "msipattern: cannot build the %zux%zu pattern\n", pw, ph);
-            return 1;
-        }
-        printf("msipattern: screen %.0fx%.0f points = %zux%zu device pixels, scale %.2f; "
-               "Ctrl-C to stop\n",
-               frame.size.width, frame.size.height, pw, ph, scr.backingScaleFactor);
         fflush(stdout);
-
-        NSApplication *app = [NSApplication sharedApplication];
-        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-
-        NSWindow *win = [[NSWindow alloc] initWithContentRect:frame
-                                                    styleMask:NSWindowStyleMaskBorderless
-                                                      backing:NSBackingStoreBuffered
-                                                        defer:NO
-                                                       screen:scr];
-        win.level = NSScreenSaverWindowLevel;
-        win.opaque = YES;
-        win.hasShadow = NO;
-        win.backgroundColor = [NSColor blackColor];
-        win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                                 NSWindowCollectionBehaviorStationary;
-
-        NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width,
-                                                                frame.size.height)];
-        view.wantsLayer = YES;
-        CALayer *layer = view.layer;
-        layer.contents = (__bridge id)img;
-        layer.contentsGravity = kCAGravityResize;
-        layer.contentsScale = scr.backingScaleFactor;
-        layer.magnificationFilter = kCAFilterNearest;
-        layer.minificationFilter = kCAFilterNearest;
-        layer.edgeAntialiasingMask = 0;
-        win.contentView = view;
-        [win setFrame:frame display:YES];
-        [win orderFrontRegardless];
-        CGImageRelease(img);
-
         [app run];
     }
     return 0;
