@@ -49,6 +49,7 @@
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
+#include "rb_wrangler.h"  /* 3bnd-ck: AppleGPUWrangler reply recorder (RBWrangler), pure logic */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
 #include "rb_vramdump.h" /* 3bnd-bz: -rbgpudalpoke, read-only VRAM dump (RBVramRead) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
@@ -12099,6 +12100,7 @@ static void rbgpu_flipraw_publish(void) {
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
+    rbgpu_wrangler_diag();   /* 3bnd-ck: counters every refresh, so absence is explained (rule 14) */
     const uint32_t want = rbgpu_pub_take();
     if (want & (1u << RBGPU_PUB_DIG2))    rbgpu_dig2_publish();
     if (want & (1u << RBGPU_PUB_AUX2))    rbgpu_aux2_publish();
@@ -12108,6 +12110,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RBGPU_PUB_MODEALLOW)) rbgpu_modeallow_publish();   /* 3bi */
     if (want & (1u << RBGPU_PUB_PIPESNAP))  rbgpu_pipesnap_publish();   /* 3bnd-bn */
     if (want & (1u << RBGPU_PUB_FLIPRAW))   rbgpu_flipraw_publish();    /* 3bnd-cb */
+    if (want & (1u << RB_WR_PUB_BIT))       rbgpu_wrangler_publish();    /* 3bnd-ck */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -16867,6 +16870,13 @@ void RGPU::init() {
     g_dalbind_armed = checkKernelArgument("-rbgpudalbind");
     rbgpu_log("3bnd: fixed-display bind of framebuffer 1 to the USB-C link %s",
               g_dalbind_armed ? "ARMED by -rbgpudalbind" : "off");
+    /* 3bnd-ck: AppleGPUWrangler reply recorder. Read only. Armed by -rbgpudalbind, disarmed by
+     * -rbgpunowranglerlog. Its route is made from the AGDC kext-load callback (rbgpu_agdc.cpp). */
+    rbgpu_wrangler_arm(rb_wr_wanted(g_dalbind_armed ? 1 : 0,
+                                    checkKernelArgument("-rbgpunowranglerlog") ? 1 : 0) != 0);
+    rbgpu_log("3bnd-ck: AppleGPUWrangler reply recorder %s (selectors 0xa0000001/0xa0000002 -> RBWrangler; "
+              "-rbgpudalbind arms, -rbgpunowranglerlog disarms)",
+              g_dalbind_armed && !checkKernelArgument("-rbgpunowranglerlog") ? "WANTED" : "off");
     rbgpu_log("2pk: Wrangler promotion %s - it will take IOFramebuffer, let "
               "DAL run with writes dropped, then DECLINE so IONDRVFramebuffer "
               "keeps the panel",

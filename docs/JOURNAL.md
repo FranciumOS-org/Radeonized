@@ -76689,3 +76689,40 @@ Static first (IOPresentment `__text`, unslid base `0x7ff815986000`, scratchpad `
 ## 3bnd-cj: GPU reset under Metal too: Minecraft on Vulkan/MoltenVK (2026-12-19, observed once)
 
 Minecraft 26.4.1, max settings, backend Vulkan (MoltenVK 1.4.2) since 01:47:39; OpenGL had been selected but needs a game restart, so was not in use. 01:56:45: MTLCommandBuffer failed with GPU Timeout Error, game crashed; Kernel_2026-12-19-015645 gpuRestart, restart channel 32 GFX. So the GFX reset is not OpenGL-only. Not shown: same cause as the Steam/GL hang (3bnd-cf, channel 0), or a hang rather than an over-long command buffer. n=1.
+
+## 3bnd-ck (2026-12-19): AppleGPUWrangler reply recorder, built and hosttested; no boot, nothing loaded
+
+Built, not loaded. Armed by `-rbgpudalbind`, disarmed by `-rbgpunowranglerlog`. Plugin UUID `1905170A-6BEA-39A7-B34A-D269A43BA644` (`make plugin`, debug build; not for handing out). macOS 26.7.3 (25G342).
+
+**Kernel side (proven from disassembly, `build/re/wr/agdc_text.dis`, extracted by `tools/re/kc_extract.py` from SystemKernelExtensions.kc):**
+- `com.apple.AppleGPUWrangler` is an AppleGraphicsDeviceControl subclass. Its type-0 client class is `AppleGPUWranglerClient` (IOUserClientClass, 3bnd-ci's ioreg reading).
+- `AppleGraphicsDeviceControl::UserKernelTransfer` (`0x13d41e60`) calls `filtered_doDeviceAttribute` (`0x13d407b0`) at `0x13d41fc3`: `rdi` = this, `esi` = 3 (api), `edx` = selector, `rcx` = in, `r8` = inSize, `r9` = out, stack 0 = `&outSize` (capacity in, length out), stack 1 = state. The reply is `out`: the struct buffer (`structureOutputSize`, `+0x58`) or the descriptor mapping (`structureOutputDescriptor`, `+0x68`, `getVirtualAddress`). Either way it is a kernel VA, checked by `rb_wr_ptr_ok`.
+- So the narrowest proven function on the path for these selectors is `filtered_doDeviceAttribute`, the one `filter()` already routes for the AGDC bridge (`-rbgpuagdc`). The recorder reuses that single RouteRequest (rule 3). Without `-rbgpuagdc` it routes the same function with `rbgpu_wrangler_load` (same prologue check, no class or vtable work).
+
+**Not proven:**
+- That AppleGPUWranglerClient's own `externalMethod` sends 0xa0000001/0xa0000002 down this path. The wrangler's symbols are stripped (only `_kmod_info` is external), so its client override is unread. The counters decide: `wr_calls` > 0 with `wr_hit_a` = `wr_hit_b` = 0 means it does not.
+- The reply contents and which IDs it holds. No run.
+- That the route is installed in a live boot. New in this build: AGDC `filtered_doDeviceAttribute` was routed only under `-rbgpuagdc` before. The route is new under `-rbgpudalbind`; it passes every other attribute to Apple unchanged. Boot-load risk is the user's call.
+- AGDC loads before the wrangler's open. Reasoned from the AGDC-subclass link and 2rw's measured timing, not re-measured here.
+
+**Recorder (pure logic in `src/common/rb_wrangler.h`, hosttest `tools/hosttest/wrangler_test.c`, `make hosttest` green):**
+- Hook (`filter()`): `rb_wr_call` on every entry while routed; the caller's capacity `*outSize` read before Apple runs; after Apple returns, one capture under a try-lock (a held lock drops the capture, never waits) and a seqlock. Copies `min(len, cap, 0x23bc)` (4 for 0xa0000001), kernel-pointer-checked, read-only. Requests the publish with `rbgpu_pub_request(8)`. Calls Apple's function with the same arguments and returns its result.
+- Refresh (`rbgpu_pub_run`): `rbgpu_wrangler_diag()` every refresh (14 `wr_*` keys, so absence is explained); blob `RBWrangler` on bit 8, copied under the seqlock, torn copies publish nothing.
+- Blob: 2320 dwords (header 32, slot A 1, slot B 2287). Layout in the header comment and `wrangler_decode.py`.
+- Route status `wr_route`: 0 off, 1 recorder route, 2 bridge route, 8 wanted but AGDC never routed it, 9 bridge path entered without a route, 10 symbol missing, 11 prologue differs, 12 routeMultiple refused.
+
+**Verification:**
+- `make hosttest`: wrangler suite ok (constants, arming gate, selector routing, copy policy, pointer window, lock, pack, partial copy, torn state, drop).
+- Break-it, scratch copies (rule 48), each removing one guard: pointer window 3 fails; seqlock odd check 1; slot max 2; try-lock 5; dalbind gate 1; disarm gate 1. Intact header 0 fails.
+- `make plugin`: builds; no warnings from the new code. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 374 symbols resolved from the kernel collections, 0 missing. No plugin-own undefined symbols (every `nm -u` name is in the kernel collection list). No IOGraphicsFamily in Info.plist.
+- `tools/re/wrangler_decode.py --self-test`: ok (positive controls: laptop qword at 0x58, Belknap at 0x60; absent blob explained by counters).
+
+**How to read the next armed boot** (the user runs it; Claude does not load or install):
+1. `ioreg -l -w0 > ioreg.txt`, after login. Then `python3 tools/re/wrangler_decode.py ioreg.txt`.
+2. Route first (rule 8): `wr_route` 0 = not armed (check boot-args); 1 or 2 = routed; 8 or 9 = not routed (read `agdc_error`, `wr_fn`).
+3. Routed and `wr_calls` 0: AGDC's filtered path did not run this boot.
+4. `wr_calls` > 0, `wr_hit_a` = `wr_hit_b` = 0: the wrangler's client answers those selectors another way. That is the next function to name, and it is not yet named.
+5. `wr_hit_b` > 0: `rc_b` and the blob's slot B `rc` must be 0 (the builder continues only on rc 0 and dword0 non-zero). The decoder lists every framebuffer and accelerator ID inside the reply with its offset. Belknap IDs (0x1000005d1, d4, d6, dc, df) found as qwords and the laptop's 0x100000568 found or not is the question this boot answers.
+6. The device block is the 3bnd-ci reading, unproven: compare it, do not trust it.
+
+**Watch next boot:** `diag_used` against `diag_max` (1536). This adds 14 `wr_*` keys every refresh, plus `wr_fn` (once resolved) and `wr_torn` (only when a torn copy is refused).
