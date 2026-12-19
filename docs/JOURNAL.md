@@ -76803,3 +76803,15 @@ all five Belknap entries (`fbN:N+1`) and ours (`fb5:0`). Next: `ioPresentmentMat
 **Cost:** `sudo killall -9 WindowServer` (my suggestion; plain `killall` does nothing) left
 the panel black and the MSI solid green, system alive over remote control. Don't repeat.
 Capture: `logs/black-3bnd-co/` (untracked). One occurrence.
+
+## 3bnd-cp — CAUSE of the missing MSI display pipe: our AGDC 0x980 reply lists only the panel (2026-12-19)
+
+IOPresentment opens both AGDC services (ours and `AmdAgdcServices`), but sends
+`kAGDCGPUCapability` (0x980, 0xdc bytes) once per GPU: to ours. Asked directly
+(`logs/agdcq.c`): ours answers count 1 (panel); AMD's answers count 5 = the five Belknap
+framebuffers, so `ioPresentmentMatch` never matches them ("no match").
+
+**Proof (test process, lldb patch of the reply, no restart):** appending the five Belknap
+IDs (count at +0x30 = 6, IDs u64 from +0x3c) makes `ioPresentmentMatch` accept a Belknap ID;
+it then fails at "Unable to create IOAccelDisplayPipe", exactly like the panel's ID does in
+that process. Masks at +0x00.. need not change for the match. Not yet proven in WindowServer.
