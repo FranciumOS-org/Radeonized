@@ -59,6 +59,7 @@
 #include "rb_dalpg.h"    /* 3bnd-bt: -rbgpudalpg, DAL DOMAIN PG map onto the chip pipe-1 gate */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
+#include "rb_pipelog.h" /* 3bnd-cu: -rbgpudalbind, which framebuffer is framebufferIndex N (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
@@ -12097,6 +12098,105 @@ static void rbgpu_flipraw_publish(void) {
     rbgpu_diag_set_num("flipraw_nocopy", g_fr.nocopy);
 }
 
+/* 3bnd-cu: -rbgpudalbind, which framebuffer is framebufferIndex N (src/common/rb_pipelog.h).
+ * RECORDING ONLY. The hook calls the original with the same four arguments and returns
+ * its bool unchanged. It reads two getters on the framebuffer (the IORegistry entry ID
+ * and the metaclass name), stages one call in g_pl, and asks for a publish. Nothing is
+ * locked, allocated or logged under the hook. The route is armed by -rbgpudalbind and
+ * disarmed by -rbgpunopipelog (and by rbgpu_stock()). The periodic pipe fields are NOT
+ * read: their pipe object has no lifetime owner here (rb_pipelog.h). */
+typedef bool (*t_plInit)(void *self, void *accel, void *machine, void *fb, uint32_t index);
+static t_plInit     orig_pipe_init_pl = nullptr;
+static rb_pipelog_t g_pl;                          /* zero until -rbgpudalbind arms */
+
+static bool hooked_pipe_init_pl(void *self, void *accel, void *machine, void *fb,
+                                uint32_t index) {
+    const bool ret = orig_pipe_init_pl(self, accel, machine, fb, index);
+    const int fbOk = rb_pipelog_ptr_ok(reinterpret_cast<uint64_t>(fb), RB_FBSTUBS_HEAP_FLOOR);
+    uint64_t fbId = 0u;
+    const char *cls = nullptr;
+    int clsOk = 0;
+    if (fbOk) {
+        fbId = reinterpret_cast<IORegistryEntry *>(fb)->getRegistryEntryID();
+        const OSMetaClass *mc = reinterpret_cast<OSObject *>(fb)->getMetaClass();
+        if (mc != nullptr) {
+            cls = mc->getClassName();
+            clsOk = rb_pipelog_ptr_ok(reinterpret_cast<uint64_t>(cls), RB_PIPELOG_KEXT_FLOOR);
+        }
+    }
+    if (rb_pipelog_offer(&g_pl, index, static_cast<uint32_t>(ret), fbOk, fbId, clsOk, cls))
+        rbgpu_pub_request(RB_PIPELOG_PUB_BIT);   /* the refresh publishes; never here */
+    return ret;
+}
+
+/* The refresh thread's publisher: the blob, then the counters and the first calls
+ * as diag keys (so ioreg shows the answer without decoding the blob). */
+static void rbgpu_pipelog_publish(void) {
+    static const char *const kIdx[RB_PIPELOG_DIAG_N] = { "pl0_idx", "pl1_idx", "pl2_idx", "pl3_idx" };
+    static const char *const kRet[RB_PIPELOG_DIAG_N] = { "pl0_ret", "pl1_ret", "pl2_ret", "pl3_ret" };
+    static const char *const kFb[RB_PIPELOG_DIAG_N]  = { "pl0_fb",  "pl1_fb",  "pl2_fb",  "pl3_fb"  };
+    static const char *const kCls[RB_PIPELOG_DIAG_N] = { "pl0_cls", "pl1_cls", "pl2_cls", "pl3_cls" };
+    uint32_t k;
+    rbgpu_publish_blob("RBPipeLog", &g_pl, static_cast<uint32_t>(sizeof(g_pl)));
+    rbgpu_diag_set_num("pipelog_calls",   g_pl.total);
+    rbgpu_diag_set_num("pipelog_kept",    g_pl.kept);
+    rbgpu_diag_set_num("pipelog_dropped", g_pl.dropped);
+    for (k = 0u; k < RB_PIPELOG_DIAG_N && k < g_pl.kept; k++) {
+        const rb_pipelog_call_t *c = &g_pl.call[k];
+        rbgpu_diag_set_num(kIdx[k], c->index);
+        rbgpu_diag_set_num(kRet[k], c->ret);
+        rbgpu_diag_set_num(kFb[k],  c->fb_id);
+        rbgpu_diag_set_str(kCls[k], c->cls);
+    }
+}
+
+/* Route IOAccelDisplayPipe::init (IOAcceleratorFamily2, 25G342). Armed only by
+ * -rbgpudalbind; a refusal is a code (rule 14), published as pipelog_why. Solved by
+ * hand (rule 4), prologue checked before the route (rule 2), one RouteRequest (rule 3). */
+static void rbgpu_pipelog_apply(KernelPatcher &patcher, size_t id,
+                                mach_vm_address_t address, size_t size) {
+    static const char *const kInit =
+        "__ZN18IOAccelDisplayPipe4initEP22IOGraphicsAccelerator2P21IOAccelDisplayMachineP13IOFramebufferj";
+    const uint32_t arm = (rb_pipelog_armed(checkKernelArgument("-rbgpudalbind") ? 1 : 0,
+                                           checkKernelArgument("-rbgpunopipelog") ? 1 : 0)
+                          && !rbgpu_stock()) ? 1u : 0u;
+    if (!arm) {
+        rbgpu_diag_set_num("pipelog_armed", 0);
+        rbgpu_diag_set_num("pipelog_why", RB_PIPELOG_WHY_DISARMED);
+        rbgpu_log("3bnd-cu: pipe index record NOT armed (needs -rbgpudalbind, no -rbgpunopipelog, not stock)");
+        return;
+    }
+    rb_pipelog_init(&g_pl, 1u, 0u, RB_PIPELOG_WHY_REFUSED);
+    rbgpu_diag_set_num("pipelog_armed",   1);
+    rbgpu_diag_set_num("pipelog_routed",  0);
+    rbgpu_diag_set_num("pipelog_why",     RB_PIPELOG_WHY_REFUSED);
+    rbgpu_diag_set_num("pipelog_calls",   0);   /* absent would mean nothing; 0 means never called */
+    rbgpu_diag_set_num("pipelog_kept",    0);
+    rbgpu_diag_set_num("pipelog_dropped", 0);
+
+    uint32_t why = RB_PIPELOG_WHY_REFUSED;
+    const mach_vm_address_t fn = patcher.solveSymbol(id, kInit, address, size);
+    if (!fn) {
+        patcher.clearError();
+    } else if (rb_dalbind_text_ok(static_cast<uint64_t>(fn)) &&
+               rb_pipelog_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)),
+                                      RB_PIPELOG_PRO_N)) {
+        KernelPatcher::RouteRequest rq(kInit, hooked_pipe_init_pl, orig_pipe_init_pl);
+        if (patcher.routeMultiple(id, &rq, 1, address, size)) {
+            why = RB_PIPELOG_WHY_OK;
+        } else {
+            patcher.clearError();
+            why = RB_PIPELOG_WHY_ROUTE;
+        }
+    }
+    g_pl.routed = (why == RB_PIPELOG_WHY_OK) ? 1u : 0u;
+    g_pl.why = why;
+    rbgpu_diag_set_num("pipelog_routed", g_pl.routed);
+    rbgpu_diag_set_num("pipelog_why", why);
+    rbgpu_log("3bnd-cu: IOAccelDisplayPipe::init route %s (why %u)",
+              (why == RB_PIPELOG_WHY_OK) ? "ARMED" : "FAILED", why);
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
@@ -12111,6 +12211,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RBGPU_PUB_PIPESNAP))  rbgpu_pipesnap_publish();   /* 3bnd-bn */
     if (want & (1u << RBGPU_PUB_FLIPRAW))   rbgpu_flipraw_publish();    /* 3bnd-cb */
     if (want & (1u << RB_WR_PUB_BIT))       rbgpu_wrangler_publish();    /* 3bnd-ck */
+    if (want & (1u << RB_PIPELOG_PUB_BIT))  rbgpu_pipelog_publish();     /* 3bnd-cu */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -22846,6 +22947,10 @@ void RGPU::processAccelFamily(KernelPatcher &patcher, size_t id, mach_vm_address
                   "not reach a desktop");
         rbgpu_diag_set_num("found_fb_routed", 0);
     }
+
+    // 3bnd-cu: IOAccelDisplayPipe::init, the framebufferIndex record. Armed only by
+    // -rbgpudalbind; a separate route from found_framebuffer above.
+    rbgpu_pipelog_apply(patcher, id, address, size);
 
     // 2gp: count the channel restarts that finishStamp's unconditional retry
     // at 0x14e439a0 drives. External and defined in this kext's __TEXT, and

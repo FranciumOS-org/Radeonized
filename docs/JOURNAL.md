@@ -76940,3 +76940,67 @@ Boot with `-rbgpudalpipe -rbgpuagdcext` as before, then read the live pipe objec
 discovery-order guess into a measurement. If index 1 is Belknap@0, the fix is pipe
 selection (route the MSI transaction to index 2), not interrupt delivery. Restart-free
 alternative: none found; the mapping only exists inside the accelerator.
+
+## 3bnd-cu — which framebuffer is framebufferIndex N: IOAccelDisplayPipe::init recorder (2026-12-19, built, not booted)
+
+Recording only, armed by `-rbgpudalbind`, disarmed by `-rbgpunopipelog` (and by stock). No
+behaviour change: the hook calls the original with the same four arguments and returns its bool.
+
+ROUTE (25G342, IOAcceleratorFamily2 extracted with `tools/re/kc_extract.py` into the session scratchpad)
+- `nm -m`: `__ZN18IOAccelDisplayPipe4initEP22IOGraphicsAccelerator2P21IOAccelDisplayMachineP13IOFramebufferj`
+  is external and defined in __TEXT at 0x14bae358. Solved by hand (rule 4), one RouteRequest (rule 3).
+- Entry bytes `55 48 89 e5 41 57` (read from the file at 0x49358): the first five pass the prologue
+  check (rule 2).
+- Signature from the disassembly: rcx (third argument, IOFramebuffer*) is stored at pipe+0x98;
+  r8d (fourth, the index) is spilled to -0x234(%rbp), reloaded to r15d, and stored with
+  `movl %r15d, 0x284(%rbx)`. That confirms 3bnd-ct: pipe+0x284 is framebufferIndex. Return is bool (al).
+
+WHAT IS RECORDED (`RBPipeLog` blob, `src/common/rb_pipelog.h`, 1184 bytes: 32-byte header, 16 calls of 72 bytes)
+- per call: seq, index (the 4th argument), ret (low byte), flags (fb read, name read), the
+  framebuffer's IORegistry entry ID (`getRegistryEntryID`), and its metaclass name (`getClassName`, 47 chars).
+- calls past 16 are counted in `dropped`. `total` counts every call.
+- Hook: reads two getters on the framebuffer, calls `rb_pipelog_offer()` on a static record, and
+  requests publish bit 9 (`RB_PIPELOG_PUB_BIT`). No lock, no allocation, no log under the hook (3bnd-af).
+  The refresh thread's publisher writes the blob and the diag keys.
+
+READOUT (after an armed boot)
+- `ioreg -rl -c RembrandtGPUPeer | grep -o '"pipelog_[a-z]*"=[0-9]*\|"pl[0-3]_[a-z]*"=[^,}]*'`
+- Map an entry to a node: `ioreg -p IOService -w0 | grep "id 0x$(printf %x <pl0_fb value>)"`
+  (ioreg prints the entry ID in hex in that view; `-l` does not print it).
+- Blob: `ioreg -rl -c RembrandtGPUPeer | grep '"RBPipeLog"'` (hex, decode by the layout above).
+- `pipelog_armed`, `pipelog_routed`, `pipelog_why`: 0 routed, 1 disarmed, 2 solve or prologue refused,
+  3 routeMultiple refused. `pipelog_calls` 0 with `pipelog_routed` 1 = route is live and never called.
+- `pipelog_kept`, `pipelog_dropped`; `pl0..pl3_idx`, `_ret`, `_fb`, `_cls` for the first four calls.
+
+DIAG BUDGET (rule 14): this boot's `RBGPUDiag` reads `diag_used` 1475 of `diag_max` 1536. The recorder
+adds 2 keys when disarmed and 22 when armed (worst case 1497 of 1536). Reread `diag_used` on the first
+armed boot.
+
+NOT RECORDED: the periodic pipe fields (+0xd8 vbl ref, +0x2a0, +0x2a4, byte +0x281, the AMD refs
++0x390/+0x398). The offsets are the ones 3bnd-ct measured, but the plugin has no lifetime owner for the
+pipe object: nothing retains it, and `IOAccelDisplayPipe::free` (0x14baea94) would need a second route,
+whose clear still races the refresh thread's read. Left out rather than read a freed object. A
+lifetime-safe design needs a retained reference (a behaviour change) or a verified owner.
+
+VERIFIED (this pass, no boot, no load)
+- `hosttest` pipelog_test.c passes (run by `make plugin`: "pipelog: all checks passed").
+- Break-it, one per guard, in scratch copies (rule 48): B1 prologue checks only four bytes, B2 arm ignores
+  -rbgpunopipelog, B3 cap off by one (ASan abort), B4 pointer floor dropped, B5 metaclass copy bound off by
+  one (ASan abort), B6 total not saturating, B7 fb flag ignored, B8 NULL state unguarded (ASan SEGV),
+  B9 name flag ignores cls_ok, B10 ret not masked. All ten fired (FAIL lines or an ASan error).
+- `make plugin`: exit 0. No warning points at the new lines (the 45 existing warnings are elsewhere).
+- Plugin UUID `96FCBCD2-C30E-3B72-AFB4-F74B3A850C57` (x86_64, `dwarfdump --uuid`).
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: exit 0. The two new references
+  (`__ZN15IORegistryEntry18getRegistryEntryIDEv`, `__ZNK11OSMetaClass12getClassNameEv`) resolve in
+  BootKernelExtensions.kc (com.apple.kpi.iokit, com.apple.kpi.libkern). No unresolved lines.
+
+UNVERIFIED
+- Nothing has run in a boot. The route, the call count, the entry IDs and the names are not measured.
+- The two getters are assumed side-effect free (a field read and a static name). The kernel side is not
+  disassembled; the first armed boot checks it (`pipelog_routed` 1, `pipelog_calls` > 0).
+- The `!rbgpu_stock()` gate and the refusal paths in `rbgpu_pipelog_apply` have no break-it check (kernel side).
+- Concurrent init calls would race on `g_pl` (at worst a lost count). Not seen; none expected, since
+  IOAccelDisplayMachine builds pipes in sequence.
+
+NEXT: first armed boot with `-rbgpudalbind` (armed by default). Read the readout above; if pl0 is the panel
+and pl1 is Belknap@0, the MSI transaction's index 1 is the fb that the 3bnd-cs timeouts were on.
