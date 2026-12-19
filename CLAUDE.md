@@ -16,6 +16,7 @@ within 60 s come up stock.
 
 **Current goal:** USB-C external display (MSI MP2412C via active USB-C-to-HDMI,
 AUX2 / UNIPHY_C / phyid 2 / DIG2) through Apple's DAL plus loaded DMCUB.
+**Signal works** (boot 714, FIRST LIGHT, journal 3bnd-bs): DPCD 0x205 = 01 and a picture once the VSC colorimetry bit is cleared. Next is a real plane (DOMAIN1 gated, HUBP1/MPCC1 empty).
 
 **Machine facts:** firmware setup must be iGPU-only/Eco (hybrid wires backlight
 and HDMI to the dGPU). Cable plugged in **at boot**. Short reboot sessions need
@@ -148,6 +149,7 @@ External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
 - `-rbgpudalnopipe0` (3bnd-bm, needs `-rbgpudalpipe`): patches the free-pipe picker c009640 (dcn-generic) so the scan starts at pipe 1; exact 34-byte site+loop match, exactly one, else nothing (`src/common/rb_npz.h`; counters `npz_*`). Replaces the inert 3bnd-bk CC_DC_PIPE_DIS OR (removed).
 - `-rbgpunopipesnap` (3bnd-bn, armed with `-rbgpudalpipe` and `-rbgpudaldmub`): read-only pipe-1 register snapshot, blob `RBPipe1Snap` v2 (3bnd-bq: 175 entries, DIG/DP instances 0 and 2; `src/common/rb_pipesnap.h`; decode `tools/re/pipesnap_decode.py`, `--pairs` for 0 vs 2); OTG0 frame is the control. Disarm with `-rbgpunopipesnap`.
 - `-rbgpudaldprefclk` (3bnd-bo, needs `-rbgpudalpipe` and `rbgpudalenc=`): DP_DTO1..3_MODULO 730000000 -> 600000000 (this chip's DPREFCLK); DP_DTO0 never touched (`src/common/rb_dprefclk.h`; counters `dpref_*`).
+- `-rbgpudalnovsc` (3bnd-bs, needs `-rbgpudaldig2` and `rbgpudalenc=`): clears MSA_MISC bit 0x40 (VSC SDP colorimetry) on DP1..3, the bit that stopped the sink syncing; DP0 never touched (`src/common/rb_novsc.h`; counters `novsc_*`).
 - `-rbgpudalpoke` (3dpk, needs `-rbgpudalpipe`): runtime dword read/write dial, `build/out/rbpoke r|w NAME|0xDW [0xVAL]`; policy `src/common/rb_poke.h`; writes only pipe/DIG2 lists, never instance 0; AUX and index/data refused.
 - `-rbgpudalfields` (3bnd-bp, needs `-rbgpudalpipe` and `rbgpudalenc=`): DAL 3.0.2 <-> chip 3.1.2 field layouts for ODM1..3 OPTC_DATA_SOURCE_SELECT and HUBPRET1..3 HUBPRET_CONTROL, pipes 1..3 only (`src/common/rb_fields.h`; counters `fld_*`; comparison `tools/re/fields.py`).
 - `-rbgpudalpipe` (3bnd-t, needs `-rbgpudaldig2`): also passes pipes 1..3 registers, the per-pipe VUPDATE locks 1..3, DOMAIN1..3, OTG1..3 clocks and OTG1 H/V totals, and DC_IP_REQUEST_CNTL (3bnd-bq: DAL 3.0.2 0x3572 remapped to 0x3553, DOMAIN1 ungate; DOMAIN0 still out) (3bnd-u: pipe-only, WALL(pipe) on every other arm) (`src/common/rb_pipe_allow.h`); never pipe 0 or DOMAIN0. OTG0 block 0x4fea..0x5062 and OTG0_INTERRUPT_DEST 0x3616 are PANEL-walled. AUX2 conversation: `RBAux2First`, `RBAux2Last` (`tools/re/aux_decode.py`). DP training log: `RBTrainFirst`, `RBTrainLast` (decode `tools/re/train_decode.py`); DMCUB command ring: `RBDMUBFLast` (3bnd-w).
@@ -181,5 +183,5 @@ match category (3ext).
 
 ## Open
 
-External display picture; random wedge (unretired GFX work); Dock icon black-line
+External display signal works (3bnd-bs); real plane next (DOMAIN1 gated, HUBP1/MPCC1 empty); random wedge (unretired GFX work); Dock icon black-line
 flicker (screenshot pending); Ventura/Sonoma unmeasured.
