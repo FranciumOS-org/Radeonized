@@ -48,6 +48,7 @@
 #include "rb_digfe.h"    /* 3bnd-ae: -rbgpudigfe DIG2 SYMCLKC and BE_CNTL at the same trigger */
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
+#include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
@@ -10153,6 +10154,7 @@ enum {
     RBGPU_PUB_PHYSNAP,
     RBGPU_PUB_MODELOG,   /* 3bnd-bg */
     RBGPU_PUB_MODEALLOW, /* 3bi */
+    RBGPU_PUB_PIPESNAP,  /* 3bnd-bn */
 };
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
 static void rbgpu_dig2_publish(void) {
@@ -11327,6 +11329,54 @@ uint32_t rbgpu_dmubf_dial_allow(uint32_t mask) {
     return v;
 }
 
+/* 3bnd-bn: the pipe-1 register snapshot. Armed by -rbgpudalpipe (and -rbgpudaldmub,
+ * whose live tick runs it); -rbgpunopipesnap disarms. READ ONLY: each table entry
+ * the guard passes is read once per live tick with the DAL's original accessor,
+ * through the live self. Nothing is written. Called from the live tick (its own
+ * thread_call), never from a DAL hook; the blob is published by the refresh
+ * (rbgpu_pub_run, RBGPU_PUB_PIPESNAP). */
+static rb_pipesnap_t g_pipesnap;                          /* zero until armed */
+static uint32_t      g_pipesnap_blob[RB_PIPESNAP_BLOB_DW];
+static bool          g_pipesnap_on = false;
+
+static void rbgpu_pipesnap_tick(uint32_t live) {
+    uint32_t vals[RB_PIPESNAP_N];
+    uint32_t mask[RB_PIPESNAP_MASK_DW];
+    uint32_t why = RB_PIPESNAP_WHY_OK;
+    uint32_t i;
+    if (!g_pipesnap_on)
+        return;
+    for (i = 0u; i < RB_PIPESNAP_N; i++)
+        vals[i] = 0u;
+    for (i = 0u; i < RB_PIPESNAP_MASK_DW; i++)
+        mask[i] = 0u;
+    if (!live) {
+        why = RB_PIPESNAP_WHY_NOSELF;
+    } else if (g_dal_enc == RB_DCN_ENC_NONE) {
+        why = RB_PIPESNAP_WHY_NOENC;
+    } else {
+        for (i = 0u; i < RB_PIPESNAP_N; i++) {
+            const uint32_t arg = rb_dmub_arg(rb_pipesnap_dw(i), g_dal_enc);
+            if (!rb_pipesnap_read_ok(i) || arg == RB_DMUB_ARG_BAD)
+                continue;
+            vals[i] = orig_dal_rvr(g_dmub_self, arg);   /* read only, original accessor */
+            rb_pipesnap_mask_set(mask, i);
+        }
+    }
+    rb_pipesnap_note(&g_pipesnap, vals, mask, rbgpu_uptime_ms32(), why);
+    rbgpu_pub_request(RBGPU_PUB_PIPESNAP);   /* 3bnd-af: the refresh publishes */
+}
+
+static void rbgpu_pipesnap_publish(void) {
+    const uint32_t n = rb_pipesnap_pack(&g_pipesnap, g_pipesnap_blob);
+    rbgpu_publish_blob("RBPipe1Snap", g_pipesnap_blob, n * (uint32_t)sizeof(uint32_t));
+    rbgpu_diag_set_num("pipesnap_seq",     g_pipesnap.seq);
+    rbgpu_diag_set_num("pipesnap_why",     g_pipesnap.why);
+    rbgpu_diag_set_num("pipesnap_nolive",  g_pipesnap.nolive);
+    rbgpu_diag_set_num("pipesnap_otg1_fc", g_pipesnap.fc1.last);
+    rbgpu_diag_set_num("pipesnap_otg0_fc", g_pipesnap.fc0.last);
+}
+
 static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b) {
     (void)a; (void)b;
     g_dmub_live_n++;
@@ -11352,6 +11402,7 @@ static void rbgpu_dmub_live_action(thread_call_param_t a, thread_call_param_t b)
     rbgpu_dmub_live_publish(live, sc, s7, rp, wp, cn, c2, adv);
     rbgpu_dmub_opt_publish(s14);                                   /* 3bnd-bb */
     rbgpu_dmub_win_publish(live);                                  /* 3bnd-n */
+    rbgpu_pipesnap_tick(live);                                     /* 3bnd-bn, read only */
     rbgpu_dmubw_publish();                                         /* 3bnd-o */
     /* Publish now: the peer's refresh is otherwise only driven by log lines and
      * dials, so an idle machine would never show these values. */
@@ -11757,6 +11808,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RBGPU_PUB_PHYSNAP)) rbgpu_physnap_publish();
     if (want & (1u << RBGPU_PUB_MODELOG)) rbgpu_modelog_publish();   /* 3bnd-bg */
     if (want & (1u << RBGPU_PUB_MODEALLOW)) rbgpu_modeallow_publish();   /* 3bi */
+    if (want & (1u << RBGPU_PUB_PIPESNAP))  rbgpu_pipesnap_publish();   /* 3bnd-bn */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -16314,6 +16366,14 @@ void RGPU::init() {
         rbgpu_diag_set_num("dal_pipe_refused", 1);
     }
     rbgpu_diag_set_num("pipe_armed", g_dal_pipe ? 1u : 0u);
+    /* 3bnd-bn: pipe-1 snapshot, read only. The live tick that reads it needs -rbgpudaldmub. */
+    g_pipesnap_on = (g_dal_pipe && g_dal_dmub && !checkKernelArgument("-rbgpunopipesnap")) ? true : false;
+    g_pipesnap.viol = rb_pipesnap_check(rb_pipesnap_tbl, RB_PIPESNAP_N);
+    rbgpu_log("3bnd-bn: pipe-1 register snapshot %s (read only, %u registers, OTG0 control; "
+              "RBPipe1Snap; needs -rbgpudalpipe and -rbgpudaldmub; -rbgpunopipesnap disarms; "
+              "table violations %u)", g_pipesnap_on ? "ARMED" : "off", (unsigned)RB_PIPESNAP_N,
+              (unsigned)g_pipesnap.viol);
+    rbgpu_diag_set_num("pipesnap_armed", g_pipesnap_on ? 1u : 0u);
     rbgpu_log("3bnd-t: display pipe 1..3 write pass-through %s (allowlist %u registers; "
               "-rbgpudalpipe)",
               g_dal_pipe ? "ARMED" : "off", (unsigned)RB_PIPE_ALLOW_COUNT);
