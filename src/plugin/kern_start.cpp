@@ -49,6 +49,7 @@
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
+#include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
@@ -9901,6 +9902,10 @@ static bool     g_tps3_on    = false;
 static rb_tps3_t g_tps3      = {};
 static rb_tps3_t g_tps3_pub  = {};     // the state at the last publish
 
+// 3bnd-bo: -rbgpudaldprefclk. Needs -rbgpudalpipe and rbgpudalenc=. Substitutes the
+// DPREFCLK value (600000000) for Apple's 730000000 in DP_DTO1..3_MODULO writes (rb_dprefclk.h).
+static rb_dprefclk_t g_dprefclk = {};
+
 // 3bnd-ac: PHY snapshots (read-only) around the DMCUB phyid-2 transmitter commands.
 // Armed by -rbgpudaldig2 and not -rbgpunophysnap. Walks need -rbgpudmubwin.
 static bool     g_physnap_on = false;
@@ -10761,6 +10766,31 @@ static uint32_t rbgpu_tps3_out(uint32_t reg, uint32_t wire, uint32_t out) {
     return out & ~(wire ^ mod);
 }
 
+// 3bnd-bo: the DAL's value for a write to `reg`. Armed: DP_DTO1..3_MODULO 730000000
+// becomes 600000000 (rb_dprefclk.h). Never blocks; counters are staged for the diag.
+static void rbgpu_dprefclk_publish(void) {
+    rbgpu_diag_set_num("dpref_armed",    g_dprefclk.armed);
+    rbgpu_diag_set_num("dpref_hits",     g_dprefclk.hits);
+    rbgpu_diag_set_num("dpref_last_reg", g_dprefclk.last_reg);
+}
+
+static uint32_t rbgpu_dprefclk_sub(uint32_t reg, uint32_t val) {
+    if (g_dprefclk.armed == 0u || g_dal_enc == RB_DCN_ENC_NONE)
+        return val;
+    const uint32_t hitsBefore = g_dprefclk.hits;
+    const uint32_t lastBefore = g_dprefclk.last_reg;
+    const uint32_t out = rb_dprefclk_write(&g_dprefclk,
+                                           rb_dprefclk_dword(reg, g_dal_enc == RB_DCN_ENC_BYTE),
+                                           val);
+    if (g_dprefclk.hits != hitsBefore || g_dprefclk.last_reg != lastBefore) {
+        rbgpu_dprefclk_publish();
+        if (g_dprefclk.hits != hitsBefore && g_dprefclk.hits <= 8u)
+            rbgpu_log("3bnd-bo: DP DTO modulo at %#x: %u -> %u (DPREFCLK)", reg,
+                      (unsigned)val, (unsigned)out);
+    }
+    return out;
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
@@ -10773,7 +10803,7 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
             rbgpu_digfe_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-ae */
         if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
             rbgpu_digen_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-y */
-        const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, val), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo */
         orig_dal_w2_2ph(self, use, v2);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W2, g_dal_enc);  /* 3bnd-d, 3bnd-n */
@@ -10789,7 +10819,7 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
-        const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);      /* 3bnd-o */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, val), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo */
         orig_dal_w4_2ph(self, use, v2, a, b);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W4, g_dal_enc);  /* 3bnd-d, 3bnd-n */
@@ -11878,7 +11908,7 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (rbgpu_dal_allow(reg, val, &use)) {
         int ix = -1;
-        const uint32_t v2 = rbgpu_dmubw_pre(use, val, g_dal_enc, &ix);           /* 3bnd-o */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_dprefclk_sub(use, val), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo */
         orig_dal_atomw_2pj(ctx, use, v2);
         rbgpu_dmubw_post(ix);                                                    /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_ATOM, g_dal_enc);     /* 3bnd-d, 3bnd-n */
@@ -16366,6 +16396,15 @@ void RGPU::init() {
         rbgpu_diag_set_num("dal_pipe_refused", 1);
     }
     rbgpu_diag_set_num("pipe_armed", g_dal_pipe ? 1u : 0u);
+    /* 3bnd-bo: DP DTO modulo 730000000 -> 600000000. Needs -rbgpudalpipe and rbgpudalenc=. */
+    g_dprefclk.armed = (g_dal_pipe && g_dal_enc != 0 && checkKernelArgument("-rbgpudaldprefclk")) ? 1u : 0u;
+    rbgpu_dprefclk_publish();
+    if (checkKernelArgument("-rbgpudaldprefclk") && !g_dprefclk.armed)
+        rbgpu_log("3bnd-bo: -rbgpudaldprefclk REFUSED - it needs -rbgpudalpipe and rbgpudalenc= "
+                  "(DP DTO modulo left at 730000000)");
+    rbgpu_log("3bnd-bo: DP DTO 1..3 modulo 730000000 -> 600000000 %s (-rbgpudaldprefclk; "
+              "needs -rbgpudalpipe and rbgpudalenc=; DP_DTO0 untouched)",
+              g_dprefclk.armed ? "ARMED" : "off");
     /* 3bnd-bn: pipe-1 snapshot, read only. The live tick that reads it needs -rbgpudaldmub. */
     g_pipesnap_on = (g_dal_pipe && g_dal_dmub && !checkKernelArgument("-rbgpunopipesnap")) ? true : false;
     g_pipesnap.viol = rb_pipesnap_check(rb_pipesnap_tbl, RB_PIPESNAP_N);

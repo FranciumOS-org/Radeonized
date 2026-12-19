@@ -76256,3 +76256,18 @@ RBDIG2Drop (logs/boot-modeallow-peer.txt): DAL programs pipe 0 blocks for the ex
 - `tools/re/pipesnap_decode.py --self-test`: ok, 106 entries. End to end on a synthetic ioreg blob: frame lines, not-read line, CHANGED line all as expected.
 
 **Not measured.** Nothing booted. Next armed boot with the external set plus `-rbgpudalnopipe0` (`-rbgpudal -rbgpudalpipe -rbgpudalnopipe0` and the rest of the set): `ioreg -rl -c RembrandtGPUPeer -w0 > peer.txt`, then `python3 tools/re/pipesnap_decode.py peer.txt --changed`. Read first: `pipesnap_nolive` (must be 0, else no reads happened), `pipesnap_seq` (must advance: it moves on every tick), `pipesnap_otg0_fc` against `pipesnap_otg1_fc` (control advancing, pipe 1 flat means pipe 1 is not clocking), then DP2_DP_VID_STREAM_CNTL and DIG2_DIG_BE_EN_CNTL, MPC_OUT1_MUX and MPCC1 TOP_SEL, HUBP1 surface address against the framebuffer. The external set holds the sentinel (`-rbgpudaldmub`): after a good boot run `sudo nvram rbgpu-safe=0`.
+
+## 3bnd-bo: -rbgpudaldprefclk, DP DTO modulo 730000000 -> 600000000 (2026-12-18, not loaded)
+
+**Why.** 3bnd-bn booted (RBPipe1Snap): OTG1 advances at 49.2 Hz, which is 60 * 600/730. Apple's DAL programs DP_DTO1_MODULO (dword 0x146) = 730000000, but this chip's DPREFCLK is 600000000. DP_VID_M = 0x1cf0 agrees with the 49.2 Hz reading.
+
+**What.** `src/common/rb_dprefclk.h` (pure C). Dwords are 0xc0 + offset (segment 1 base 0xc0, BASE_IDX 1, `third_party/linux-ref/dcn_3_1_2_offset.h`): DTO1 0x146, DTO2 0x14a, DTO3 0x14e. A write of exactly 730000000 to one of them becomes 600000000. DP_DTO0 (0x142, panel) is never matched. Byte encoding uses dword = byte >> 2 and refuses misaligned addresses. The change sits on the value the DAL hands to the original writer in `hooked_dal_w2_2ph`, `hooked_dal_w4_2ph` and `hooked_dal_atomw_2pj` (`rbgpu_dprefclk_sub`). Never blocks. Counters `dpref_armed`, `dpref_hits`, `dpref_last_reg` are staged through diag. Log line `3bnd-bo:` for the first 8 hits.
+
+**Arming.** `-rbgpudaldprefclk`, needs `-rbgpudalpipe` (g_dal_pipe) and `rbgpudalenc=`. Refusal is logged when asked without them.
+
+**Checks made.**
+- `make hosttest`: `dprefclk: all guards pass` (`tools/hosttest/dprefclk_test.c`, 8 cases: dwords, disarmed, three targets, DTO0, exact value, neighbours, byte encoding, NULL). Full run: `hosttest: all passed`.
+- Break-it (scratch copy, value check `val != 730000000` removed): `FAIL dprefclk` x4, rc 1. Shipped header: rc 0.
+- `make plugin`: rc 0, 45 warnings (same as 3bnd-bn, none on new lines). `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0. Dev plugin UUID 62670896-C855-3531-835C-EEA4F8936489 (never hand out). Not loaded.
+
+**Not measured.** Nothing booted. Next armed boot with the external set plus `-rbgpudaldprefclk`: read `dpref_hits` (must be >= 1 once the DAL programs DTO1), `dpref_last_reg` (0x146 expected for the panel's pipe 1 path), then OTG1 frame rate in RBPipe1Snap (60 Hz expected if the substitution is what the DAL uses). Read `dpref_armed` first (rule 34). The external set holds the sentinel (`-rbgpudaldmub`): after a good boot run `sudo nvram rbgpu-safe=0`.
