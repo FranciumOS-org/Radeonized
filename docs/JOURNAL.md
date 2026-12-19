@@ -76638,3 +76638,27 @@ Source: `/Library/Logs/DiagnosticReports/Kernel_2026-12-19-001340` .. `001504` (
 **Next cheapest test**
 1. Static, no boot: disassemble `gldClearFramebufferData` in the Apple OpenGL driver (tools/re extract). List the PM4 opcodes it emits and the CB/DCC/CMASK/HTILE register writes behind each clear mode, and check whether the 0x480 IB ends in RELEASE_MEM (`c0064900`). Name register 0xc07f from the Linux gc_10_3 headers (not in repo yet).
 2. Only with a live armed boot the user runs: `rbpoke r` on the GCVM_CONTEXT3 page-table base and the CP_RB0 pointers during a reset, then walk VMID 3's page table for VA 0x400060000. Dump with `RBVramRead` only if the MC is in the carve-out.
+
+## 3bnd-ch (2026-12-19): ExtractIDs and the match loop read; the regID field is located, its fill is not
+
+Static only: `iop_text.dis` (IOPresentment `__text`, base `0x7ff815986000`). macOS 26.7.3 (25G342). No boot, no load, no boot-args, no plugin build.
+
+**Proven, from disassembly:**
+- `ioPresentmentExtractIDs` (`0x7ff81598ebd5`): appends qword0 of each node in a node map (count at +0, 48-byte nodes from +0x20) to a uint16-counted ID list, skipping values already present, capped at 16.
+- The compare pass in `ioPresentmentCreateAssociationMap` (`0x7ff8159891f0`..`0x7ff81598931b`): three ExtractIDs passes over per-device node maps. For the first min(N,8) IDs it counts equal qword0 values in map C (byte counters at -0x128). Record[0] = N. The log at line 0x67e prints only counts.
+- The match CoreDisplay uses (`arg0 == 0`, flag 0, `0x7ff81598af71`..`0x7ff81598afb8`): for device k and sub-entry j, with entry base `e = R+0x80+0x408k+0x80j`, it succeeds iff `e[-0x28] == regID` AND `(e[-0x8] | e[-0x48]) != 0`. Success exit `0x7ff81598afce` copies fields out of `e`.
+- `R` is the 0x4088-byte allocation at `0x7ff815988785`, stored at -0x2558. `IOPresentmentCreateForRegistryID` passes `*(obj+0x98)` to the match (`0x7ff81598a1d3`..`0x7ff81598a200`).
+- Writer, from the AGDC `0xa0000002` reply buffer `B` (-0x2510, 0x23bc bytes): `R[0] = B.dword0`. Device struct `D_k = B+0x3c+0x238k`: `D_k+0x18` = sub-entry count (capped at 8), `D_k+0x20+16j` = X_j and `D_k+0x28+16j` = Y_j, and `D_k+8` and `D_k+0x220` are two more IDs. X_j and the two device-level IDs are each passed to `ioPresentmentOpenServiceForID` (`0x7ff81598e884`), and the returned handle is stored as a dword beside the ID. Device blocks in `R` are 0x408 bytes at `R+8+0x408k`, with the entry count at block+0.
+
+**Not proven (the blocker):**
+- The writer and the matcher disagree on the entry base. Under the writer's decode the entry fields sit at `R+0x48+0x408k+0x80j` minus 0x38..0. The matcher reads its regID at `R+0x58+0x408k+0x80j`, and the writer stores nothing there. So the decoded layout does not yet say which slot holds the laptop regID. Either one base read is wrong or the writer has a store I have not decoded. Re-read the writer prologue (`0x7ff815988880`..`0x7ff8159888b9`) and the matcher base (`0x7ff81598af76`) side by side before anything else.
+- Which Apple code fills `D_k+8` and `D_k+0x220`, and so where the laptop regID comes from. Our `filter()` (`src/plugin/rbgpu_agdc.cpp` ~411) passes `0xa0000002` to Apple's original filter, so the reply is Apple's, not ours. Apple's builder is not read.
+- Live (ioreg, read-only): `agdc_fb_seen=1` but no `agdc_fb_id` in `RBGPUDiag`. At AGDC start the framebuffer was NULL (fast path, `rbgpu_agdc.cpp` ~647), so the laptop framebuffer ID is only known later through the fbnote. Whether the reply builder reads an ID from our AGDC at start, and gets 0 for the laptop, is not known.
+- Belknap's companion being zero (its `OpenServiceForID` handle returning 0) is the most likely per-framebuffer difference. It is a GUESS: no value was read from a run.
+
+**Verdict.**
+- PROVEN: the `arg0 == 0` match rule (regID at -0x28 AND companion at -0x8 or -0x48 non-zero); ExtractIDs is a dedup of node qword0; the reply feeds the entries through `OpenServiceForID`.
+- NOT PROVEN: which reply field carries the laptop regID; the Belknap companion being zero; the source of `D_k+8` / `D_k+0x220`.
+- No plugin change. `filter()` still cannot separate Belknap without an attribute, and the reply is Apple's. No build, no UUID, no hosttest.
+
+**Next static step:** resolve the 0x38 base disagreement above. Then read Apple's `0xa0000002` builder (`AppleGraphicsDeviceControlClient`) for the source of `D_k+8` and `D_k+0x220`.
