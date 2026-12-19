@@ -76417,3 +76417,29 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 **Not measured.** Nothing loaded. rbpoke not run (rule). Boot 716 still runs the old plugin with no `poke_seq`, so the new rbpoke against it prints "no reply" after 4 s. The new plugin needs a kext load and restart, the user's call.
 
 **Next, user decides.** On the next armed boot (`-rbgpudalpoke -rbgpudalpipe rbgpudalenc=...`), read first: `rbpoke r DCHUBBUB_DET0_CTRL DCHUBBUB_DET1_CTRL DCHUBBUB_COMPBUF_CTRL HUBP0_DCSURF_SURFACE_CONFIG VTG0_CONTROL`. Read DET1 size and current size before any write. A DET1 write needs a chosen value and a read-back.
+
+## 3bnd-bv: FIRST PICTURE on the external monitor, through pipe 1 (2026-12-18, boot 717)
+
+**Result.** Boot 717, user report: the MSI monitor shows the laptop's desktop through pipe 1 (HUBP1, DSCL1, MPCC1, OPP1, DIG2). One boot, human-observed; no control or repeat yet (rule 45).
+
+**Key causes (what was blocking pipe 1).** Each one is a state that pipe 1 needs before it scans anything:
+- DCHUBBUB_DET1_CTRL (0x398d) was 0: pipe 1 had no request buffer. This is the 3bnd-bu suspicion. Written 3 by plane2.sh. The DET1 readback values are not in the report.
+- DSCL1 never programmed: scaler mode, ratios and OTG1 blanks (0x4326..0x433b) were at reset.
+- VTG1 off (0x39ee).
+- HUBP1 and DPP1 clocks off (0x3b90, 0x42f0).
+- DCN aperture 0: 0x3bd1 and 0x3bd2 set to 0x3d0000 and 0x3d07ff.
+- MPCC1 unconnected (0x9020, 0x9022, 0x9023, 0x9584). DPG1 on (0x4d6e).
+- Surface address: DAL's own 0x1_08380000 (GART-like) does not fetch. Pipe 1 therefore scans 0xf4_<HUBPREQ0 low dword at 0x3aca>, which is pipe 0's live surface. The page flips, so the low dword is read immediately before the write.
+
+**The recipe.** `tools/pipe1_up.sh` (new, not run): preflight reads; `logs/plane2.sh`; DSCL1 group; HUBP1 request size, CNVC format and HUBP1 control; MPCC1 control and mux; `tools/dpstream_try.sh` for the RGB link (DP2_DP_PIXEL_FORMAT 0x01000000, DP2_DP_MSA_COLORIMETRY 0x20000000, DP2_DP_MSA_MISC 0); HUBPREQ1 address high 0xf4 and low from the live 0x3aca read; MPCC1 TOP_SEL 1; readback. Writes are grouped into one rbpoke run per step, with a comment per step.
+
+**Policy check (static, rbpoke not run).** Every write dword in plane2.sh and the recipe is on `rb_pipe_allow_tbl` (pipe 1: 0x3b8d, 0x3b8f, 0x3b90, 0x3ba3, 0x3ba6, 0x3ba7, 0x3bd1, 0x3bd2, 0x42f0, 0x42fb, 0x4326..0x433e, 0x4d6e, 0x9020..0x9584, 0x39ee), or is DCHUBBUB_DET1_CTRL 0x398d on the 3bu write table. The DP2 writes (0x57c9, 0x57ca, 0x57cc, 0x57cd, 0x57ce) are on the DIG2 list. None is in the DPCS wedge band 0x5de8..0x624e. 0x3aca is on the read table (HUBPREQ0 surface low).
+
+**What this is, and is not.** Pipe 1 scans pipe 0's surface, so the monitor mirrors the laptop panel. It is not a second desktop. DAL's own surface address (0x1_xxxxxxxx) is what must be made fetchable for that.
+
+**Next, in order.**
+1. DAL's own surface address: make the GART-like 0x1_xxxxxxxx address fetchable, so pipe 1 shows its own plane. Find out why the address does not fetch before adding writes.
+2. Bake the pipe-1 fixes into the plugin: DET1 size, HUBP1 and DPP1 clocks, DSCL1, VTG1, MPCC1, DPG1. These are runtime dials now. Any hook change keeps rule 3bnd-af: no IOLock, IOLog, allocation or setProperty under the spin lock; stage through diag.
+3. Colors, 1080p (plane2's viewport 0x02d00500 is 1280x720, height 720 in the high half), 100 Hz, hotplug.
+
+**Not measured.** No control boot (same recipe, DAL surface instead of the 0xf4 mirror), no repeat boot (rule 44/45), no DET1 readback recorded. Read `ioreg` (`RBGPUDiag`) and the pipe-1 status before the next step.

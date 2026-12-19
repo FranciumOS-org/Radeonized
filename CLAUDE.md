@@ -14,9 +14,9 @@ on `RBAMDFramebuffer`, WebGL MSAA fixed, GL swizzle cave). Arming is default
 (`src/common/rb_defaults.h`); sentinel `rbgpu-safe` makes a boot that dies
 within 60 s come up stock.
 
-**Current goal:** USB-C external display (MSI MP2412C via active USB-C-to-HDMI,
-AUX2 / UNIPHY_C / phyid 2 / DIG2) through Apple's DAL plus loaded DMCUB.
-**Signal works** (boot 714, FIRST LIGHT, journal 3bnd-bs): DPCD 0x205 = 01 and a picture once the VSC colorimetry bit is cleared. Next is a real plane (DOMAIN1 gated, HUBP1/MPCC1 empty).
+**Current goal:** a second desktop on the USB-C external display (MSI MP2412C via active USB-C-to-HDMI,
+AUX2 / UNIPHY_C / phyid 2 / DIG2, chip pipe 1) through Apple's DAL plus loaded DMCUB.
+**First picture** (boot 717, journal 3bnd-bv): pipe 1 shows the laptop's desktop by scanning pipe 0's surface, via `tools/pipe1_up.sh`. Signal works since boot 714 (3bnd-bs).
 
 **Machine facts:** firmware setup must be iGPU-only/Eco (hybrid wires backlight
 and HDMI to the dGPU). Cable plugged in **at boot**. Short reboot sessions need
@@ -184,5 +184,5 @@ match category (3ext).
 
 ## Open
 
-External display signal works (3bnd-bs); real plane next (DOMAIN1 gated, HUBP1/MPCC1 empty); random wedge (unretired GFX work); Dock icon black-line
+External display first picture (3bnd-bv) is a mirror of pipe 0's surface; next: make DAL's own surface address (0x1_xxxxxxxx) fetchable for a real second desktop, bake the pipe-1 fixes into the plugin, then colors, 1080p (now 1280x720), 100 Hz, hotplug; random wedge (unretired GFX work); Dock icon black-line
 flicker (screenshot pending); Ventura/Sonoma unmeasured.
