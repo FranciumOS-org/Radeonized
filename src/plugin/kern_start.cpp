@@ -49,6 +49,7 @@
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
+#include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_fields.h"    /* 3bnd-bp: -rbgpudalfields, DAL 3.0.2 <-> chip 3.1.2 field layouts */
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
@@ -14531,6 +14532,46 @@ uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg) {
     return verdict;
 }
 
+/* 3dpk: -rbgpudalpoke, the runtime register dial. Called from RembrandtGPUPeer
+ * setProperties (RBGPUPoke), never from a hook (3bnd-af). The policy is pure and
+ * lives in src/common/rb_poke.h; this part only reads the live DAL object and makes
+ * the one access, with the same accessors the pipe snapshot uses (rb_dmub_arg on
+ * g_dmub_self). A write uses the original write accessor, so the DAL hook filters do
+ * not see it. Every refusal is a verdict in poke_verdict (rule 14). The read and
+ * write results are published as poke_prev (value before) and poke_val (value after). */
+static bool     g_poke_armed = false;
+static uint64_t g_poke_calls = 0;
+
+bool rbgpu_poke_dial(uint64_t arg) {
+    uint32_t op = 0, dw = 0, val = 0, prev = 0, got = 0;
+    const int live = rbgpu_dmub_self_live();
+    const uint32_t v = rb_poke_plan(arg, g_poke_armed ? 1 : 0, live, &op, &dw, &val);
+    g_poke_calls++;
+    rbgpu_diag_set_num("poke_calls",   g_poke_calls);
+    rbgpu_diag_set_num("poke_verdict", v);
+    rbgpu_diag_set_num("poke_op",      op);
+    rbgpu_diag_set_num("poke_dw",      dw);
+    rbgpu_diag_set_num("poke_wval",    val);
+    if (!rb_poke_accepted(v))
+        return false;
+    {
+        const uint32_t a = rb_dmub_arg(dw, g_dal_enc);
+        if (a == RB_DMUB_ARG_BAD) {
+            rbgpu_diag_set_num("poke_verdict", RB_POKE_V_NO_LIVE);
+            return false;
+        }
+        prev = orig_dal_rvr(g_dmub_self, a);
+        got = prev;
+        if (op == RB_POKE_OP_WRITE) {
+            orig_dal_w2_2ph(g_dmub_self, a, val);
+            got = orig_dal_rvr(g_dmub_self, a);
+        }
+    }
+    rbgpu_diag_set_num("poke_prev", prev);
+    rbgpu_diag_set_num("poke_val",  got);
+    return true;
+}
+
 /* 3dlp: -rbgpudallinkpref, the DP link preference for EXTERNAL links. Pure logic
  * is in src/common/rb_dlpref.h. Two routes on stripped functions, found from the
  * named anchor by fixed deltas (A1), with the prologue bytes checked before any
@@ -16441,6 +16482,9 @@ void RGPU::init() {
               "freeze risk; NVRAM breadcrumb physnap_xread)", g_physnap_extra_on ? "ARMED" : "off",
               (unsigned)RB_PHYSNAP_X_N);
     g_dal_pipe = rb_pipe_arm_ok(g_dal_dig2 ? 1u : 0u, pipeWanted ? 1u : 0u, g_dal_enc) != 0u;  /* 3bnd-t */
+    /* 3dpk: -rbgpudalpoke needs the pipe arm (above). Exact boot-arg match; not on a stock boot. */
+    g_poke_armed = (checkKernelArgument("-rbgpudalpoke") && g_dal_pipe && !rbgpu_stock());
+    rbgpu_diag_set_num("poke_armed", g_poke_armed ? 1u : 0u);
     if (pipeWanted && !g_dal_pipe) {
         rbgpu_log("3bnd-t: -rbgpudalpipe REFUSED - it needs -rbgpudaldig2 armed and "
                   "rbgpudalenc= set; display pipes 1..3 stay DROPPED.");
