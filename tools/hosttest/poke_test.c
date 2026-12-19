@@ -15,6 +15,9 @@
  *   T3  every IO dword refuses on read and write, including the pipe-listed LUT pairs
  *   T4  (3bu) write table = exactly COMPBUF_CTRL, DET1_CTRL; no instance-0, IO or wedge
  *       dword in it; pipe-0 DET0, HUBP0, MPCC0, VTG0 read passes and write refuses
+ *   T5  (3bnv) write table = the 9 entries above; DCN_VM_CONTEXT0 (0x3a19..0x3a1f) writes
+ *       pass; DCN_VM_CONTEXT1 and GCVM_CONTEXT0 (graphics hub) writes refuse; GCVM_CONTEXT0
+ *       reads pass with value 0 and refuse with a value
  *   BK  break-it (rule 48): the disjointness counter reports a listed dword that is
  *       planted in a fixture table, so a counter that always returns 0 is caught
  */
@@ -168,14 +171,22 @@ int poke_tests(void) {
     }
 
     /* 3bu, T1/T4: the read-only table and the write table. The write table is exactly
-     * DCHUBBUB_DET1_CTRL and DCHUBBUB_COMPBUF_CTRL: no instance-0 dword, no IO dword,
-     * no pipe-0 dword. The read table holds no IO and no wedge dword. */
+     * DCHUBBUB_DET1_CTRL, DCHUBBUB_COMPBUF_CTRL and the seven DCN_VM_CONTEXT0 dwords
+     * (3bnv): no instance-0 dword, no IO dword, no pipe-0 dword. The read table holds
+     * no IO and no wedge dword. */
     ck(sorted_strict(rb_poke_rd_tbl, RB_POKE_RD_COUNT), "T1 read table sorted");
     ck(sorted_strict(rb_poke_wr_tbl, RB_POKE_WR_COUNT), "T1 write table sorted");
-    ck(RB_POKE_WR_COUNT == 2u &&
-       rb_poke_wr_tbl[0] == RB_POKE_DW_DCHUBBUB_COMPBUF_CTRL &&
-       rb_poke_wr_tbl[1] == RB_POKE_DW_DCHUBBUB_DET1_CTRL,
-       "T4 write table is exactly COMPBUF_CTRL and DET1_CTRL");
+    ck(RB_POKE_WR_COUNT == 9u &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCHUBBUB_COMPBUF_CTRL) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCHUBBUB_DET1_CTRL) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_CNTL) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32) &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32),
+       "T4 write table is exactly COMPBUF_CTRL, DET1_CTRL and the 7 CONTEXT0 dwords");
     ck(RB_POKE_RD_COUNT > 300u, "T4 read table is populated");
     {
         uint32_t i, bad = 0u;
@@ -220,6 +231,38 @@ int poke_tests(void) {
     v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_VTG0_CONTROL, 0x1u),
                      1, 1, NULL, NULL, NULL);
     ck(v == RB_POKE_V_NOT_LISTED, "3bu pipe-0 VTG0 write refuses");
+
+    /* 3bnv, T5: the display hub's GART context 0 is writable; its neighbours and the
+     * graphics hub's GCVM_CONTEXT0 are read-only. Writes are decided by the write table,
+     * so a planted extra dword (BK3) must flip one of these. */
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_DCN_VM_CONTEXT0_CNTL, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_WRITE_OK, "3bnv DCN_VM_CONTEXT0_CNTL write passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_WRITE_OK, "3bnv DCN_VM_CONTEXT0 END_ADDR_LO32 write passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, 0x03a20u, 0x1u), 1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bnv DCN_VM_CONTEXT1_CNTL write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, 0x03935u, 0x1u), 1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bnv DCN_VM_FB_LOCATION_BASE write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_GCVM_CONTEXT0_CNTL, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bnv GCVM_CONTEXT0_CNTL write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, RB_POKE_DW_GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32, 0x1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bnv GCVM_CONTEXT0 BASE_ADDR_LO32 write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bnv GCVM_CONTEXT0 BASE_ADDR_LO32 read passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bnv GCVM_CONTEXT0 END_ADDR_HI32 read passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_GCVM_CONTEXT0_CNTL, 1u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_VAL, "3bnv GCVM_CONTEXT0_CNTL read with a value refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, RB_POKE_DW_DCN_VM_CONTEXT0_CNTL, 0u),
+                     1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bnv DCN_VM_CONTEXT0_CNTL read passes");
 
     /* BK: a fixture that holds a listed dword must count 1, so the counter is live. */
     {

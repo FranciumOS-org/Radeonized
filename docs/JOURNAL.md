@@ -76443,3 +76443,34 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 3. Colors, 1080p (plane2's viewport 0x02d00500 is 1280x720, height 720 in the high half), 100 Hz, hotplug.
 
 **Not measured.** No control boot (same recipe, DAL surface instead of the 0xf4 mirror), no repeat boot (rule 44/45), no DET1 readback recorded. Read `ioreg` (`RBGPUDiag`) and the pipe-1 status before the next step.
+
+## 3bnd-bw: display hub GART context 0 writable through rbpoke; GCVM context 0 readable (2026-12-18, not loaded)
+
+**Why.** DAL's own surface, 0x1_08380000 (3bnd-bv), does not fetch. Hypothesis, unproven: it is a GART VA. The address comes from getDisplayPipeTransactionFlip (0xbe0f706) as object getPhysicalSegment + offset; on the VRAM path that gives FB base + offset, so this one is not VRAM. The developer reports DCN_VM_CONTEXT0 all zero on the live chip, and FB at 0xf400..0xf41f. Neither was re-read in this session.
+
+**What.**
+- `tools/re/poke_gen.py` write table: DCN_VM_CONTEXT0_CNTL (0x3a19) and DCN_VM_CONTEXT0_PAGE_TABLE_{BASE,START,END}_ADDR_{HI32,LO32} (0x3a1a..0x3a1f). Seg 2 base 0x34c0 plus header offsets 0x559..0x55f (`dcn_3_1_2_offset.h`, BASE_IDX 2). Write table 2 -> 9. These were already readable through the DCN_VM_ read prefix, so reads are unchanged. Nothing else new is writable.
+- `GC_RD` in `poke_gen.py`, read only: GCVM_CONTEXT0_CNTL 0x285c, PAGE_TABLE_BASE LO/HI 0x28c7/0x28c8, START 0x28e7/0x28e8, END 0x2907/0x2908. Seg0 0x1260 plus the raw offsets in journal 2do (0x15fc, 0x1667/8, 0x1687/8, 0x16a7/8). The tree has no gc header (`third_party/linux-ref` lacks one), so the offsets come from the journal. Consistent with 2ic/2ig (CTX3 BASE LO 0x28CD).
+- `src/common/rb_poke_tbl.h` regenerated: read 348 -> 355. The diff is additions only.
+- `tools/rbpoke.m`: a 7-entry table resolves the GCVM names, since the 3.1.2 header has none.
+- `rb_poke.h` comments (R7, write set). Policy code unchanged; refusals unchanged.
+- `tools/hosttest/poke_test.c`: T4 expects the 9 writes. New T5: CONTEXT0 writes pass; DCN_VM_CONTEXT1_CNTL (0x3a20) and DCN_VM_FB_LOCATION_BASE (0x3935) writes refuse; GCVM writes refuse; GCVM reads pass at value 0 and refuse with a value.
+- Not done: MMHUB MMVM_CONTEXT0. No offset header in the tree, and no MMHUB segment base in repo code.
+
+**Checks.**
+- `make hosttest`: rc 0, `poke: ok`.
+- Break-it (scratch copy, repo untouched): 0x3a20 planted in the write table gives `FAIL poke: T4 ...` and `FAIL poke: 3bnv DCN_VM_CONTEXT1_CNTL write refuses`, rc 2.
+- `make tools`, `make rbpoke`: rc 0, no `error:`.
+- `make plugin`: rc 0, 45 warnings (same as 3bu), `poke: ok`.
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, no missing or undefined lines.
+- `nm -u` of the plugin: identical to before the change (390 lines).
+- Dev plugin UUID now `0D35001F-E027-36B5-867C-E8DE481FB6B5` (was `E8818968-5196-3431-8DDF-9058136A39F5`). Never hand out.
+
+**Not measured.** Nothing loaded. rbpoke not run. No live read. Unproven:
+- 0x1_08380000 is a GART VA. The 0xbe0f706 reading is from the journal's notes, not re-disassembled here.
+- Linux dcn31 init_vm_ctx writes these registers the way this plan assumes. No hubbub source in the tree, so not checked.
+- DCN_VM_CONTEXT0 is zero now (developer report, not re-read).
+- GCVM context 0's page table is the right one for the display hub. Writing a value is the developer's call.
+- START/END units (page number or address) are unknown.
+
+**Next, user decides.** On the next armed boot (`-rbgpudalpoke -rbgpudalpipe rbgpudalenc=...`), read before any write: `rbpoke r GCVM_CONTEXT0_CNTL GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32 GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32 DCN_VM_CONTEXT0_CNTL DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32 DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32`. Then program DCN_VM_CONTEXT0 from the GCVM values, with a readback of each write.

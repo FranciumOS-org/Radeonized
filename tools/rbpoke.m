@@ -76,10 +76,28 @@ static BOOL loadHeader(void)
     return YES;
 }
 
+/* 3bnv: the graphics hub's GCVM_CONTEXT0 registers are not in the 3.1.2 header. These
+ * are the absolute dwords poke_gen.py GC_RD emits (seg0 0x1260 + gc_10_3_0 offset). */
+static const struct { const char *name; uint32_t dw; } kGcNames[] = {
+    { "GCVM_CONTEXT0_CNTL",                        0x0285cu },
+    { "GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32",   0x028c7u },
+    { "GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32",   0x028c8u },
+    { "GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32",  0x028e7u },
+    { "GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32",  0x028e8u },
+    { "GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32",    0x02907u },
+    { "GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32",    0x02908u },
+};
+
 /* Resolve NAME to an absolute BAR5 dword from the header. NO on any failure. */
 static BOOL resolveName(const char *arg, uint32_t *dw_out)
 {
     const char *name = (strncmp(arg, "reg", 3) == 0) ? arg + 3 : arg;
+    for (size_t i = 0; i < sizeof(kGcNames) / sizeof(kGcNames[0]); i++) {
+        if (strcmp(name, kGcNames[i].name) == 0) {
+            *dw_out = kGcNames[i].dw;
+            return YES;
+        }
+    }
     if (!loadHeader())
         return NO;
     NSNumber *off = gHdr[[NSString stringWithFormat:@"reg%s", name]];
