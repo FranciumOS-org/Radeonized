@@ -25,6 +25,8 @@ DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/third_party/linux-ref"
 FILES="drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu13_driver_if_yellow_carp.h 29efcd87c38c67cac6fdbdc5ddefbedccc928e2514b3bce14b41ff4be04eb294
 drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_0_2_offset.h 183f24be2a7888c83464e379ce0087761c0ee299dec4c29a9a365bcb494e9449
 drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_1_2_offset.h f6417efca7a1cbedcb1e65bb739b9afa1dbbbc54f91868184fbb06863624b145
+drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_0_2_sh_mask.h 93ac357828f42677742831fb8d5dc420201353a68d44c33a97351dc0cc93dbc4
+drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_1_2_sh_mask.h bd256c55f8b952780bbb3a82b5ab7cf3e76c5ff5615214c16339ebcb67b6648c
 drivers/gpu/drm/amd/include/asic_reg/dpcs/dpcs_4_2_0_offset.h 14c4cd88526256c1a5bdfb48ad532385ba7cd7b86b644b87520b9db83399a723"
 
 mkdir -p "$DIR"
