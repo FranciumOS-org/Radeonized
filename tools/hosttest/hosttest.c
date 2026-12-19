@@ -88,6 +88,7 @@ int dallink_tests(void);      /* 3dlc */
 int dplinkset_tests(void);   /* 3dls */
 int poke_tests(void);         /* 3dpk */
 int vramdump_tests(void);    /* 3bnd-bz */
+int flipraw_tests(void);     /* 3bnd-cb */
 int dlpref_tests(void);      /* 3dlp */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
 int retire_tests(void);
@@ -982,6 +983,7 @@ int main(int argc, char **argv)
     failures += dplinkset_tests();    /* 3dls */
     failures += poke_tests();         /* 3dpk */
     failures += vramdump_tests();     /* 3bnd-bz */
+    failures += flipraw_tests();      /* 3bnd-cb */
     failures += dlpref_tests();       /* 3dlp */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */
     failures += retire_tests();
