@@ -76490,3 +76490,13 @@ So neither clock enable is dropped by the lists. Not proven on a boot.
 - With the kernel Metal patcher off (mtlk_stage=0, armed=1) 0xF4_08380000 still is not linear (0x80 = noise); 0x9b shows recognizable window content, same notch/hole pattern. 3bnd-bx guess disproven.
 - macOS lists three displays: built-in, MSI at x=1920 and MSI at x=3200 (both 1280x720).
 - Next: stop guessing SW_MODE. Read the surface memory (BAR0 covers VRAM +0x08380000) and compare with a CoreGraphics capture of that display to derive layout and see whether holes are DCC-compressed blocks.
+
+## 3bnd-bz (2026-12-18): VRAM dump dial (RBVramRead) and the MSI test pattern
+
+- **Dial.** `-rbgpudalpoke` gains `RBVramRead` = offset | length << 40. The kext reads VRAM through MM_INDEX only (`rb_dmubwsub_vram_read`), 64 KB per request, one 16-dword chunk per lock hold. Policy `src/common/rb_vramdump.h` (refusals V1..V8, publish P1). Diag: `vram_rc`, `vram_off`, `vram_len`, then `vram_seq` last. Bytes go to `RBVramBlob` (OSData), only on an accepted request.
+- **Lock.** `g_mmidx_lock` is now also allocated under `-rbgpudalpoke` alone (`vram_lock` diag). The other users (INBOX1 walk, sampler, dmubw dials) all sit behind `g_dmubw_on` in `rbgpu_dmubw_pre` and `rbgpu_dmubw_publish`, so with the poke arm alone nothing else takes the lock.
+- **Tools.** `tools/rbvram.m`: `rbvram 0xOFF 0xLEN outfile`, needs root, exits 1 and removes the partial file on a refusal, an echo mismatch or a short blob. `tools/msipattern.m`: first non-built-in screen, device pixels, R = x&0xff, G = y&0xff, B = (x>>8 & 0xf) | (y>>8 & 0xf)<<4, A = 255, device RGB, Ctrl-C to stop. Both built by `make tools`.
+- **Checks.** `make tools` rc 0. `make hosttest` rc 0, `vramdump: ok`. `make plugin` rc 0, 45 warnings, none in the new code (same count as 3bu). `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, no missing lines. Own undefined symbols 0. Dev plugin UUID `30644169-C299-3787-9BFA-E4655012FD16` (never hand out).
+- **Break-it (V8, 512 MB guard removed in a scratch copy).** Two `FAIL vramdump: V8 ...` lines, rc 1. Repo untouched.
+- **Not run.** Nothing loaded. `rbvram` not run. `msipattern` compiled only, not shown on a display.
+- **Open.** Apple's DAL is not audited for MM_INDEX use (3bnd-p residual gap), so the dump's lock does not cover DAL writes. The 3dpk poke dial does not take this lock either; its accesses go through the DAL register accessors.

@@ -158,6 +158,7 @@ extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
 extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
 extern bool rbgpu_poke_dial(uint64_t arg);                  /* 3dpk */
+extern bool rbgpu_vram_dial(uint64_t arg);                 /* 3bnd-bz */
 /* 2CA: the chip's own name and carve-out size, read from the shader-array
  * config and RCC_CONFIG_MEMSIZE in kern_start.cpp (which owns the aperture).
  * The framebuffer cannot do these reads - it runs no discovery and its
@@ -4388,6 +4389,13 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (pok) {
         handled++;
         if (!rbgpu_poke_dial(pok->unsigned64BitValue())) rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-bz: RBVramRead, the read-only VRAM dump (-rbgpudalpoke). offset | len << 40
+     * (src/common/rb_vramdump.h). Result: vram_rc / vram_seq in the diag, bytes in RBVramBlob. */
+    OSNumber *vrd = OSDynamicCast(OSNumber, dict->getObject("RBVramRead"));
+    if (vrd) {
+        handled++;
+        if (!rbgpu_vram_dial(vrd->unsigned64BitValue())) rc = kIOReturnBadArgument;
     }
     OSNumber *dvr = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWVram"));
     if (dvr) {
