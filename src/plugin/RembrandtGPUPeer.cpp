@@ -14,6 +14,7 @@
 
 #include "RembrandtGPUPeer.hpp"
 #include "rb_defaults.h"
+#include "rb_health.h"    /* 3bnd-ed: when a held sentinel may clear */
 #include "rb_blobgate.h"  /* 3bnd-ec: blobs withheld without -rbgpudbgptr */
 #include "rb_osver.h"
 #include "rb_retire.h"   /* 2C2: RB_RETIRE_DRAIN_MAX for the dial's bound */
@@ -1186,8 +1187,8 @@ bool RembrandtGPUPeer::start(IOService *provider) {
      * Published on BOTH paths (rule 14): a boot that declined and a boot
      * where the tokens were simply absent must not read the same. */
     const bool dalStock = rbgpu_stock();
-    const bool dalAsked = (checkKernelArgument("-rbgpudal") ||
-                           checkKernelArgument("-rbgpudalfb") ||
+    const bool dalAsked = (rbgpu_arg("-rbgpudal") ||
+                           rbgpu_arg("-rbgpudalfb") ||
                            checkKernelArgument("-rbgpudalfbreal"));
     rbgpu_diag_set_num("dal_asked", dalAsked ? 1 : 0);
     rbgpu_diag_set_num("dal_declined", (dalAsked && dalStock) ? 1 : 0);
@@ -1200,7 +1201,7 @@ bool RembrandtGPUPeer::start(IOService *provider) {
                   "-rbgpudalremap -rbgpudalfbreal`.",
                   rbgpu_safe_latch_seen());
     }
-    if (!dalStock && checkKernelArgument("-rbgpudal")) {
+    if (!dalStock && rbgpu_arg("-rbgpudal")) {
         pciDevice->setProperty("LoadDisplayController", kOSBooleanTrue);
         rbgpu_log("2ph: published LoadDisplayController - Apple's DAL will be "
                   "loaded, with every register write recorded and dropped");
@@ -1295,7 +1296,7 @@ bool RembrandtGPUPeer::start(IOService *provider) {
      * mutually exclusive in practice and one key means one re-arm step rather
      * than two, so a half-armed configuration is not reachable (rule 34). The
      * consume is skipped if the promoted branch above already took it. */
-    if (!dalStock && checkKernelArgument("-rbgpudalfb")) {
+    if (!dalStock && rbgpu_arg("-rbgpudalfb")) {
         bool privOk = g_rbDalfbOneshot;
         if (!privOk) {
             uint32_t pWhy = 0;
@@ -1472,7 +1473,7 @@ bool RembrandtGPUPeer::start(IOService *provider) {
     // hardware HEVC encoder - `vcpSupportsHEVCEncoder`, consumed by
     // -[VCVideoRuleCollectionsScreenSecondaryMac setupHEVCRules]. Every link
     // from here to that is NAMED and only this one is measured (rule 45).
-    if (checkKernelArgument("-rbgpuhevc")) {
+    if (rbgpu_arg("-rbgpuhevc")) {
         // The pre-state is part of the result: a future OS that supplies these
         // itself must be distinguishable from our write (rule 20 - publish
         // `changed` beside `applied`), and "absent" must not read the same as
@@ -3232,7 +3233,81 @@ bool rbgpu_stock(void) {
 // experiment stays opt-in. A positive token still in boot-args is harmless
 // and redundant, which is what lets this build be installed without editing
 // boot-args first.
+// 3bnd-ed: THIS BOARD, read from the registry. OpenCore spoofs SMBIOS to
+// MacBookPro16,2, so the iGPU's PCI identity is the only thing here that says
+// which machine this is. The GPU is the IOPCIDevice carrying 1002:1681; its
+// subsystem words are the board. The framebuffer runs the identical function
+// over the identical registry (rule 38), so the halves cannot disagree.
+#if RB_FW_YC && RB_FW_DMCUB
+#define RBGPU_HAVE_DMCUB 1
+#else
+#define RBGPU_HAVE_DMCUB 0
+#endif
+
+static int g_rbBoardOk = -1;
+
+static bool rbgpu_pci_u32(IORegistryEntry *e, const char *name, uint32_t *out) {
+    OSData *d = OSDynamicCast(OSData, e->getProperty(name));
+    if (!d || d->getLength() < 4) {
+        return false;
+    }
+    const uint8_t *p = static_cast<const uint8_t *>(d->getBytesNoCopy());
+    *out = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    return true;
+}
+
+bool rbgpu_board_ok(void) {
+    if (g_rbBoardOk < 0) {
+        int ok = 0;
+        uint32_t seen = 0;
+        if (OSDictionary *match = IOService::serviceMatching("IOPCIDevice")) {
+            if (OSIterator *it = IOService::getMatchingServices(match)) {
+                while (IORegistryEntry *e = OSDynamicCast(IORegistryEntry, it->getNextObject())) {
+                    uint32_t v = 0, d = 0, sv = 0, sd = 0;
+                    if (rbgpu_pci_u32(e, "vendor-id", &v) &&
+                        rbgpu_pci_u32(e, "device-id", &d) &&
+                        v == RB_BOARD_VENDOR && d == RB_BOARD_DEVICE) {
+                        seen++;
+                        if (rbgpu_pci_u32(e, "subsystem-vendor-id", &sv) &&
+                            rbgpu_pci_u32(e, "subsystem-id", &sd) &&
+                            rb_board_match(v, d, sv, sd)) {
+                            ok = 1;
+                        }
+                    }
+                }
+                it->release();
+            }
+        }
+        g_rbBoardOk = ok;
+        rbgpu_diag_set_num("board_ok", static_cast<uint64_t>(ok));
+        rbgpu_diag_set_num("board_gpus", seen);
+        rbgpu_log("3bnd-ed: board %s (the 1002:1681 GPU's subsystem %s the FA507NU match; %u GPU node(s))",
+                  ok ? "MATCHES" : "does not match", ok ? "is" : "is not", seen);
+    }
+    return g_rbBoardOk != 0;
+}
+
+// The value default for `rbgpudalenc=` on this board (NULL elsewhere).
+const char *rbgpu_board_value(const char *name) {
+    return rb_board_value_default(name, rbgpu_board_ok() ? 1 : 0,
+                                  rbgpu_stock() ? 1 : 0,
+                                  checkKernelArgument(RB_BOARD_MASTER_OFF) ? 1 : 0);
+}
+
 bool rbgpu_arg(const char *tok) {
+    if (rb_board_default_on(tok) && !rb_default_on(tok)) {
+        // 3bnd-ed: the board table. Off only by its negative, and only when
+        // the board default applies; otherwise the token is opt-in, as before.
+        char boff[64];
+        const bool derived = rb_off_token(tok, boff, sizeof(boff)) != 0;
+        return rb_board_effective(tok, rbgpu_board_ok() ? 1 : 0,
+                                  rbgpu_stock() ? 1 : 0,
+                                  checkKernelArgument(RB_BOARD_MASTER_OFF) ? 1 : 0,
+                                  RBGPU_HAVE_DMCUB,
+                                  checkKernelArgument(tok) ? 1 : 0,
+                                  (derived && checkKernelArgument(boff)) ? 1 : 0) != 0;
+    }
     if (!rb_default_on(tok)) {
         return checkKernelArgument(tok);
     }
@@ -3367,6 +3442,14 @@ static uint32_t g_rbSentinelCleared = 0;
 
 static void rbgpu_sentinel_clear_now(const char *why, uint32_t by);
 
+/* 3bnd-ed: the health poll that lets a HELD latch clear (rb_health.h). Declared
+ * here because accelerator_ok (below) starts it under a hold. by == 3 in
+ * rbgpu_sentinel_clear_now is the one clear that overrides the hold. */
+static void rbgpu_sentinel_health_start(void);
+static int      g_rbHealthAttached  = 0;
+static int      g_rbSentinelHold    = 0;   /* 3ret-e: set by rbgpu_sentinel_hold */
+extern uint32_t rbgpu_health_otg0_read(void);   /* kern_start.cpp; RB_HEALTH_UNREAD if not readable */
+
 /* 3rgr: THE ATTACH IS NOT SURVIVAL, and 2026-11-12 paid for the difference.
  *
  * 3fwd cleared the latch the instant the accelerator attached, on the argument
@@ -3400,6 +3483,14 @@ static void rbgpu_sentinel_attach_fire(thread_call_param_t, thread_call_param_t)
 }
 
 void rbgpu_sentinel_accelerator_ok(void) {
+    if (!g_rbHealthAttached) {
+        /* 3bnd-ed: the health clock starts at the first attach. Under a hold
+         * the poll is what clears the latch, so start it now if it is held. */
+        g_rbHealthAttached = 1;
+        if (g_rbSentinelHold) {
+            rbgpu_sentinel_health_start();
+        }
+    }
     if (g_rbSentinelCleared || g_rbSentinelAttachSched) {
         return;   /* already cleared, or the grace period is already running */
     }
@@ -3456,8 +3547,81 @@ static void rbgpu_sentinel_clear(thread_call_param_t, thread_call_param_t) {
  * The hold is published (`sentinel_hold`), and so is every refusal to clear
  * (`sentinel_held`), because a held latch and a failed clear leave the same
  * key value and must not read the same (rule 14). */
-static int         g_rbSentinelHold    = 0;
-static const char *g_rbSentinelHoldWhy = nullptr;
+static const char *g_rbSentinelHoldWhy = nullptr;   /* g_rbSentinelHold: see above */
+
+/* 3bnd-ed: THE HELD LATCH CLEARS WHEN THE BOOT IS HEALTHY, NOT NEVER.
+ *
+ * Before this, a hold was permanent for the boot: with -rbgpudaldmub (or
+ * -rbgpudmubfw, -rbgpudalfb) armed, the latch stayed 1 and the next boot came
+ * up stock, every time, until someone ran `nvram rbgpu-safe=0` by hand. The
+ * criterion is in rb_health.h. In short: the accelerator attached, the boot
+ * ran RB_HEALTH_AFTER_MS more, and the OTG0 frame counter moved over the last
+ * poll. Polls run every RB_HEALTH_POLL_MS from the attach; the first pass
+ * clears the latch through rbgpu_sentinel_clear_now(..., 3), which is the one
+ * clear that overrides the hold. A boot that never passes keeps its latch and
+ * the next boot is stock, which is the case the hold exists for. */
+static uint32_t g_rbHealthElapsedMs = 0;
+static uint32_t g_rbHealthPrev      = RB_HEALTH_UNREAD;
+static int      g_rbHealthHavePrev  = 0;
+static int      g_rbHealthScheduled = 0;
+static thread_call_t g_rbHealthCall = nullptr;
+
+static void rbgpu_sentinel_health_schedule(void) {
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(RB_HEALTH_POLL_MS, kMillisecondScale, &deadline);
+    thread_call_enter_delayed(g_rbHealthCall, deadline);
+}
+
+static void rbgpu_sentinel_health_fire(thread_call_param_t, thread_call_param_t) {
+    if (g_rbSentinelCleared) {
+        g_rbHealthScheduled = 0;
+        return;
+    }
+    if (!g_rbHealthAttached) {
+        rbgpu_sentinel_health_schedule();   /* not attached yet: nothing to count */
+        return;
+    }
+    g_rbHealthElapsedMs += RB_HEALTH_POLL_MS;
+    const uint32_t cur  = rbgpu_health_otg0_read();
+    const int      pass = rb_health_pass(g_rbHealthElapsedMs, cur,
+                                         g_rbHealthPrev, g_rbHealthHavePrev);
+    rbgpu_diag_set_num("health_cur",       cur);
+    rbgpu_diag_set_num("health_elapsed_s", g_rbHealthElapsedMs / 1000u);
+    rbgpu_diag_set_num("health_pass",      pass ? 1u : 0u);
+    if (pass) {
+        rbgpu_diag_set_num("health_cleared", 1);
+        rbgpu_sentinel_clear_now("the accelerator attached, the boot then ran "
+                                 "three minutes, and the panel's OTG0 frame "
+                                 "counter kept advancing (3bnd-ed)", 3);
+        g_rbHealthScheduled = 0;
+        return;
+    }
+    if (cur != RB_HEALTH_UNREAD) {
+        g_rbHealthPrev     = cur;
+        g_rbHealthHavePrev = 1;
+    }
+    rbgpu_sentinel_health_schedule();
+}
+
+static void rbgpu_sentinel_health_start(void) {
+    if (g_rbHealthScheduled || g_rbSentinelCleared) {
+        return;
+    }
+    if (!g_rbHealthCall) {
+        g_rbHealthCall = thread_call_allocate(rbgpu_sentinel_health_fire, nullptr);
+    }
+    if (!g_rbHealthCall) {
+        /* No timer: the latch is left to the 60 s backstop, which the hold
+         * blocks, so the next boot is stock. Said, not silent (rule 14). */
+        rbgpu_diag_set_num("health_started", 0xfe);
+        rbgpu_log("3bnd-ed: thread_call_allocate FAILED for the health poll; "
+                  "the held latch will NOT clear this boot");
+        return;
+    }
+    g_rbHealthScheduled = 1;
+    rbgpu_diag_set_num("health_started", 1);
+    rbgpu_sentinel_health_schedule();
+}
 
 void rbgpu_sentinel_hold(const char *why) {
     if (g_rbSentinelHold) {
@@ -3465,6 +3629,9 @@ void rbgpu_sentinel_hold(const char *why) {
     }
     g_rbSentinelHold    = 1;
     g_rbSentinelHoldWhy = why ? why : "an unnamed experiment";
+    if (g_rbHealthAttached) {
+        rbgpu_sentinel_health_start();   /* the accelerator attached first */
+    }
 
     /* The hold does not merely BLOCK clears, it writes the latch itself, and
      * the reason is a path that runs before it: `rbgpu_sentinel_begin()`
@@ -3524,7 +3691,9 @@ static void rbgpu_sentinel_clear_now(const char *why, uint32_t by) {
     if (g_rbSentinelCleared) {
         return;   /* whichever fired first already did it */
     }
-    if (g_rbSentinelHold) {
+    /* by == 3 is the 3bnd-ed health pass: the only clear that overrides a hold,
+     * and it only ever runs after RB_HEALTH_AFTER_MS of a counter that moved. */
+    if (g_rbSentinelHold && by != 3) {
         rbgpu_diag_set_num("sentinel_held", by);
         rbgpu_log("3ret-e: NOT clearing the sentinel, though %s would have: "
                   "%s is holding it. The next boot comes up stock. Release it "

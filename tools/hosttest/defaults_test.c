@@ -44,23 +44,21 @@ int defaults_tests(void)
      * number is asserted so the table cannot drift by accident - a token
      * arriving or leaving should cost a line in a journal entry, not go
      * unnoticed, and this assertion is what made 2z4 say so. */
-    CHECK(RB_DEFAULT_ON_COUNT == 56,
+    /* 3bnd-ed: 3bnd-eb's -rbgpufbsleep left this table (unmeasured PM
+     * registration, 4579e77), so the table is boot 231's tokens plus the
+     * brightness, power-gate, mode, native, retire and gpuname tokens below. */
+    CHECK(RB_DEFAULT_ON_COUNT == 55,
           "the table holds boot 231's 45 tokens, 2y2's three brightness "
           "tokens, 2z4's -rbgpunopg, 2CA's -rbgpufbgpuname, 2CE's "
           "-rbgpumtlname, 3rgr-f's -rbgpufbmodes, 3ret's "
-          "-rbgpuretirevbl, 3bnd-dq's -rbgpufbnative and 3bnd-eb's "
-          "-rbgpufbsleep");
-    /* 3bnd-eb: the backlight follows display sleep. Default on, and the
-     * disarm is the derived -rbgpunofbsleep (rule 30: the neighbour -rbgpufbstrm
-     * is not default on, and -rbgpufbsleep does not prefix it). */
-    {
-        char off[64];
-        CHECK(rb_default_on("-rbgpufbsleep") == 1 &&
-              rb_default_on("-rbgpufbstrm") == 0 &&
-              rb_off_token("-rbgpufbsleep", off, sizeof(off)) == 1 &&
-              !strcmp(off, "-rbgpunofbsleep"),
-              "3bnd-eb: -rbgpufbsleep is default on, disarm is -rbgpunofbsleep");
-    }
+          "-rbgpuretirevbl and 3bnd-dq's -rbgpufbnative (3bnd-eb's "
+          "-rbgpufbsleep was removed in 3bnd-ed)");
+    /* 3bnd-ed: -rbgpufbsleep is OPT-IN everywhere now. Named = on, no default,
+     * and its negative token is still derived for any future default. */
+    CHECK(rb_default_on("-rbgpufbsleep") == 0 &&
+          rb_board_default_on("-rbgpufbsleep") == 0 &&
+          rb_default_on("-rbgpufbstrm") == 0,
+          "3bnd-ed: -rbgpufbsleep is opt-in (not in either table)");
     /* 3bnd-dq: the native refresh is derived on every boot, so the token that
      * arms it must be on by default, and must be the default-on one and not a
      * neighbour (rule 30). */
@@ -189,9 +187,9 @@ int defaults_tests(void)
     CHECK(!rb_default_on("-rbgpupdefix"), "-rbgpupdefix stays OFF (the halt returns)");
     CHECK(!rb_default_on("-rbgpumcreg"), "-rbgpumcreg stays OFF (its failure is a hang)");
     CHECK(!rb_default_on("-rbgpudalnopu"), "-rbgpudalnopu stays OFF (opt-in: it skips AmdDalHelper::powerUp)");
-    CHECK(!rb_default_on("-rbgpudalsmufast"), "-rbgpudalsmufast stays OFF (3smf: opt-in, it rewrites a poll count in Apple's framebuffer)");
-    CHECK(!rb_default_on("-rbgpudalnowait"), "-rbgpudalnowait stays OFF (3nwt: opt-in, it stops two register waits and shortens three counted polls)");
-    CHECK(!rb_default_on("-rbgpudalnoremoval"), "-rbgpudalnoremoval stays OFF (3vhs: opt-in, a measurement hook on validateHwState)");
+    CHECK(!rb_default_on("-rbgpudalsmufast"), "-rbgpudalsmufast is not universal (3smf: opt-in, it rewrites a poll count in Apple's framebuffer)");
+    CHECK(!rb_default_on("-rbgpudalnowait"), "-rbgpudalnowait is not universal (3nwt: opt-in, it stops two register waits and shortens three counted polls)");
+    CHECK(!rb_default_on("-rbgpudalnoremoval"), "-rbgpudalnoremoval is not universal (3vhs: opt-in, a measurement hook on validateHwState)");
     /* 2y2: the three brightness tokens are IN the table now. Each was
      * measured working on this OS on its own boot - 249, 250, 252/253 - which
      * is exactly what this table asks of an entry, and the boot sentinel is

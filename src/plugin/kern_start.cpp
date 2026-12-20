@@ -10,6 +10,12 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>  /* 3bnd-ak: the controller class lookup */
 #include <pexpert/pexpert.h>
+
+/* 3bnd-ed: the feature gate and the board's value default, defined in
+ * RembrandtGPUPeer.cpp. Declared here because the board tokens are read
+ * from the first function below that uses them. */
+bool        rbgpu_arg(const char *tok);
+const char *rbgpu_board_value(const char *name);
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOWorkLoop.h>
@@ -336,7 +342,7 @@ __attribute__((unused)) static bool rbgpu_2jp_enabled(void) {
 static int g_dmubfw_on = -1;
 static bool rbgpu_dmubfw_armed(void) {
     if (g_dmubfw_on < 0) {
-        g_dmubfw_on = (checkKernelArgument("-rbgpudmubfw") && !rbgpu_stock()) ? 1 : 0;
+        g_dmubfw_on = (rbgpu_arg("-rbgpudmubfw") && !rbgpu_stock()) ? 1 : 0;
         rbgpu_diag_set_num("dmubfw_armed",   static_cast<uint64_t>(g_dmubfw_on));
         rbgpu_diag_set_num("dmubfw_refusal", RB_DMUBFW_R_NONE);
         rbgpu_diag_set_num("dmubfw_size",    0xffffffffu);
@@ -7483,6 +7489,7 @@ void RGPU::installKernelLogHooks(KernelPatcher &patcher) {
 #include "rb_gpuname.h" /* 2CA: the chip's own name and carve-out size */
 #include "rbgpu_mtlcave.h"
 #include "../common/rb_glcave.h"
+#include "../common/rb_health.h"   /* 3bnd-ed: the sentinel health poll */
 
 // 2xz: WHICH PATCH ROW, AND WHAT HAPPENS WHEN THERE IS NONE.
 //
@@ -12670,7 +12677,7 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
     const uint32_t extwhy = rb_extflip_arm(checkKernelArgument("-rbgpuextflip") ? 1 : 0,
                                            rbgpu_stock() ? 1 : 0,
                                            checkKernelArgument("-rbgpuagdcext") ? 1 : 0,
-                                           checkKernelArgument("-rbgpupipe1") ? 1 : 0);
+                                           rbgpu_arg("-rbgpupipe1") ? 1 : 0);
     const int ext = (extwhy == RB_EXTFLIP_OK) ? 1 : 0;
     rb_txlog_init(&g_tx, arm, 0u, arm ? RB_TXLOG_WHY_REFUSED : RB_TXLOG_WHY_DISARMED);
     rbgpu_diag_set_num("txlog_armed", arm);
@@ -12875,7 +12882,7 @@ static void rbgpu_surfrec_apply(KernelPatcher &patcher, size_t id,
     static const char *const kName =
         "__ZN24IOAccelSharedUserClient212new_resourceEP22IOAccelNewResourceArgsP28IOAccelNewResourceReturnDatayPj";
     g_srec_armed = 0u;
-    if (!(checkKernelArgument("-rbgpupipe1") && !rbgpu_stock())) {
+    if (!(rbgpu_arg("-rbgpupipe1") && !rbgpu_stock())) {
         g_srec_why = RB_SURFREC_WHY_DISARMED;
         rbgpu_diag_set_num("srec_why", g_srec_why);
         return;
@@ -13187,7 +13194,7 @@ static void rbgpu_surfres_apply(KernelPatcher &patcher, size_t id,
     static const char *const kName =
         "__ZN16IOAccelResource224newResourceWithIOSurfaceEP22IOGraphicsAccelerator2P14IOAccelShared2P9IOSurfacejj";
     g_sr_armed = 0u;
-    if (!(checkKernelArgument("-rbgpupipe1") && !rbgpu_stock())) {
+    if (!(rbgpu_arg("-rbgpupipe1") && !rbgpu_stock())) {
         g_sr_why = RB_SURFRES_WHY_DISARMED;
     } else {
         const mach_vm_address_t fn = patcher.solveSymbol(id, kName, address, size);
@@ -15214,7 +15221,7 @@ __attribute__((noinline))
 static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
     static const uint8_t kPat[RB_SMF_PAT_LEN] = { RB_SMF_PAT_BYTES };
 
-    const uint32_t armed = checkKernelArgument("-rbgpudalsmufast") ? 1u : 0u;
+    const uint32_t armed = rbgpu_arg("-rbgpudalsmufast") ? 1u : 0u;
     /* rule 40: PE_parse_boot_argn hands back a binary int. A negative value
      * becomes a large uint32 and is refused by the range check, never clamped. */
     uint32_t n = RB_SMF_ITER_DEFAULT;
@@ -15310,7 +15317,7 @@ static void rbgpu_smf_apply(mach_vm_address_t address, size_t size) {
 __attribute__((noinline))
 static void rbgpu_vhs_apply(KernelPatcher &patcher, size_t id,
                             mach_vm_address_t address, size_t size) {
-    const uint32_t argset = checkKernelArgument("-rbgpudalnoremoval") ? 1u : 0u;
+    const uint32_t argset = rbgpu_arg("-rbgpudalnoremoval") ? 1u : 0u;
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     g_vhs_argset = argset;
     g_vhs_osok   = osOk;
@@ -15491,7 +15498,7 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
     static const uint8_t kS7[RB_NWT_LEN_LDCEA] = { RB_NWT_S7_BYTES };
     const uint8_t *const kPats[RB_NWT_PAT_COUNT] = { kS1, kS2, kS3, kS4, kS5, kS6, kS7 };
 
-    const uint32_t armed = checkKernelArgument("-rbgpudalnowait") ? 1u : 0u;
+    const uint32_t armed = rbgpu_arg("-rbgpudalnowait") ? 1u : 0u;
     // 3bnd-d: the DMCUB arm needs the route on site A only. Sites B, C, D1, D2
     // and the three leaves are untouched by it: they are patched exactly as
     // they are without the DMCUB arm (they are what keeps powerUp from hanging,
@@ -15556,7 +15563,7 @@ static void rbgpu_nwt_apply(KernelPatcher &patcher, mach_vm_address_t address, s
  * setKernelWriting, then a readback, then the changed bit (rule 20). */
 __attribute__((noinline))
 static void rbgpu_dlc_apply(mach_vm_address_t address, size_t size) {
-    const uint32_t armed = (checkKernelArgument("-rbgpudallinkcap") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t armed = (rbgpu_arg("-rbgpudallinkcap") && !rbgpu_stock()) ? 1u : 0u;
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     const uint32_t textOk =
         (address && size >= RB_DLC_PAT_LEN &&
@@ -15634,8 +15641,8 @@ static void rbgpu_dlc_apply(mach_vm_address_t address, size_t size) {
  * (the whole pattern) is rewritten, else nothing. Same write path as 3dlc. */
 __attribute__((noinline))
 static void rbgpu_npz_apply(mach_vm_address_t address, size_t size) {
-    const uint32_t armed = (checkKernelArgument("-rbgpudalnopipe0") &&
-                            checkKernelArgument("-rbgpudalpipe") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t armed = (rbgpu_arg("-rbgpudalnopipe0") &&
+                            rbgpu_arg("-rbgpudalpipe") && !rbgpu_stock()) ? 1u : 0u;
     const uint32_t osOk = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     const uint32_t textOk =
         (address && size >= RB_NPZ_PAT_LEN &&
@@ -15858,7 +15865,7 @@ static void rbgpu_dls_apply(KernelPatcher &patcher, size_t id,
                             mach_vm_address_t address, size_t size) {
     static const char kInit[] =
         "__ZN37AMDRadeonX6000_AmdDpTestCommandParser18initWithControllerEP35AMDRadeonX6000_IAmdRadeonController";
-    const uint32_t armed = (checkKernelArgument("-rbgpudallinkset") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t armed = (rbgpu_arg("-rbgpudallinkset") && !rbgpu_stock()) ? 1u : 0u;
     const uint32_t osOk  = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     g_dls_armed = armed != 0u;
     g_dls_osok  = osOk;
@@ -16208,6 +16215,18 @@ static void rbgpu_follow_diag(void) {
 
 static uint32_t rbgpu_p1_rd(uint32_t dw) {
     return orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
+}
+
+/* 3bnd-ed: OTG0's frame counter for the sentinel health poll (rb_health.h). A
+ * read only, through the DAL read the pipe-1 refresh already makes. When the DAL
+ * is not up it is RB_HEALTH_UNREAD, which can never pass the check. */
+uint32_t rbgpu_health_otg0_read(void) {
+    /* rbgpu_dmub_self_live() also checks the captured object's vtable (rule 19),
+     * so a freed or replaced self reads as unreadable rather than as a register. */
+    if (!rbgpu_dmub_self_live() || g_dal_enc == 0) {
+        return RB_HEALTH_UNREAD;
+    }
+    return rbgpu_p1_rd(RB_HEALTH_OTG0_FC_DW);
 }
 
 static bool rbgpu_p1_wr(uint32_t dw, uint32_t val) {
@@ -16628,7 +16647,7 @@ static void rbgpu_dlp_apply(KernelPatcher &patcher, size_t id,
                             mach_vm_address_t address, size_t size) {
     static const char kInit[] =
         "__ZN37AMDRadeonX6000_AmdDpTestCommandParser18initWithControllerEP35AMDRadeonX6000_IAmdRadeonController";
-    const uint32_t armed = (checkKernelArgument("-rbgpudallinkpref") && !rbgpu_stock()) ? 1u : 0u;
+    const uint32_t armed = (rbgpu_arg("-rbgpudallinkpref") && !rbgpu_stock()) ? 1u : 0u;
     const uint32_t osOk  = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     g_dlp_armed = armed;
     g_dlp_osok  = osOk;
@@ -16923,7 +16942,7 @@ static uint32_t hooked_modeallow(void *self, uint32_t idx, void *timing, void *p
 static void rbgpu_modeallow_apply(KernelPatcher &patcher, size_t id,
                                   mach_vm_address_t address, size_t size) {
     static const char *const kNMV = "__ZN30AMDRadeonX6000_AmdAgdcServices20notifyModeValidationEjP28AmdDetailedTimingInformationP16AmdFbDisplayPath";
-    const bool armed = (g_dal_on && checkKernelArgument("-rbgpumodeallow") && !rbgpu_stock());
+    const bool armed = (g_dal_on && rbgpu_arg("-rbgpumodeallow") && !rbgpu_stock());
     rbgpu_diag_set_num("modeallow_armed",  armed ? 1u : 0u);
     rbgpu_diag_set_num("modeallow_routed", 0u);
     if (!armed) {
@@ -16981,7 +17000,7 @@ static void rbgpu_sws_apply(KernelPatcher &patcher, size_t id,
     static const char *const kSWS =
         "__ZNK35AMDRadeonX6000_AmdRadeonFramebuffer22isSoftwareScalerTimingERK28AmdDetailedTimingInformation";
     g_sws_armed = (g_dal_on && checkKernelArgument("-rbgpu1080") &&
-                   checkKernelArgument("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
+                   rbgpu_arg("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
     g_cfg1080 = g_sws_armed;   /* 3bnd-dy: the pipe-1 1080p stage reads this */
     rbgpu_diag_set_num("sws_armed",  g_sws_armed);
     rbgpu_diag_set_num("sws_routed", 0u);
@@ -18356,27 +18375,27 @@ void RGPU::init() {
      * `-rbgpustock`, `-rbgpuoff` and an unmeasured OS. See the comment on
      * `rbgpu_safe_latch_seen()` for why a second NVRAM reader was not just
      * redundant but unsound. */
-    g_dal_on = checkKernelArgument("-rbgpudal");
+    g_dal_on = rbgpu_arg("-rbgpudal");
     rbgpu_log("2ph: DAL dry run %s (records and DROPS every register write)",
               g_dal_on ? "ARMED by -rbgpudal" : "off (add -rbgpudal)");
     g_dpg_armed = g_dal_on && !checkKernelArgument("-rbgpunodalphyguard");
     rbgpu_log("3dpg: RDPCS/DPCS wedge-band read guard [%#x..%#x] %s (-rbgpunodalphyguard disarms)",
               RB_DPG_ABS_LO, RB_DPG_ABS_HI, g_dpg_armed ? "ARMED" : "off");
     g_dal_pass = checkKernelArgument("-rbgpudalpass");
-    g_dal_aux2 = g_dal_on && checkKernelArgument("-rbgpudalaux2");
-    g_dal_dmub = g_dal_on && checkKernelArgument("-rbgpudaldmub");   /* 3bnd-d */
-    g_dal_dig2 = g_dal_on && checkKernelArgument("-rbgpudaldig2");   /* 3bnd-r */
-    const bool pipeWanted = checkKernelArgument("-rbgpudalpipe");    /* 3bnd-t */
+    g_dal_aux2 = g_dal_on && rbgpu_arg("-rbgpudalaux2");
+    g_dal_dmub = g_dal_on && rbgpu_arg("-rbgpudaldmub");   /* 3bnd-d */
+    g_dal_dig2 = g_dal_on && rbgpu_arg("-rbgpudaldig2");   /* 3bnd-r */
+    const bool pipeWanted = rbgpu_arg("-rbgpudalpipe");    /* 3bnd-t */
     g_dal_pipe = rb_pipe_arm_ok(g_dal_dig2 ? 1u : 0u, pipeWanted ? 1u : 0u, g_dal_enc) != 0u;  /* 3bnd-t */
     rbgpu_log("3bnd-d: DMCUB write pass-through %s (named DMCUB_* only; "
               "-rbgpudaldmub)", g_dal_dmub ? "requested" : "off");
     /* 3bnd-o: only with -rbgpudaldmub. The hold (rbgpu_dmub_hold_wanted) needs
      * g_dal_dmub, so the sentinel covers this token without its own gate. */
-    g_dmubw_on = g_dal_dmub && checkKernelArgument("-rbgpudmubwin");
+    g_dmubw_on = g_dal_dmub && rbgpu_arg("-rbgpudmubwin");
     rbgpu_log("3bnd-o: -rbgpudmubwin %s (OFFSET_HIGH 1 -> 0xF4 at FB 0xF400; "
               "requires -rbgpudaldmub)", g_dmubw_on ? "ARMED" : "off");
     /* 3bnd-bb: only with -rbgpudmubwin (the hook that counts is gated by it). */
-    g_dmubopt_on = g_dmubw_on && checkKernelArgument("-rbgpudmubopt");
+    g_dmubopt_on = g_dmubw_on && rbgpu_arg("-rbgpudmubopt");
     rbgpu_log("3bnd-bb: -rbgpudmubopt %s (DMCUB_SCRATCH14 | 0x480 on the wire; "
               "requires -rbgpudmubwin)", g_dmubopt_on ? "ARMED" : "off");
     if (g_dmubw_on)
@@ -18392,6 +18411,10 @@ void RGPU::init() {
     if (PE_parse_boot_argn("rbgpudalenc", encbuf, sizeof(encbuf)) && encbuf[0]) {
         if (!strncmp(encbuf, "dword", 5)) g_dal_enc = 1;
         else if (!strncmp(encbuf, "byte", 4)) g_dal_enc = 2;
+    } else if (rbgpu_board_value("rbgpudalenc")) {
+        /* 3bnd-ed: nothing names an encoding, and this is the board that has
+         * always run dword, so the board default applies (rb_defaults.h). */
+        g_dal_enc = 1;
     }
     if (g_dal_pass && g_dal_enc == 0) {
         rbgpu_log("2pm: -rbgpudalpass REFUSED - rbgpudalenc= is not set, so the "
@@ -18429,14 +18452,14 @@ void RGPU::init() {
     rbgpu_diag_set_num("digen_armed", g_digen_on ? 1u : 0u);
     rbgpu_log("3bnd-y: DIG2 enable at DP2 trigger writes %s (sets DIG_BE_EN bit 0 "
               "only; -rbgpunodigen disarms)", g_digen_on ? "ARMED" : "off");
-    g_digfe_on = (g_dal_dig2 && g_dal_enc != 0 && checkKernelArgument("-rbgpudigfe")) ? true : false;  /* 3bnd-ae */
-    if (checkKernelArgument("-rbgpudigfe") && !g_digfe_on)
+    g_digfe_on = (g_dal_dig2 && g_dal_enc != 0 && rbgpu_arg("-rbgpudigfe")) ? true : false;  /* 3bnd-ae */
+    if (rbgpu_arg("-rbgpudigfe") && !g_digfe_on)
         rbgpu_log("3bnd-ae: -rbgpudigfe REFUSED - it needs -rbgpudaldig2 and rbgpudalenc= "
                   "(SYMCLKC 0x162 and DIG2 BE_CNTL 0x5770 stay untouched)");
     rbgpu_digfe_publish();
     rbgpu_log("3bnd-ae: DIG2 front end at DP2 trigger writes %s (SYMCLKC 0x162 -> 0x221, "
               "DIG2_DIG_BE_CNTL 0x5770 bit 10; -rbgpudigfe)", g_digfe_on ? "ARMED" : "off");
-    g_tps3_on = (g_dal_dig2 && g_dal_enc != 0 && checkKernelArgument("-rbgpudaltps3")) ? true : false;  /* 3bnd-aa */
+    g_tps3_on = (g_dal_dig2 && g_dal_enc != 0 && rbgpu_arg("-rbgpudaltps3")) ? true : false;  /* 3bnd-aa */
     rbgpu_tps3_publish();
     rbgpu_log("3bnd-aa: TPS4 hidden from the DAL on DP_MAX_DOWNSPREAD (0x003, 0x2203) %s "
               "(-rbgpudaltps3; needs -rbgpudaldig2 and rbgpudalenc=)", g_tps3_on ? "ARMED" : "off");
@@ -18455,11 +18478,11 @@ void RGPU::init() {
     rbgpu_diag_set_num("poke_armed", g_poke_armed ? 1u : 0u);
     /* 3bnd-dh: -rbgpupipe1, the pipe-1 bring-up. Needs -rbgpudalpipe (pipe 1 in the DAL's set).
      * Exact boot-arg match; never on a stock boot. Writes only on the refresh thread. */
-    g_pipe1_armed = (checkKernelArgument("-rbgpupipe1") && g_dal_pipe && !rbgpu_stock());
+    g_pipe1_armed = (rbgpu_arg("-rbgpupipe1") && g_dal_pipe && !rbgpu_stock());
     rbgpu_diag_set_num("pipe1_armed", g_pipe1_armed ? 1u : 0u);
     /* 3bnd-dr: -rbgpufollow, the HUBP1 newest-buffer follow. Needs -rbgpupipe1 (and so
      * -rbgpudalpipe). Exact boot-arg match; never on a stock boot. */
-    g_fo_want = (checkKernelArgument("-rbgpufollow") && g_pipe1_armed && !rbgpu_stock()) ? 1u : 0u;
+    g_fo_want = (rbgpu_arg("-rbgpufollow") && g_pipe1_armed && !rbgpu_stock()) ? 1u : 0u;
     rbgpu_diag_set_num("fo_want", g_fo_want);
     /* 3bnd-dt: the DIG2 stream restart. Needs -rbgpupipe1 and -rbgpudaldig2. Exact boot-arg
      * match; -rbgpunodpstream disarms it at boot (the RBGPUDpStream dial does it at runtime). */
@@ -18480,18 +18503,18 @@ void RGPU::init() {
     }
     rbgpu_diag_set_num("pipe_armed", g_dal_pipe ? 1u : 0u);
     /* 3bnd-bo: DP DTO modulo 730000000 -> 600000000. Needs -rbgpudalpipe and rbgpudalenc=. */
-    g_dprefclk.armed = (g_dal_pipe && g_dal_enc != 0 && checkKernelArgument("-rbgpudaldprefclk")) ? 1u : 0u;
+    g_dprefclk.armed = (g_dal_pipe && g_dal_enc != 0 && rbgpu_arg("-rbgpudaldprefclk")) ? 1u : 0u;
     rbgpu_dprefclk_publish();
-    if (checkKernelArgument("-rbgpudaldprefclk") && !g_dprefclk.armed)
+    if (rbgpu_arg("-rbgpudaldprefclk") && !g_dprefclk.armed)
         rbgpu_log("3bnd-bo: -rbgpudaldprefclk REFUSED - it needs -rbgpudalpipe and rbgpudalenc= "
                   "(DP DTO modulo left at 730000000)");
     rbgpu_log("3bnd-bo: DP DTO 1..3 modulo 730000000 -> 600000000 %s (-rbgpudaldprefclk; "
               "needs -rbgpudalpipe and rbgpudalenc=; DP_DTO0 untouched)",
               g_dprefclk.armed ? "ARMED" : "off");
     /* 3bnd-bs: -rbgpudalnovsc. Needs -rbgpudaldig2 and rbgpudalenc=. */
-    g_novsc.armed = (g_dal_dig2 && g_dal_enc != 0 && checkKernelArgument("-rbgpudalnovsc")) ? 1u : 0u;
+    g_novsc.armed = (g_dal_dig2 && g_dal_enc != 0 && rbgpu_arg("-rbgpudalnovsc")) ? 1u : 0u;
     rbgpu_novsc_publish();
-    if (checkKernelArgument("-rbgpudalnovsc") && !g_novsc.armed)
+    if (rbgpu_arg("-rbgpudalnovsc") && !g_novsc.armed)
         rbgpu_log("3bnd-bs: -rbgpudalnovsc REFUSED - it needs -rbgpudaldig2 and rbgpudalenc= "
                   "(DP MSA_MISC left as the DAL writes it)");
     rbgpu_log("3bnd-bs: DP1..3 MSA_MISC bit 0x40 (VSC SDP colorimetry) %s (-rbgpudalnovsc; "
@@ -18499,17 +18522,17 @@ void RGPU::init() {
               g_novsc.armed ? "CLEARED" : "off");
     /* 3bnd-bp: -rbgpudalfields. Needs -rbgpudalpipe and rbgpudalenc=. ODM1..3 OPTC_DATA_SOURCE_SELECT and
      * HUBPRET1..3 HUBPRET_CONTROL fields move between the DAL's 3.0.2 layout and the chip's 3.1.2 (rb_fields.h). */
-    g_fields.armed = (g_dal_pipe && g_dal_enc != 0 && checkKernelArgument("-rbgpudalfields")) ? 1u : 0u;
+    g_fields.armed = (g_dal_pipe && g_dal_enc != 0 && rbgpu_arg("-rbgpudalfields")) ? 1u : 0u;
     rbgpu_fields_publish();
-    if (checkKernelArgument("-rbgpudalfields") && !g_fields.armed)
+    if (rbgpu_arg("-rbgpudalfields") && !g_fields.armed)
         rbgpu_log("3bnd-bp: -rbgpudalfields REFUSED - it needs -rbgpudalpipe and rbgpudalenc=");
     rbgpu_log("3bnd-bp: DAL field layouts 3.0.2 -> 3.1.2 for ODM1..3 and HUBPRET1..3 %s (-rbgpudalfields; "
               "needs -rbgpudalpipe and rbgpudalenc=; pipe 0 untouched)",
               g_fields.armed ? "ARMED" : "off");
     /* 3bnd-bt: -rbgpudalpg. Needs -rbgpudalpipe and rbgpudalenc=. Maps the DAL DOMAIN PG dwords onto chip pipe 1 (rb_dalpg.h). */
-    g_dalpg.armed = (g_dal_pipe && g_dal_enc != 0 && checkKernelArgument("-rbgpudalpg")) ? 1u : 0u;
+    g_dalpg.armed = (g_dal_pipe && g_dal_enc != 0 && rbgpu_arg("-rbgpudalpg")) ? 1u : 0u;
     rbgpu_dalpg_publish();
-    if (checkKernelArgument("-rbgpudalpg") && !g_dalpg.armed)
+    if (rbgpu_arg("-rbgpudalpg") && !g_dalpg.armed)
         rbgpu_log("3bnd-bt: -rbgpudalpg REFUSED - it needs -rbgpudalpipe and rbgpudalenc= "
                   "(DAL DOMAIN PG writes left as the DAL makes them)");
     rbgpu_log("3bnd-bt: DAL DOMAIN2 PG -> chip DOMAIN1 via DC_IP_REQUEST, DOMAIN1/3 PG dropped, DOMAIN2/3 PG status "
@@ -18542,7 +18565,7 @@ void RGPU::init() {
 
     // 3dcn-e: the remap depends on the pass-through arm and on the units, so
     // it refuses rather than arming half of itself (rule 34).
-    g_dal_remap = checkKernelArgument("-rbgpudalremap");
+    g_dal_remap = rbgpu_arg("-rbgpudalremap");
     if (g_dal_remap && !(g_dal_pass && g_dal_enc)) {
         rbgpu_log("3dcn-e: -rbgpudalremap REFUSED - it needs -rbgpudalpass "
                   "and rbgpudalenc=, which are not both set. Falling back to "

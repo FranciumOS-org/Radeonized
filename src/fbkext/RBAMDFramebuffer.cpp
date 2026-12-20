@@ -164,10 +164,69 @@ static bool osMeasured(void)
     return cached != 0;
 }
 
+/* 3bnd-ed: THIS BOARD, from the iGPU's PCI identity in the registry. The same
+ * test as the plugin's rbgpu_board_ok() (RembrandtGPUPeer.cpp) over the same
+ * registry, so the two halves answer identically (rule 38). SMBIOS is spoofed
+ * by OpenCore and is not used. */
+static bool rbBoardWord(IORegistryEntry *e, const char *name, uint32_t *out)
+{
+    OSData *d = OSDynamicCast(OSData, e->getProperty(name));
+    if (!d || d->getLength() < 4) {
+        return false;
+    }
+    const uint8_t *p = static_cast<const uint8_t *>(d->getBytesNoCopy());
+    *out = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    return true;
+}
+
+static bool rbBoardOk(void)
+{
+    static int cached = -1;
+
+    if (cached < 0) {
+        int ok = 0;
+        if (OSDictionary *match = IOService::serviceMatching("IOPCIDevice")) {
+            if (OSIterator *it = IOService::getMatchingServices(match)) {
+                while (IORegistryEntry *e =
+                           OSDynamicCast(IORegistryEntry, it->getNextObject())) {
+                    uint32_t v = 0, d = 0, sv = 0, sd = 0;
+                    if (rbBoardWord(e, "vendor-id", &v) &&
+                        rbBoardWord(e, "device-id", &d) &&
+                        rbBoardWord(e, "subsystem-vendor-id", &sv) &&
+                        rbBoardWord(e, "subsystem-id", &sd) &&
+                        rb_board_match(v, d, sv, sd)) {
+                        ok = 1;
+                    }
+                }
+                it->release();
+            }
+        }
+        cached = ok;
+        LOG("3bnd-ed: board %s the FA507NU match (1002:1681, subsystem 1043:14c3)",
+            ok ? "MATCHES" : "does not match");
+    }
+    return cached != 0;
+}
+
 bool argOn(const char *tok)
 {
     char buf[16], off[64];
 
+    if (!rb_default_on(tok) && rb_board_default_on(tok)) {
+        /* 3bnd-ed: the board table. Off only by its negative, and only when the
+         * board default applies; otherwise the token keeps its old meaning. */
+        const int stock = (PE_parse_boot_argn("-rbgpustock", buf, sizeof(buf)) ||
+                           PE_parse_boot_argn("-rbgpuoff", buf, sizeof(buf)) ||
+                           !osMeasured()) ? 1 : 0;
+        const int master = PE_parse_boot_argn(RB_BOARD_MASTER_OFF, buf, sizeof(buf)) ? 1 : 0;
+        const bool derived = rb_off_token(tok, off, sizeof(off)) != 0;
+        return rb_board_effective(
+                   tok, rbBoardOk() ? 1 : 0, stock, master,
+                   1 /* have_dmcub: no framebuffer-side board token needs the image */,
+                   PE_parse_boot_argn(tok, buf, sizeof(buf)) ? 1 : 0,
+                   (derived && PE_parse_boot_argn(off, buf, sizeof(buf))) ? 1 : 0) != 0;
+    }
     if (!rb_default_on(tok)) {
         return PE_parse_boot_argn(tok, buf, sizeof(buf)) != 0;
     }

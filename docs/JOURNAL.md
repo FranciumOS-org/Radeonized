@@ -78272,3 +78272,44 @@ An external review's notes on src/common were checked claim by claim against the
 4. System sleep now goes through this node too. A missed wake would leave the panel dark (the restore is on the next ON or stop). Read RBFBSlDark after a wake.
 
 **Not run:** no load, install, reboot, sudo, EFI, fbinstall. build/out was not written; the coordinator's installed kext (UUID 3DDE8299) is untouched.
+
+## 3bnd-ed (2026-12-20, built and hosttested, NOT loaded, no install, no reboot, no sudo, no efi.sh, no MMIO; built with OUT=build/out-def): the working boot-args become the default on this board, and a held sentinel clears when the boot is healthy
+
+**The ask.** The working set of boot 754 (external display, follower, EDID, aux, HEVC) typed by hand on every boot. Make it the default, on this board only, without a restart to test it.
+
+**The board gate, and what it matches.** SMBIOS cannot be used: OpenCore presents this machine as `MacBookPro16,2` / Acidanthera (`ioreg -rd1 -c IOPlatformExpertDevice`). The iGPU's PCI node (IOName `display`, IOPCIDevice) carries `vendor-id` 1002, `device-id` 1681, `subsystem-vendor-id` 1043, `subsystem-id` 14c3; its `compatible` is `pci1043,14c3 pci1002,1681`. The match is that four-word tuple (`rb_board_match`, `rb_defaults.h`). Both kexts read it from the IORegistry over `IOPCIDevice` nodes (plugin `rbgpu_board_ok`, framebuffer `rbBoardOk`), so both answer from the same registry (rule 38). Not verified: that 1043:14c3 is the FA507NU and no sibling. No local pci.ids; the mapping is the user's known machine. Residual risk: a sibling ASUS board reporting the same subsystem gets these defaults.
+
+**What is default now, and what is not.**
+- Board table (`rb_board_on_tokens`, 29 tokens): the working set minus diagnostics. Includes `-rbgpuhevc -rbgpufbedid -rbgpufbaux`, the DAL family, `-rbgpudaldmub -rbgpudmubfw -rbgpudmubwin -rbgpudmubopt`, the DIG2/DP repairs, `-rbgpupipe1 -rbgpufollow`.
+- Value default: `rbgpudalenc` is `dword` on this board when nothing names it.
+- Excluded, opt-in, and why (each checked in source, not by name): `-rbgpudalpoke` is a dial. It arms only `rb_poke_plan` and the VRAM dial; `-rbgpudmubwin` allocates `g_mmidx_lock` itself. `-rbgputxlog` is recording only (`rb_txlog.h`); it was the only thing arming the pipe recorder on this working set, which is now disarmed by default and changes no display path. `-rbgpuphyregs` adds PHY reads and carries a stated freeze risk. `-rbgpudalpass`, `-rbgpu1080` stay off.
+- `-rbgpufbsleep` left the universal table (4579e77 never booted) and is opt-in everywhere. Hosttest count 56 -> 55.
+- Universal table unchanged. Elsewhere, board tokens behave as before (named = on, otherwise off).
+- Master disarm: `-rbgpunoboard`. Per-feature `-rbgpuno<feature>` still works, and an explicit positive token is harmless.
+- DMCUB image: `-rbgpudmubfw` is a board default only when the build embeds the image (`RB_FW_YC && RB_FW_DMCUB`). A NOFW or no-image build leaves it off and the sentinel is not held for a swap that cannot happen.
+
+**Gate.** `rb_board_effective()` is the only place the presences meet. It is the same function for both kexts. `rbgpu_arg` and `argOn` read the presences and call it. Non-board tokens keep their old code paths (`checkKernelArgument`, `PE_parse_boot_argn`).
+
+**The sentinel (the one change of behaviour that needs a boot to prove).** The hold (3ret-e) kept the latch at 1 for the whole boot, so every boot with `-rbgpudaldmub` came up stock until a hand `nvram rbgpu-safe=0`. Now (`rb_health.h`, `RembrandtGPUPeer.cpp` `rbgpu_sentinel_health_*`):
+- Criterion: the accelerator has attached, the boot has then run 180 s (`RB_HEALTH_AFTER_MS`), and OTG0's frame counter moved at least 300 frames over the last 30 s poll (`RB_HEALTH_MIN_FRAMES`, a 10 Hz floor). The counter is read through the DAL read the pipe-1 refresh uses (`rbgpu_health_otg0_read`, DWORD `0x0500c`), and only while `rbgpu_dmub_self_live()` holds (rule 19). Polls start only under a hold; an unattached or unreadable boot never passes.
+- Why this criterion: attach alone is what 3rgr showed is not survival; 180 s covers a hang that comes seconds after attach; a stalled display scans nothing, so a moving scanout counter is the signal that the panel is alive. The clear uses `rbgpu_sentinel_clear_now(..., 3)`, the only clear that overrides the hold.
+- Residual, accepted: a desktop that scans but composes slowly passes. That is the crawl 3ret-e was written against. The next boot after a crawl is armed. The release is `sudo nvram rbgpu-safe=0`, and `-rbgpunosentinel` still turns the mechanism off.
+- A boot that hangs, never attaches, or cannot read OTG0 keeps its latch, and the next boot comes up stock. That is the requirement.
+
+**Hosttest.** `make hosttest` all passed, 559 ok, 0 FAIL. New `tools/hosttest/board_test.c` (64 checks): identity (exact tuple, every single-bit change of the subsystem id refused), table count 29, diagnostics excluded, no collision of any derived negative or of `-rbgpunoboard` (rule 30), the applies and effective composition, the DMCUB degrade, the dalenc value default, the health predicate (exact 300 floor, wrap, unreadable).
+
+**Break-it (one per guard; each break fired its own FAIL and the build exited 2; file restored and byte-compared):**
+- identity: `sven`/`sdev` dropped. FAIL: different subsystem vendor refused; adjacent subsystem id refused; every single-bit change refused.
+- stock gate dropped from `rb_board_applies`. FAIL: does not apply when stock; stock OFF.
+- master disarm dropped. FAIL: does not apply under -rbgpunoboard; master OFF.
+- DMCUB requirement dropped. FAIL: -rbgpudmubfw does not apply without the image; release, no sentinel hold.
+- health 180 s floor dropped. FAIL: nothing passes before 180 s.
+
+**Builds (into `build/out-def`; `build/out` not written by kexts).** `make fbkext OUT=build/out-def`: clean for the touched file (one pre-existing `-Wsign-conversion` in `RBAMDFramebufferVBL.cpp:486`). `make plugin OUT=build/out-def`: links; 45 warnings, none in new code. `kmutil libraries -p`: plugin exit 0, its Info.plist has no IOGraphicsFamily. Framebuffer lists IOGraphicsFamily, as an IOFramebuffer subclass must. `make plugin RELEASE=1 NOFW=1 OUT=build/out-def-nofw`: builds and links after I removed `build-release/plugin` objects. Makefile gap, pre-existing and not fixed here: NOFW does not invalidate objects, so a build after a plain RELEASE=1 reused a `kern_start.o` with the firmware references and failed the dangling-extern check.
+
+**Not verified.** Any boot. The defaults act on the next boot that carries no `-rbgpu*` tokens. The health poll, the OTG0 read and the release timing are untested on hardware. The `build/out` test binaries `hosttest`, `fb_vbl_test` and `agdc_lookup_test` were rebuilt by plain `make hosttest` runs (default OUT) before I switched to `OUT=build/out-def`; the kext bundles in `build/out` were not written this session.
+
+**Boot-args the user can now remove** (all covered by the board table or `rbgpudalenc` default): `-rbgpuretirevbl` (universal already), `-rbgpuhevc -rbgpufbedid -rbgpufbaux`, `-rbgpudal -rbgpudalfb rbgpudalenc=dword -rbgpudalremap -rbgpudalsmufast -rbgpudalnowait -rbgpudalnoremoval -rbgpudalaux2 -rbgpudaldmub -rbgpudmubfw -rbgpudmubwin -rbgpudmubopt`, `-rbgpudaldig2 -rbgpudalpipe -rbgpudaltps3 -rbgpudallinkcap -rbgpudallinkset -rbgpudallinkpref -rbgpudigfe -rbgpumodeallow -rbgpudalnopipe0 -rbgpudaldprefclk -rbgpudalfields -rbgpudalnovsc -rbgpudalpg -rbgpupipe1 -rbgpufollow`.
+**Keep as opt-in, if the session needs them:** `-rbgpudalpoke` (rbpoke and rbvram dials), `-rbgputxlog` (txlog and pipe recorder). `-rbgpuphyregs` only with the freeze risk accepted. Not ours and untouched: `wdt=-1` (keep), `-v`, `keepsyms=1`, and the other non-`rbgpu` tokens in boot-args.
+
+**Next boot to read:** `RBGPUDiag` `board_ok` 1, `board_gpus` 1, `health_started` 1, `health_pass`, `health_cur`, `health_elapsed_s`, `sentinel_cleared_by` 3 on a held boot. The `rbgpudalenc` default is not published as its own diagnostic; it shows only as the DAL working on dword.

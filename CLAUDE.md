@@ -131,13 +131,24 @@ Rescue: `sudo nvram rbgpu-arm=0` · `-rbgpuno<feature>` · `-rbgpustock` ·
 `-rbgpuoff` · sentinel (automatic). Recovery and installer boot stock. Keep
 `wdt=-1`.
 
-External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
--rbgpudalremap -rbgpudalsmufast -rbgpudalnowait -rbgpudalnoremoval
--rbgpudalaux2 -rbgpudalbind -rbgpudaldmub -rbgpudmubfw -rbgpudmubwin`.
-`-rbgpudalpass` is OFF and is the user's decision.
+3bnd-ed, THIS BOARD ONLY (ASUS FA507NU: iGPU 1002:1681, subsystem 1043:14c3;
+SMBIOS is spoofed to MacBookPro16,2, so it is not used): the external-display
+set is default. The table is `rb_board_on_tokens` in `rb_defaults.h`, gated by
+`rbgpu_arg` (plugin) and `argOn` (framebuffer), which share `rb_board_effective`.
+`-rbgpunoboard` is the master disarm. Elsewhere those tokens are opt-in as before.
+Diagnostics stay opt-in and are never board defaults: `-rbgpudalpoke`,
+`-rbgputxlog`, `-rbgpuphyregs`. `-rbgpufbsleep` is opt-in everywhere.
 
-- `-rbgpudaldmub`: DAL may write named `DMCUB_*` registers. Holds the sentinel:
-  after a good boot run `sudo nvram rbgpu-safe=0` or next boot is stock.
+External display set (default on this board; still accepted): `-rbgpudal
+-rbgpudalfb rbgpudalenc=dword -rbgpudalremap -rbgpudalsmufast -rbgpudalnowait
+-rbgpudalnoremoval -rbgpudalaux2 -rbgpudaldmub -rbgpudmubfw -rbgpudmubwin`.
+`-rbgpudalbind` is not in it (opt-in). `-rbgpudalpass` is OFF and is the
+user's decision.
+
+- `-rbgpudaldmub`: DAL may write named `DMCUB_*` registers. Holds the sentinel
+  until healthy: 180 s after the accelerator attaches, with OTG0's frame counter
+  moving at least 300 per 30 s (`rb_health.h`). A hang before that leaves the
+  next boot stock. `sudo nvram rbgpu-safe=0` still releases it by hand.
 - `-rbgpudmubfw`: loads DMCUB image as PSP set-entry 37. Works (boot 679).
 - `-rbgpudmubwin` (needs daldmub): substitutes `0xF4` for the five DMCUB
   window OFFSET_HIGH writes and filters inbox commands

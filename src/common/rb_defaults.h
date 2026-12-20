@@ -33,6 +33,7 @@
 #define RB_DEFAULTS_H
 
 #include <stddef.h>
+#include <stdint.h>   /* 3bnd-ed: the board identity words */
 
 #define RB_PREFIX     "-rbgpu"
 #define RB_PREFIX_LEN 6
@@ -133,11 +134,10 @@ static const char *const rb_default_on_tokens[] = {
      * while each was unbooted; the standard this table asks for is a measured
      * boot, and they now have four between them. */
     "-rbgpufbbacklight", "-rbgpufbbuiltin", "-rbgpufbblparm",
-    /* 3bnd-eb: the panel's backlight goes dark with display sleep and comes
-     * back on wake (src/common/rb_fbsleep.h). Default on; disarm with
-     * -rbgpunofbsleep. Gated on the same measured configuration as every
-     * other default, so an unmeasured OS or -rbgpustock never runs it. */
-    "-rbgpufbsleep",
+    /* 3bnd-eb's -rbgpufbsleep (backlight follows display sleep) was REMOVED
+     * from this table in 3bnd-ed: it has not been measured on a boot (its
+     * PM registration, 4579e77, is unproven), so it is opt-in everywhere.
+     * Enable with -rbgpufbsleep; the derived -rbgpunofbsleep is not needed. */
     /* 3ret: THE VBLANK-DRIVEN RETIRE, and the regression that earned it this
      * line. It was opt-in "for its first boot" because 2zd's failure mode -
      * the vblank stops offering and the watchdog is wrong - is 2xe's
@@ -325,6 +325,137 @@ static inline int rb_key_disarms(const char *var, int reads_zero,
 static inline int rb_pub_ms_ok(long v)
 {
     return v >= 0 && v <= (long)RB_PUB_MS_MAX;
+}
+
+/* 3bnd-ed: BOARD DEFAULTS - the working external-display set of THIS machine.
+ *
+ * The table above is for every Rembrandt Mac and did not change. This one is
+ * the DAL / DIG2 / pipe-1 / DMCUB / follow set that has run on one ASUS TUF A15
+ * FA507NU, and it applies ONLY on that board. Anywhere else every token here
+ * behaves exactly as it did before 3bnd-ed: opt-in, on only when named.
+ *
+ * Identity. SMBIOS cannot tell this board apart: OpenCore presents it as
+ * MacBookPro16,2 / Acidanthera (`ioreg -rd1 -c IOPlatformExpertDevice`), so
+ * SMBIOS is not used. The iGPU is what the firmware identifies by: 1002:1681
+ * with subsystem 1043:14c3, which the GPU node's `compatible` also carries
+ * (`pci1043,14c3`, `pci1002,1681`). Both kexts read those words off the
+ * IOPCIDevice in the IORegistry, so both answer from the same registry.
+ * Residual risk, stated: an ASUS board that reports the same subsystem would
+ * get these defaults. It would be the same 680M, but it was not measured. */
+#define RB_BOARD_VENDOR    0x1002u   /* AMD                             */
+#define RB_BOARD_DEVICE    0x1681u   /* Rembrandt, Radeon 680M (iGPU)   */
+#define RB_BOARD_SUBVENDOR 0x1043u   /* ASUSTeK                         */
+#define RB_BOARD_SUBDEVICE 0x14c3u   /* the subsystem this FA507NU reports */
+
+/* 1 if one PCI function's four identity words are this board's. */
+static inline int rb_board_match(uint32_t ven, uint32_t dev,
+                                 uint32_t sven, uint32_t sdev)
+{
+    return ven == RB_BOARD_VENDOR && dev == RB_BOARD_DEVICE &&
+           sven == RB_BOARD_SUBVENDOR && sdev == RB_BOARD_SUBDEVICE;
+}
+
+/* The master disarm. One token returns this board to the pre-3bnd-ed
+ * behaviour for everything in the board table; the per-feature disarms
+ * (`-rbgpuno<feature>`, derived by rb_off_token) keep working on top. */
+#define RB_BOARD_MASTER_OFF "-rbgpunoboard"
+
+/* Diagnostics are NOT here, by decision (3bnd-ed): -rbgpudalpoke (dial only;
+ * it allocates g_mmidx_lock, which -rbgpudmubwin allocates for itself),
+ * -rbgputxlog (recording only; also what armed the pipe recorder), and
+ * -rbgpuphyregs (extra PHY reads, with a stated freeze risk). Each stays
+ * opt-in and keeps its meaning. -rbgpudalpass, -rbgpu1080 stay off too. */
+static const char *const rb_board_on_tokens[] = {
+    /* the display chain as this board runs it */
+    "-rbgpuhevc", "-rbgpufbedid", "-rbgpufbaux",
+    /* Apple's DAL, its private-category Wrangler and the DMCUB path */
+    "-rbgpudal", "-rbgpudalfb", "-rbgpudalremap", "-rbgpudalsmufast",
+    "-rbgpudalnowait", "-rbgpudalnoremoval", "-rbgpudalaux2",
+    "-rbgpudaldmub", "-rbgpudmubfw", "-rbgpudmubwin", "-rbgpudmubopt",
+    /* the DIG2 / DP / PHY repairs that made the external monitor work */
+    "-rbgpudaldig2", "-rbgpudalpipe", "-rbgpudaltps3", "-rbgpudallinkcap",
+    "-rbgpudallinkset", "-rbgpudallinkpref", "-rbgpudigfe",
+    "-rbgpumodeallow", "-rbgpudalnopipe0", "-rbgpudaldprefclk",
+    "-rbgpudalfields", "-rbgpudalnovsc", "-rbgpudalpg",
+    /* pipe 1 and the follower that carries the external picture */
+    "-rbgpupipe1", "-rbgpufollow",
+};
+#define RB_BOARD_ON_COUNT \
+    (sizeof(rb_board_on_tokens) / sizeof(rb_board_on_tokens[0]))
+
+/* 1 if `tok` is in the board table. Says nothing about whether it applies. */
+static inline int rb_board_default_on(const char *tok)
+{
+    unsigned i;
+
+    if (!tok) {
+        return 0;
+    }
+    for (i = 0; i < RB_BOARD_ON_COUNT; i++) {
+        if (rb_streq(tok, rb_board_on_tokens[i])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 1 if the token's feature needs the DMCUB image to be worth arming. A build
+ * without the image (RELEASE, or NOFW=1) must not hold the boot sentinel for
+ * a swap that cannot happen, so this one is not on there. */
+static inline int rb_board_needs_dmcub(const char *tok)
+{
+    return tok && rb_streq(tok, "-rbgpudmubfw");
+}
+
+/* The gate, used by the plugin and by the framebuffer alike (rule 38).
+ *   board_ok    - rb_board_match() on this machine's GPU, read from the registry
+ *   stock       - -rbgpustock, -rbgpuoff, the sentinel latch, or an unmeasured OS
+ *   master_off  - -rbgpunoboard is present in boot-args
+ *   have_dmcub  - the build embeds the DMCUB image
+ * 1: the board default applies: the token is on unless its negative is set.
+ * 0: the token keeps its old meaning - on only when named in boot-args. */
+static inline int rb_board_applies(const char *tok, int board_ok, int stock,
+                                   int master_off, int have_dmcub)
+{
+    if (!rb_board_default_on(tok)) {
+        return 0;
+    }
+    if (!board_ok || stock || master_off) {
+        return 0;
+    }
+    if (rb_board_needs_dmcub(tok) && !have_dmcub) {
+        return 0;
+    }
+    return 1;
+}
+
+/* The whole answer for a board-table token, as both kexts compute it. The
+ * caller reads the two presences; this function is the only place they meet.
+ *   present_tok - the token itself is in boot-args (its old, opt-in meaning)
+ *   present_off - its derived negative is in boot-args
+ * Returns the effective on/off for this boot. */
+static inline int rb_board_effective(const char *tok, int board_ok, int stock,
+                                     int master_off, int have_dmcub,
+                                     int present_tok, int present_off)
+{
+    if (rb_board_applies(tok, board_ok, stock, master_off, have_dmcub)) {
+        return present_off ? 0 : 1;
+    }
+    return present_tok ? 1 : 0;
+}
+
+/* The one value default: `rbgpudalenc=` with nothing in boot-args is dword on
+ * this board. Returns NULL when there is no default for `name` here. */
+#define RB_BOARD_DALENC_NAME  "rbgpudalenc"
+#define RB_BOARD_DALENC_VALUE "dword"
+static inline const char *rb_board_value_default(const char *name,
+                                                 int board_ok, int stock,
+                                                 int master_off)
+{
+    if (!name || !board_ok || stock || master_off) {
+        return NULL;
+    }
+    return rb_streq(name, RB_BOARD_DALENC_NAME) ? RB_BOARD_DALENC_VALUE : NULL;
 }
 
 #endif /* RB_DEFAULTS_H */
