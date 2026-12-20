@@ -16,6 +16,7 @@
  *   RBTrainFirst  the byte read past a DAL reply (one byte of memory beyond the reply)
  *   RBTrainLast   the same, last-entries copy
  *   RBDMUBWVram   raw VRAM bytes at a caller-chosen offset (dial, 3bnd-o)
+ *   RBSurfInfo    raw plane bytes and the plane/path pointers (3bnd-es, -rbgpuflipprobe)
  *   RBVramBlob    raw VRAM bytes (3bnd-bz) */
 #ifndef RB_BLOBGATE_H
 #define RB_BLOBGATE_H
@@ -31,7 +32,7 @@ static inline int rb_blob_sensitive(const char *key)
 {
     static const char *const kTab[] = {
         "RBFlipRaw", "RBWrangler", "RBSurfRes", "RBSurfRec",
-        "RBTrainFirst", "RBTrainLast", "RBDMUBWVram", "RBVramBlob",
+        "RBTrainFirst", "RBTrainLast", "RBDMUBWVram", "RBVramBlob", "RBSurfInfo",
     };
     unsigned i;
     if (!key)

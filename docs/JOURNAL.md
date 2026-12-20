@@ -78636,3 +78636,57 @@ Labels: CODE = read from disassembly (25G342 AMDRadeonX6000 UUID 1540D089, AMDRa
 - Claude does not load, install or reboot; the user runs the boot.
 
 **Checks.** No source, build or hosttest change in this entry. Disassembly: `objdump -d --no-show-raw-insn` of build/re/AMDRadeonX6000 and AMDRadeonX6000Framebuffer into the session scratchpad (not committed). Symbol addresses from `nm -m` on the same extracts.
+
+## 3bnd-es (2026-12-20, built and hosttested, NOT loaded, no install, no reboot, no sudo, no MMIO write; read-only recorders): the plane update before the DAL core, and the HUBP1 address writes
+
+**What changed.** Two read-only recorders, one decoder, one hosttest pair. No boot arg is added: RBSurfInfo rides on `-rbgpuflipprobe`, the H1 counters are always on in the three DAL write hooks (a range test and a counter; no arm). Plugin UUID `AE29C144-4552-3FB4-8193-980EF21D5ECC` (was `80273ED7-26AD-3792-B45D-6E475B7AA39D`, `dwarfdump --uuid`). Never hand out a `build/` plugin.
+
+### A. RBSurfInfo: AmdDalHelper::updateSurfaceInfo (src/common/rb_surfinfo.h, hook `hooked_upd_surf`)
+- **Route.** `__ZN27AMDRadeonX6000_AmdDalHelper17updateSurfaceInfoEPK20AmdFalconUpdatePlanePK16AmdFbDisplayPath`, 0xbf9e190 in AMDRadeonX6000Framebuffer (nm -m: external, `__TEXT,__text`). Routed from `processX6000FB` (one RouteRequest, one routeMultiple). Rule 2: the first five bytes are `55 48 89 e5 48`, no branch; the first branch is the `je` at +7.
+- **Arguments.** rdi = this, rsi = plane (AmdFalconUpdatePlane), rdx = path (AmdFbDisplayPath). The wrapper copies the plane's 0x100 bytes with `_ml_nofault_copy` BEFORE calling the original, so the record is the argument as passed. The original's return value is returned unchanged.
+- **READ, PROVEN (disassembly).** The function itself reads only the plane pointer (null test, E00002C2) and `this+0x2cc` bit 0 (E00002D8), then tail-jumps to `(this+0x48)->vtable[0x180]`. It reads no plane field and no path field.
+- **READ BY US.** The 0x100 plane bytes. Every 8-byte offset 0x00..0xf8 is tested for the MC shape (high dword 0x01..0xff, low 12 bits zero). The last 4 distinct MC-shaped qwords are kept with the offset where each was last seen (`ring_val`, `ring_off`).
+- **INFERRED (not read by this function).** The plane layout is the one processFlipTransaction fills from the flip record (3bnd-er d, CODE): plane+0x58 byte (= flip+0x6c), +0x59 byte (= flip+0x6d), +0x60 qword base+offset (= flip+0x58), +0x68 qword pitch pair (= flip+0x60), +0x70 dword format (= flip+0x68), rect at +0x24. The DAL core reads these; that read site is not located. So plane+0x60 is the presenter's store, and the claim that the DAL core reads it is INFERRED.
+- **Path index.** Derived, not read: the first four distinct non-null path pointers are numbered 0..3 in first-seen order; a fifth goes to `other`. The path object is not read. The DAL's own display index is not established here.
+- **Ring meaning.** A shape test, not proof of the flip address. 0xF4_11D25000 (3bnd-dl) passes it; so does any page-aligned value with a high dword 1..0xff.
+- **Blob `RBSurfInfo`.** Layout: header 18 dwords (magic 'RBSI', ver, seq[2], other[2], bad_ptr, nocopy, copy_ok, npath, path_key[4][2]); four slots of 89 dwords (valid, calls[2], path[2], plane[2], ok, addr60[2], ring_n, ring_val[4][2], ring_off[4], raw_at[2], raw[64]). 1496 bytes. The blob carries kernel pointers and raw kernel bytes, so **it is on the withheld list (rb_blobgate.h): it publishes only with `-rbgpudbgptr`**, like RBFlipRaw. Diag numbers `si_seq`, `si_other`, `si_bad`, `si_nocopy`, `si_copy`, `si_npath`, `si_on`, `si_routed`, and per slot `si_p<n>_calls`, `si_p<n>_ringn`, `si_p<n>_addr60` are NOT withheld.
+- **Publishing.** `rbgpu_pub_request(15)` from the hook on a slot's first call, on a ring change, and every 256 calls. The refresh thread publishes (`rbgpu_surfinfo_publish`). Nothing is locked, allocated or logged in the hook.
+
+### B. H1 counters: DAL writes that touch HUBP1 (src/common/rb_h1addr.h)
+- **Block.** Dwords 0x3ba6..0x3bb5 (BASE_IDX 2): primary lo/hi (0x3ba6/7), primary C (0x3ba8/9), secondary lo/hi (0x3baa/b), secondary C (0x3bac/d), primary meta (0x3bae/f), primary meta C (0x3bb0/1), secondary meta (0x3bb2/3), secondary meta C (0x3bb4/5). Names from third_party/linux-ref/dcn_3_1_2_offset.h and rb_pipe_allow.h. The header and the hook use the same numbers.
+- **Where.** After `rbgpu_dal_allow()` decides, in `hooked_dal_w2_2ph`, `hooked_dal_w4_2ph` and `hooked_dal_atomw_2pj` (the three DAL write hooks). The biosw hook and the dalpg MAP/DROP route are not counted: dalpg runs first and handles the DC_IP_REQUEST path (0x3553), not this block.
+- **Events.** `req`: the dword the DAL asked for (before remap), in the block. `pass`: the policy passed the write and its destination is in the block (lands). `deny`: requested in the block, refused. `moved`: requested in the block, passed, but the remap sent it out of the block. Per dword: `dw_pass` (by destination), `dw_deny` (by request), `dw_last` and `dw_last_pass`. Last 4 distinct (dword, value, passed).
+- **Numbers.** `dal_h1addr_events`, `_req`, `_pass`, `_deny`, `_moved`, `_lo`, `_lo_pass`, `_lo_n`, `_hi`, `_hi_pass`, `_hi_n`, `_n<dw>` (16 keys, dwords 3ba6..3bb5 in hex), `_ring_n`, `_r<0..3>_dw`, `_r<i>_val`, `_r<i>_pass`. Publish request from the hook when first, on a ring change, and every 256 events.
+- **The plugin's own writes are not counted.** The plugin's DIG, DMUB and digen writes call `orig_dal_w2_2ph` / `orig_dal_w4_2ph` directly (kern_start.cpp 10901, 10962, 10979, 11356, 11747, 11764, 16398, 16635), so they never reach these hooks. The follower and bring-up HUBP1 writes are not DAL writes at all; whether they go through the same hooks is not established (INFERRED from the call sites: no caller found). So `dal_h1addr_*` is the DAL's own traffic only.
+
+### C. Reachability: are these writes denied before the recorder? (answered by the policy, hosttest `h1addr: reach`)
+- **Under the default external set** (-rbgpudal, -rbgpudalremap, -rbgpudaldig2, -rbgpudalpipe, -rbgpudalaux2, -rbgpudaldmub on; -rbgpudalpass off, the user's decision): all 16 dwords of 0x3ba6..0x3bb5 PASS `rb_daw_decide_ext` (DWORD encoding). Reasons (CODE, rb_dalwrite.h): not in the source walls (the panel wall 0x3aa0..0x3b3f is HUBP0 only; 0x3ba6 is above it); not in the abs-deny table (`rb_dcn_abs_is_denied` = 0); the DIG2 route takes them through the pipe table (`rb_pipe_allowed`, 0x3ba6..0x3bb5 are in rb_pipe_allow_tbl); and the remap table (298 edges) has no edge into or out of the block, so the dword is not moved.
+- **Without -rbgpudalpipe**: all 16 DROP (the DIG2 route does not allow them). The default set has the pipe arm on, so this is not the default.
+- **So:** under the default set the policy does NOT deny these writes before the recorder. If the DAL issues one, the write is forwarded to the chip and H1 counts it as `pass`. If `dal_h1addr_req` stays 0 with the MSI up, the DAL never asked for the block, and the deny-before-recorder question is moot.
+- **Caveat.** The remap table is keyed on DAL-side (3.0.2) offsets. Both 3.0.2 and 3.1.2 headers give HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS = 0x06E6 (+0x34C0), so the dword is the same on both sides (INFERRED from the headers; 3bnd-er g).
+- **Which arm drops a write before any recorder.** The dalpg route (`rbgpu_dalpg_route`, -rbgpudalpg) consumes writes before the H1 counter. That route is for 0x3553 and is not in this block (CODE). The `dal_writes` / `rbgpu_dal_record` counters run before the decision and are global (no per-dword split).
+
+### D. Hosttest and break-it (rule 48)
+- `make hosttest`: rc 0, "hosttest: all passed". surfinfo: ok (0 failures); h1addr: ok (0 failures); the reach report prints the table above.
+- Break-it on scratch copies (not committed): (a) MC-shape test without the high-dword bound (accepts kernel pointers): surfinfo 3 FAIL lines; (b) path bound removed (a fifth path numbered): surfinfo 3 FAIL lines; (c) H1 block upper bound off by one (0x3bb6 counted): h1addr 1 FAIL line. Decoder break-it (mc test loses the high-dword bound): self-test FAILED, rc 1.
+
+### E. Build and link
+- `make plugin`: rc 0, 45 warnings (none on the new lines). `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 0 lines from SystemKernelExtensions.kc, no undefined or missing lines. Info.plist: no IOGraphicsFamily.
+
+### F. How to read it (user runs the boot; Claude does not load)
+- Boot armed as now (`-rbgpuflipprobe` on the line), cable in at boot. For RBSurfInfo, the blob also needs `-rbgpudbgptr` (withheld otherwise; that is the user's decision).
+- `ioreg -rl -c RembrandtGPUPeer -w0 > peer.txt`
+- `python3 tools/re/surfinfo_decode.py peer.txt` (per path slot: plane+0x58/59/70, plane+0x60 (INFERRED store), the pitch pair, the MC ring with offsets, `addr60 in the MC ring`). `--find 0x<value>` locates a qword. `--raw <n>` lists every MC-shaped qword of slot n.
+- H1: `ioreg -rl -c RembrandtGPUPeer -w0 | grep dal_h1addr` (decimal).
+- Positive control for the plane read: the panel's slot (pipe 0) must show addr60 equal to its live HUBP0 address (3bnd-dl, 0xF4_11D25000 on the earlier boot; the value moves with the surface). If the panel slot does not show it, the plane offsets are wrong and nothing about the MSI slot can be read.
+- Question answered by one boot: does the MSI's path ever reach updateSurfaceInfo (`si_p<n>_calls` for a second path), and does H1 `req` rise for the MSI? If `si_*` shows only one path, the MSI never reaches this function; if `dal_h1addr_req` is 0 with the MSI up, the DAL never writes HUBP1 address registers for pipe 1.
+
+### Risks
+- Hooks: the wrapper runs inside the DAL's plane-update call. It copies 256 bytes (nofault), counts, and calls the original. No lock, no allocation, no log. A nofault copy that faults returns short and is counted in `si_nocopy`; a kernel pointer outside the kalloc range is counted in `si_bad`.
+- The copy is before the call. The plane is const in the signature; the presenter fills it before the call, so the copy is the same bytes the DAL core reads (INFERRED).
+- `-rbgpuflipprobe` now routes one more function (the DAL helper). The route is under the -rbgpudal gate, not a new gate.
+- Withholding: the RBSurfInfo blob is off without `-rbgpudbgptr`. The si_* numbers and the dal_h1addr_* numbers are not withheld.
+- Not measured: whether the MSI reaches this function at all; whether the plane's MC-shaped qwords include the flip address for the MSI (the shape test only).
+
+### Next (one boot; no load from Claude)
+1. The user's armed boot as in F. 2. If the panel slot's addr60 matches its live HUBP0 address, the plane offsets are right; then read the MSI slot's ring. 3. If the MSI shows no slot, the next question is which caller skips updateSurfaceInfo for pipe 1 (the presenter's 0xd8 and the DAL helper's 0x2cc byte, 3bnd-er).

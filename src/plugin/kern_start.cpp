@@ -69,6 +69,8 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dpstream.h" /* 3bnd-dt: -rbgpupipe1, the DIG2 stream restart (pipe1_up.sh step 5) */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
+#include "rb_surfinfo.h" /* 3bnd-es: -rbgpuflipprobe, the plane update to the DAL core (RBSurfInfo) */
+#include "rb_h1addr.h"   /* 3bnd-es: DAL writes that touch the HUBP1 surface address block */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_novsc.h"     /* 3bnd-bs: -rbgpudalnovsc, DP1..3 MSA_MISC bit 0x40 cleared (VSC SDP colorimetry) */
 #include "rb_fields.h"    /* 3bnd-bp: -rbgpudalfields, DAL 3.0.2 <-> chip 3.1.2 field layouts */
@@ -9254,6 +9256,89 @@ static void rbgpu_arm_flip_probe_2pe(KernelPatcher &patcher, size_t id,
     }
 }
 
+// 3bnd-es: RBSurfInfo, the plane update that Apple's presenter hands the DAL core
+// (AMDRadeonX6000_AmdDalHelper::updateSurfaceInfo, 0xbf9e190 in AMDRadeonX6000Framebuffer,
+// 3bnd-er section 2e). The logic is src/common/rb_surfinfo.h. Armed by -rbgpuflipprobe, so no
+// new boot arg. Read-only: the hook copies the plane (non-faulting), calls the original with
+// the same arguments and returns its value unchanged. Nothing is locked, allocated or logged;
+// a publish is requested and the refresh thread writes the blob and the si_* numbers.
+#define RBGPU_PUB_SURFINFO 15u   /* rbgpu_pub_run mask bit (14 RANGELOG) */
+static rb_surfinfo_state_t g_si;                  /* the record; RBSurfInfo is its bytes */
+static t_rbFlipNoFaultCopy g_si_copy = nullptr;   /* zero until -rbgpuflipprobe arms */
+
+static bool rbgpu_si_read(void *dst, uint64_t src, uint32_t len) {
+    if (src == 0u)
+        return false;
+    if (!rb_surfinfo_ptr_ok(src)) {
+        g_si.bad_ptr++;
+        return false;
+    }
+    if (!g_si_copy)
+        return false;
+    if (g_si_copy(static_cast<uintptr_t>(src), reinterpret_cast<uintptr_t>(dst), len) != len) {
+        g_si.nocopy++;
+        return false;
+    }
+    return true;
+}
+
+__attribute__((noinline))
+static void rbgpu_surfinfo_note_call(void *path, void *plane) {
+    uint8_t  raw[RB_SURFINFO_RAW_B];
+    uint32_t ok = 0u;
+    uint32_t want;
+    const uint64_t p  = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plane));
+    const uint64_t pa = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(path));
+
+    if (rbgpu_si_read(raw, p, RB_SURFINFO_RAW_B))
+        ok |= RB_SURFINFO_OK_PLANE;
+    want = rb_surfinfo_note(&g_si, pa, p, raw, ok);
+    if (want)
+        rbgpu_pub_request(RBGPU_PUB_SURFINFO);   /* the refresh publishes; never here */
+}
+
+using t_rbUpdSurf = int (*)(void *, void *, void *);
+static t_rbUpdSurf orig_upd_surf = nullptr;
+
+static int hooked_upd_surf(void *self, void *plane, void *path) {
+    rbgpu_surfinfo_note_call(path, plane);     /* before the call: the plane as passed */
+    return orig_upd_surf(self, plane, path);
+}
+
+__attribute__((noinline))
+static void rbgpu_surfinfo_apply(KernelPatcher &patcher, size_t id,
+                                 mach_vm_address_t address, size_t size) {
+    rbgpu_diag_set_num("si_on", g_flip_on ? 1 : 0);
+    if (!g_flip_on)
+        return;
+    rb_surfinfo_init(&g_si, 0u);
+    {
+        const mach_vm_address_t ncAddr =
+            patcher.solveSymbol(KernelPatcher::KernelID, "_ml_nofault_copy");
+        if (patcher.getError() != KernelPatcher::Error::NoError || ncAddr == 0) {
+            patcher.clearError();
+            g_si_copy = nullptr;
+            rbgpu_log("3bnd-es: could not resolve _ml_nofault_copy - RBSurfInfo copies stay off");
+        } else {
+            g_si_copy = reinterpret_cast<t_rbFlipNoFaultCopy>(ncAddr);
+            g_si.copy_ok = 1u;
+        }
+    }
+    rbgpu_diag_set_num("si_copy", g_si.copy_ok);
+    KernelPatcher::RouteRequest up(
+        "__ZN27AMDRadeonX6000_AmdDalHelper17updateSurfaceInfoEPK20AmdFalconUpdatePlanePK16AmdFbDisplayPath",
+        hooked_upd_surf, orig_upd_surf);
+    if (patcher.routeMultiple(id, &up, 1, address, size)) {
+        rbgpu_log("3bnd-es: ARMED - observing AmdDalHelper::updateSurfaceInfo (plane and path, "
+                  "read-only). `si_p<n>_calls` counts per path; RBSurfInfo holds the plane bytes.");
+        rbgpu_diag_set_num("si_routed", 1);
+    } else {
+        patcher.clearError();
+        rbgpu_log("3bnd-es: FAILED to route updateSurfaceInfo - RBSurfInfo stays silent this boot");
+        rbgpu_diag_set_num("si_routed", 0);
+    }
+}
+
 // 2pa: THE "7 MB". Not a memory limit - a missing label (2or).
 //
 // System Profiler right now, live on boot 137:
@@ -11101,6 +11186,18 @@ static uint32_t rbgpu_dalpg_rd_off(uint32_t reg) {
     return rb_dalpg_addr(out, byteEnc);
 }
 
+/* 3bnd-es: DAL writes that touch the HUBP1 surface address block (dwords 0x3ba6..0x3bb5,
+ * src/common/rb_h1addr.h). Counted in the three DAL write hooks, after the policy has decided
+ * and before the write is forwarded. Always on (no boot arg): a range test and a counter; a
+ * publish is requested and the refresh thread writes the dal_h1addr_* numbers. */
+#define RBGPU_PUB_H1ADDR 16u   /* rbgpu_pub_run mask bit */
+static rb_h1addr_state_t g_h1;
+static void rbgpu_h1addr_note(uint32_t req, uint32_t enc, uint32_t dest, uint32_t val, int passed) {
+    const uint32_t want = rb_h1addr_note(&g_h1, req, enc, dest, val, passed ? 1u : 0u);
+    if (want)
+        rbgpu_pub_request(RBGPU_PUB_H1ADDR);
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
@@ -11119,7 +11216,9 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
         if (pg == RB_DALPG_DROP)
             return;
     }
-    if (rbgpu_dal_allow(reg, val, &use)) {
+    const int h1ok = rbgpu_dal_allow(reg, val, &use);
+    rbgpu_h1addr_note(reg, g_dal_enc, use, val, h1ok);   /* 3bnd-es */
+    if (h1ok) {
         int ix = -1;
         if (g_digfe_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
             rbgpu_digfe_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-ae */
@@ -11151,7 +11250,9 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
         if (pg == RB_DALPG_DROP)
             return;
     }
-    if (rbgpu_dal_allow(reg, val, &use)) {
+    const int h1ok = rbgpu_dal_allow(reg, val, &use);
+    rbgpu_h1addr_note(reg, g_dal_enc, use, val, h1ok);   /* 3bnd-es */
+    if (h1ok) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
         orig_dal_w4_2ph(self, use, v2, a, b);
@@ -13475,6 +13576,55 @@ uint32_t rbgpu_follow_fmt_dial(uint32_t v) {
     return r;
 }
 
+/* 3bnd-es: RBSurfInfo and the dal_h1addr_* numbers. Refresh thread only. */
+static void rbgpu_surfinfo_publish(void) {
+    char k[32];
+    rbgpu_publish_blob("RBSurfInfo", &g_si, static_cast<uint32_t>(sizeof(g_si)));
+    rbgpu_diag_set_num("si_seq",    rb_surfinfo_get64(g_si.seq));
+    rbgpu_diag_set_num("si_other",  rb_surfinfo_get64(g_si.other));
+    rbgpu_diag_set_num("si_bad",    g_si.bad_ptr);
+    rbgpu_diag_set_num("si_nocopy", g_si.nocopy);
+    rbgpu_diag_set_num("si_copy",   g_si.copy_ok);
+    rbgpu_diag_set_num("si_npath",  g_si.npath);
+    for (uint32_t i = 0u; i < RB_SURFINFO_PATHS; i++) {
+        snprintf(k, sizeof(k), "si_p%u_calls", i);
+        rbgpu_diag_set_num(k, rb_surfinfo_get64(g_si.slot[i].calls));
+        snprintf(k, sizeof(k), "si_p%u_ringn", i);
+        rbgpu_diag_set_num(k, g_si.slot[i].ring_n);
+        snprintf(k, sizeof(k), "si_p%u_addr60", i);
+        rbgpu_diag_set_num(k, rb_surfinfo_get64(g_si.slot[i].addr60));
+    }
+}
+
+static void rbgpu_h1addr_publish(void) {
+    char k[40];
+    rbgpu_diag_set_num("dal_h1addr_events", rb_h1_get(g_h1.events));
+    rbgpu_diag_set_num("dal_h1addr_req",    rb_h1_get(g_h1.req));
+    rbgpu_diag_set_num("dal_h1addr_pass",   rb_h1_get(g_h1.pass));
+    rbgpu_diag_set_num("dal_h1addr_deny",   rb_h1_get(g_h1.deny));
+    rbgpu_diag_set_num("dal_h1addr_moved",  rb_h1_get(g_h1.moved));
+    /* the two surface address dwords, named for the readout */
+    rbgpu_diag_set_num("dal_h1addr_lo",      g_h1.dw_last[0]);
+    rbgpu_diag_set_num("dal_h1addr_lo_pass", g_h1.dw_last_pass[0]);
+    rbgpu_diag_set_num("dal_h1addr_lo_n",    rb_h1_get(g_h1.dw_pass[0]) + rb_h1_get(g_h1.dw_deny[0]));
+    rbgpu_diag_set_num("dal_h1addr_hi",      g_h1.dw_last[1]);
+    rbgpu_diag_set_num("dal_h1addr_hi_pass", g_h1.dw_last_pass[1]);
+    rbgpu_diag_set_num("dal_h1addr_hi_n",    rb_h1_get(g_h1.dw_pass[1]) + rb_h1_get(g_h1.dw_deny[1]));
+    for (uint32_t i = 0u; i < RB_H1_N; i++) {
+        snprintf(k, sizeof(k), "dal_h1addr_n%02x", RB_H1_BASE + i);
+        rbgpu_diag_set_num(k, rb_h1_get(g_h1.dw_pass[i]) + rb_h1_get(g_h1.dw_deny[i]));
+    }
+    rbgpu_diag_set_num("dal_h1addr_ring_n", g_h1.ring_n);
+    for (uint32_t i = 0u; i < RB_H1_RING; i++) {
+        snprintf(k, sizeof(k), "dal_h1addr_r%u_dw", i);
+        rbgpu_diag_set_num(k, g_h1.ring_dw[i]);
+        snprintf(k, sizeof(k), "dal_h1addr_r%u_val", i);
+        rbgpu_diag_set_num(k, g_h1.ring_val[i]);
+        snprintf(k, sizeof(k), "dal_h1addr_r%u_pass", i);
+        rbgpu_diag_set_num(k, g_h1.ring_pass[i]);
+    }
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
@@ -13496,6 +13646,8 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RB_SURFRES_PUB_BIT))  rbgpu_surfres_publish();    /* 3bnd-dj */
     if (want & (1u << RB_EXTFLIP_PUB_BIT))  rbgpu_extflip_publish();   /* 3bnd-dm */
     if (want & (1u << RB_RANGELOG_PUB_BIT)) rbgpu_rangelog_publish();  /* 3bnd-eh */
+    if (want & (1u << RBGPU_PUB_SURFINFO))  rbgpu_surfinfo_publish(); /* 3bnd-es */
+    if (want & (1u << RBGPU_PUB_H1ADDR))    rbgpu_h1addr_publish();   /* 3bnd-es */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -13577,7 +13729,9 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
             return;
     }
     uint32_t use = reg;
-    if (rbgpu_dal_allow(reg, val, &use)) {
+    const int h1ok = rbgpu_dal_allow(reg, val, &use);
+    rbgpu_h1addr_note(reg, g_dal_enc, use, val, h1ok);   /* 3bnd-es */
+    if (h1ok) {
         int ix = -1;
         const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
         orig_dal_atomw_2pj(ctx, use, v2);
@@ -17520,6 +17674,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * (-rbgpudallinkpref) decides whether it routes. */
     rbgpu_dlp_apply(patcher, id, address, size);
 
+    rbgpu_surfinfo_apply(patcher, id, address, size);   /* 3bnd-es: -rbgpuflipprobe */
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
          hooked_dal_w2_2ph, orig_dal_w2_2ph},
