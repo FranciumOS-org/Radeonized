@@ -77658,3 +77658,53 @@ no reboot. The cause is NOT established. Labels: MEASURED (log, disassembly, dia
 - User observed: own desktop on the MSI (brief red/green while format and address changed).
 - Why 3bnd-bx/bz missed it: assumed 8-bit and tiled, and the modeset address 0x08380000.
 - Next: plugin does this itself (program pipe 1 from the MSI surface address Apple gives the framebuffer, not a memory scan).
+
+## 3bnd-df — -rbgpupipe1 groundwork: the pipe-1 surface address and its source (2026-12-19, boots 739 and 740, no code change)
+
+No register writes, load, install or reboot. Read-only: ioreg, rbpoke reads (739), rbvram (739), msipattern (739, killed after each dump).
+Raw data: `logs/pipe1-739/` (INDEX.txt), `logs/pipe1-740/`.
+
+### MEASURED (boot 739, pipe 1 showing the MSI desktop)
+
+- Adoption order is the good one: `fbadopt_1..4` = ms 12571, cnt 0..3, ret 1, passed 1, all before any
+  setPipeIndex. `rbgpu-pipelog` P0..P5 = 1 before U/T/S0. `rbgpu-disp first=8546ms`, fb_calls=12.
+- Surface, confirmed live: msipattern on the MSI, `rbvram 0x118da000 0x384000` (16 requests). All 102480
+  sampled pixels match R10 ~= 4*(x&0xff), G10 ~= 4*(y&0xff) within +-3, alpha bits 3. So ARGB2101010,
+  linear, pitch 5120 bytes, 1280x720, at VRAM 0x118da000 (MC 0xf4_118da000).
+- Pipe 1 registers at that moment: HUBPREQ1 primary 0x3ba6=0x118da000, high 0x3ba7=0xf4, pitch 0x3ba3=0x4ff,
+  viewport 0x3b86=0x2d00500, DET1 0x398d=0x303, HUBP1 0x3b8f=0xf1012, 0x3b8d=0x55d0300, CNVC 0x42fb=0x24000000.
+  Second surface words 0x3baa..0x3baf = 0: the second buffer near 0x148xxxxx is not programmed for pipe 1.
+- The 739 RBPipe1Snap blob (seq 553) holds 0x118da000 at 0x3ba6 and at 0x3bc1 (HUBPREQ1_DCSURF_SURFACE_EARLIEST_INUSE):
+  hardware reports the address it fetches. It is a readback, not a source.
+- Pipe 0 HUBPREQ0 0x3aca = 0x110e2000 in 739 (and RBFlipRaw holds 0x110e2000). So 0x118da000 is not pipe 0's
+  surface. `tools/pipe1_up.sh` step 6 (mirror pipe 0's live low dword) would program a different buffer.
+- 0x1_08380000 (DAL's address) is not the surface (3bnd-de).
+
+### MEASURED (boot 740, read only, no pipe 1 set up)
+
+- P0..P5 = 1, `fbadopt_1..4` ms 14548, cnt 0..3, ret 1: same ordering as 739.
+- `ioreg` has no IOSurface entries (IOSurfaceRoot only) and no address-like keys in IOAccelSharedUserClient2 or
+  IOAccelDisplayPipeUserClient2. So the surface address is NOT exposed through ioreg.
+- `sudo -n rbpoke` now asks for a password (sudo timestamp expired after the restart). No live pipe 1
+  register read was possible from this session on 740. Boot 740 pipe 1 state is unknown.
+
+### NOT ESTABLISHED: the source of 0x118da000
+
+- Ruled out: pipe 0's surface, the DAL address 0x1_08380000, the 0x148xxxxx second buffer (unused).
+- The RBFlipRaw flip record only sees pipe 0 (slot a=0). No flip for pipe 1 arrives, so
+  IOAccelDisplayPipe::submitFlipBufferTransaction cannot be the source for the external.
+- Most likely (GUESS): the physical segment of WindowServer's IOSurface resource for the external (1280x720
+  ARGB2101010). IOSurface objects are not in ioreg, so the address has to be read in the kernel.
+
+### RECORDER THAT WOULD SETTLE IT (not built; needs routes disassembled, rules 1..7)
+
+Route IOAccelSharedUserClient2::new_resource (or the IOAccelResource2 init it calls): for each new resource
+whose width is 1280, height 720, pitch 5120 (ARGB2101010), record its resource ID and the physical segment of
+its memory descriptor (read-only getPhysicalSegment on the already-created descriptor, bounds-checked, staged
+only under the hook). Publish the first 8 matches as diag keys. Then compare with 0x118da000 on a boot where
+pipe 1 is showing the desktop. A match gives the source and the resource ID to follow.
+
+### STATUS OF -rbgpupipe1
+
+Not implemented. Its address must come from a source that is read, not scanned, and that source is not yet
+established. Programming pipe 1 from a guessed address would be the guess the rules forbid.
