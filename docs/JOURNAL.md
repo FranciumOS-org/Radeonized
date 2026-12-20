@@ -77848,3 +77848,10 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 **Verified here:** `make hosttest` rc 0 (`extflip: ok`, `pipe1: ok` with the new format and source cases). 17 break-it mutations on `rb_extflip.h`, all fired (`build/re/scratch/extflip_break.py`, scratch). `make plugin` rc 0, no new warnings in the new code (the existing warnings are preexisting). `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, 0 SystemKernelExtensions references, no undefined symbols.
 
 **Not verified:** any boot. The user loads the plugin (kext loads need approval). Nothing written to MMIO, no EFI change, no install.
+
+## 3bnd-dn (2026-12-20): the -rbgpuextflip boot did not come up; cause NOT established
+
+- Restarted with 850A548B and -rbgpuagdcext -rbgpuextflip. User: no boot, no verbose text. No rbgpu-extflip note; rbgpu-txlog stayed at b=735.
+- Confound: the auxiliary collection was rebuilt at 23:36 on 12-19 with com.econized.rapl (another session, kmutil load), and another assistant edited the EFI config. User restored a November-era EFI config from Windows.
+- MEASURED after: that config boots with com.econized.rapl still in the collection and not loaded. `tools/efi.sh restore` put back 20261220-000431-bootarg (no agdcext, no extflip).
+- So -rbgpuextflip is UNTESTED, not proven bad.
