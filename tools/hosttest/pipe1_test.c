@@ -280,6 +280,23 @@ static void case_src(void) {
     ck(rb_pipe1_dw_ok(0x42fau) && rb_pipe1_dw_ok(0x3b81u), "fmt: both words on the pipe-1 allowlist");
 }
 
+/* 3bnd-ds: partial loss. Each word is its own bit, a base is compared (not a fixed value),
+ * and the action re-applies until the per-boot cap, then stops. */
+static void case_part(void) {
+    struct rb_pipe1_base b = { 1u, 0x4001u, 0xau, 0xau }, n = b;
+    ck(rb_pipe1_part_lost(&b, &n) == 0u, "part: equal bases are not lost");
+    n.top = 0u;     ck(rb_pipe1_part_lost(&b, &n) == RB_P1_PART_TOP, "part: TOP alone");
+    n = b; n.mux = 0u;     ck(rb_pipe1_part_lost(&b, &n) == RB_P1_PART_MUX, "part: MUX alone");
+    n = b; n.fmt = 0u;     ck(rb_pipe1_part_lost(&b, &n) == RB_P1_PART_FMT, "part: HUBP format alone");
+    n = b; n.fmt_dpp = 0u; ck(rb_pipe1_part_lost(&b, &n) == RB_P1_PART_FMTDPP, "part: CNVC format alone");
+    n = b; n.top = 0xfu; n.mux = 0x4005u;
+    ck(rb_pipe1_part_lost(&b, &n) == (RB_P1_PART_TOP | RB_P1_PART_MUX), "part: two words, two bits");
+    ck(rb_pipe1_part_action(0u, 0u) == 0u, "part action: no mask, nothing");
+    ck(rb_pipe1_part_action(RB_P1_PART_TOP, 0u) == 1u, "part action: first loss re-applies");
+    ck(rb_pipe1_part_action(RB_P1_PART_TOP, RB_PIPE1_PART_MAX - 1u) == 1u, "part action: last re-apply");
+    ck(rb_pipe1_part_action(RB_P1_PART_TOP, RB_PIPE1_PART_MAX) == 2u, "part action: cap stops the loop");
+}
+
 int pipe1_tests(void) {
     int before = fails;
     case_owned();
@@ -302,6 +319,7 @@ int pipe1_tests(void) {
     case_exact();
     case_codes();
     case_src();
+    case_part();
     if (fails == before) { printf("pipe1: ok\n"); }
     return fails - before;
 }

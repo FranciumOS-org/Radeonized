@@ -16070,6 +16070,14 @@ static uint32_t g_pipe1_src_hi  = 0u;
 static uint32_t g_pipe1_up     = 0u;   /* sticky: we wrote or adopted pipe 1 */
 static uint32_t g_pipe1_force  = 0u;   /* re-apply the bring-up on the next OK refresh */
 static uint32_t g_pipe1_lost   = 0u;   /* times the bring-up was found lost (sleep, modeset) */
+/* 3bnd-ds: partial loss. The words rb_pipe1_lost does not see (TOP, MUX, the two formats)
+ * are compared with the readback taken right after our own write (g_p1_base). */
+static struct rb_pipe1_base g_p1_base;  /* readback after our last stage-1 or first follow write */
+static struct rb_pipe1_base g_p1_now;   /* readback this refresh (stage 1 and 2 only)            */
+static uint32_t g_p1_mask   = 0u;       /* words off their base this refresh (RB_P1_PART_*)      */
+static uint32_t g_p1_part   = 0u;       /* partial-loss re-applies this boot                     */
+static uint32_t g_p1_capped = 0u;       /* the per-boot re-apply cap was reached                 */
+static uint32_t g_p1_dig2   = 0u;       /* DP2_DP_VID_STREAM_CNTL readback, read only            */
 
 /* 3bnd-dr: the newest-buffer source (refresh thread only). Each held candidate is read through
  * the chain (res -> p1 -> p2 -> segment, 3bnd-dp) with the nofault copy, so a freed pointer
@@ -16152,6 +16160,13 @@ static bool rbgpu_p1_wr(uint32_t dw, uint32_t val) {
     return true;
 }
 
+static void rbgpu_p1_snap(struct rb_pipe1_base *b) {
+    b->top     = rbgpu_p1_rd(RB_P1_MPCC1_TOP);
+    b->mux     = rbgpu_p1_rd(RB_P1_MPC_OUT1);
+    b->fmt     = rbgpu_p1_rd(RB_P1_FMT_HUBP);
+    b->fmt_dpp = rbgpu_p1_rd(RB_P1_FMT_DPP);
+}
+
 void rbgpu_pipe1_refresh(void) {
     struct rb_pipe1_in in;
     struct rb_pipe1_geom g;
@@ -16190,6 +16205,18 @@ void rbgpu_pipe1_refresh(void) {
         g_pipe1_force = 1u;
         g_pipe1_lost++;
     }
+    /* 3bnd-ds: a word off its base re-applies the bring-up (stage 0, force), up to the cap. */
+    g_p1_mask = 0u;
+    if (why == RB_P1_OK && (g_pipe1_stage == 1u || g_pipe1_stage == 2u)) {
+        rbgpu_p1_snap(&g_p1_now);
+        g_p1_dig2 = rbgpu_p1_rd(0x57ccu);
+        g_p1_mask = rb_pipe1_part_lost(&g_p1_base, &g_p1_now);
+        switch (rb_pipe1_part_action(g_p1_mask, g_p1_part)) {
+        case 1u: g_pipe1_stage = 0u; g_pipe1_force = 1u; g_p1_part++; break;
+        case 2u: g_p1_capped = 1u; break;
+        default: break;
+        }
+    }
     rbgpu_diag_set_num("p1_why",    why);
     rbgpu_diag_set_num("p1_ctrl",   in.otg_ctrl);
     rbgpu_diag_set_num("p1_vp",     in.hubp1_vp);
@@ -16222,11 +16249,13 @@ void rbgpu_pipe1_refresh(void) {
                 g_pipe1_force = 0u;
                 g_pipe1_up = 1u;
                 g_fo_fmt_need = 1u;   /* 3bnd-dr: the format pair is written again with the surface */
+                rbgpu_p1_snap(&g_p1_base);   /* 3bnd-ds: the base for partial loss */
             }
         } else {
             g_pipe1_adopted = 1u;
             g_pipe1_up = 1u;
             g_pipe1_stage = 1u;
+            rbgpu_p1_snap(&g_p1_base);
         }
     }
 
@@ -16261,6 +16290,7 @@ void rbgpu_pipe1_refresh(void) {
                         g_fo_src_lo = lo;
                         g_fo_src_hi = hi;
                     }
+                    if (g_pipe1_stage == 1u) rbgpu_p1_snap(&g_p1_base);   /* 3bnd-ds: first surface write */
                     g_pipe1_stage = 2u;
                 } else {
                     g_fo_why = RB_FO_W_WRITE;
@@ -16279,6 +16309,14 @@ void rbgpu_pipe1_refresh(void) {
     rbgpu_diag_set_num("p1_writes", g_pipe1_writes);
     rbgpu_diag_set_num("p1_refuse", g_pipe1_refused);
     rbgpu_diag_set_num("p1_mism",   g_pipe1_mism);
+    rbgpu_diag_set_num("p1_top",    g_p1_now.top);      /* 3bnd-ds: readbacks, stage 1 and 2 */
+    rbgpu_diag_set_num("p1_mux",    g_p1_now.mux);
+    rbgpu_diag_set_num("p1_fmt",    g_p1_now.fmt);
+    rbgpu_diag_set_num("p1_fmtdpp", g_p1_now.fmt_dpp);
+    rbgpu_diag_set_num("p1_dig2_vid", g_p1_dig2);
+    rbgpu_diag_set_num("p1_part_why", g_p1_mask);
+    rbgpu_diag_set_num("p1_part",   g_p1_part);
+    rbgpu_diag_set_num("p1_part_cap", g_p1_capped);
     rbgpu_diag_set_num("p1_src_lo", g_pipe1_src_lo);
     rbgpu_diag_set_num("p1_src_hi", g_pipe1_src_hi);
     rbgpu_diag_set_num("p1_code",   code);

@@ -194,6 +194,44 @@ static inline uint32_t rb_pipe1_stage1_needed(const struct rb_pipe1_in *in) {
     return (in->hubp1_vp == 0u || in->det1 == 0u) ? 1u : 0u;
 }
 
+/* 3bnd-ds: partial loss. rb_pipe1_lost sees viewport, pitch and DET1 only. The MPCC1 top
+ * select, the MPC_OUT1 mux and the two surface format words can be cleared with those three
+ * intact, and then the pipe scans nothing we chose (black with the address right). Each is
+ * compared with the readback taken right after our own write (the base), not with a fixed
+ * value: the other bits of these words are not known (rb_pipe1.h, the field layouts note),
+ * so a fixed compare could fight the hardware forever. Any word off its base re-applies the
+ * bring-up, which restores all of it. RB_PIPE1_PART_MAX re-applies per boot, then it stops
+ * and says so (p1_part_cap), so a word that never holds cannot loop the refresh. */
+#define RB_P1_MPC_OUT1     0x9584u     /* MPC_OUT1_MUX, written by stage 1 */
+#define RB_PIPE1_PART_MAX  8u
+
+#define RB_P1_PART_TOP     0x1u        /* bit in the mask: MPCC1_MPCC_TOP_SEL     */
+#define RB_P1_PART_MUX     0x2u        /* bit: MPC_OUT1_MUX                        */
+#define RB_P1_PART_FMT     0x4u        /* bit: HUBP1 DCSURF_SURFACE_CONFIG (0x3b81) */
+#define RB_P1_PART_FMTDPP  0x8u        /* bit: CNVC surface pixel format (0x42fa)   */
+
+struct rb_pipe1_base {
+    uint32_t top, mux, fmt, fmt_dpp;
+};
+
+/* The mask of words that differ from their base: 0 when the pipe still holds our writes. */
+static inline uint32_t rb_pipe1_part_lost(const struct rb_pipe1_base *base,
+                                          const struct rb_pipe1_base *now) {
+    uint32_t m = 0u;
+    if (now->top != base->top)         m |= RB_P1_PART_TOP;
+    if (now->mux != base->mux)         m |= RB_P1_PART_MUX;
+    if (now->fmt != base->fmt)         m |= RB_P1_PART_FMT;
+    if (now->fmt_dpp != base->fmt_dpp) m |= RB_P1_PART_FMTDPP;
+    return m;
+}
+
+/* What the refresh does with a mask: 0 nothing, 1 re-apply the bring-up (stage 0, force),
+ * 2 the per-boot re-apply cap is used up (stop, report p1_part_cap). */
+static inline uint32_t rb_pipe1_part_action(uint32_t mask, uint32_t done) {
+    if (mask == 0u) return 0u;
+    return done < RB_PIPE1_PART_MAX ? 1u : 2u;
+}
+
 #define RB_P1_PUT(d, v) do { if (n >= cap) return 0u; \
                              o[n].dw = (d); o[n].val = (v); n++; } while (0)
 

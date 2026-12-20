@@ -77984,3 +77984,27 @@ Why codes: 0 OK, 1 disarmed (boot), 2 dial off, 3 not routed, 4 pipe 1 not in st
 5. A refusal shows in `fo_why`; `fo_stale` counts dropped candidates; `followdial off` stops writes (HUBP1 keeps its last address).
 
 **Not done.** No boot, no load, no install. The release build (`make plugin RELEASE=1`, no VBIOS) is the one for hand-out; this is a dev build.
+
+## 3bnd-ds (2026-12-20, boot 749 readout; source and build only, hosttest, NOT loaded, no reboot, no MMIO write): the black external with a matching follower
+
+**Read (boot 749, ioreg, read only).** p1_stage 2, p1_lost 1 (one re-apply already done), p1_adopt 0, p1_vp 0x02d00500, p1_pitch 0x4ff, p1_writes 529, p1_mism 0, p1_refuse 0, fo_match 1, fo_src_lo 0x14f3c000 (HI 0xf4), fo_writes 119, fo_flips 118. HUBP1 holds the newest chain and reads back exact.
+
+**Established (source comparison).**
+- Pipe-1 dwords and values: plane2.sh, pipe1_up.sh steps 1 to 4 and 7, and msi_up.py agree with stage 1 and the follow plan. Later recipe values are used in both: MPC_OUT1 0x4001 (plane2 wrote 0x000b9001 first), HUBP1_CNTL 0x84001011 then 0x1010, pitch 0x4ff (plane2 wrote 0x77f), TOP 1, formats 0x42fa and 0x3b81 = 0xa on every surface change. No pipe-1 dword differs.
+- One step msi_up runs that the kext never runs: pipe1_up.sh step 5 (not behind RB_NOMIRROR). It is the DIG2 stream restart: DP2_DP_VID_STREAM_CNTL (0x57cc) 0x200 then 0x201, a DP2_DP_STEER_FIFO (0x57cd) pulse, and the DP2 pixel format and colorimetry writes. These are outside the pipe-1 table, which the rule for this work keeps. MSA_MISC 0 is already applied by -rbgpudalnovsc (novsc_last_out 0).
+- rb_pipe1_lost compares only viewport, pitch and DET1. Nothing re-checks MPCC1 TOP (0x9020), MPC_OUT1 (0x9584) or the two format words after they are written. The follow writes TOP only on the first surface write (`first`). A partial reset of those words, with the three checked words intact, is not seen: HUBP1 is right and the pipe scans nothing we chose.
+
+**Inferred, NOT established.** That TOP or MUX was cleared on boot 749 (no readback of them was taken, and the ioreg dump has none). That the DIG2 stream restart is what made msi_up work: msi_up changed several things at once, and no run isolated one of them (rules 44 and 45). Next boot decides it.
+
+**Changed (no load).**
+- `src/common/rb_pipe1.h`: `rb_pipe1_part_lost` returns a bit per word (TOP 1, MUX 2, HUBP format 4, CNVC format 8) against a base; `rb_pipe1_part_action` re-applies, up to RB_PIPE1_PART_MAX = 8 per boot, then stops. The base is the readback taken right after our own write, not a fixed value: the other bits of these words are not known, so a fixed compare could fight the hardware.
+- `src/plugin/kern_start.cpp`: the base is taken after the stage-1 writes, after adoption, and after the first follow surface write (never after later flips, so a clobber between refreshes is not hidden). Every stage-1/2 refresh reads the four words, and reads DP2_DP_VID_STREAM_CNTL, and a mask re-applies the bring-up (stage 0, force).
+- Diag: `p1_top`, `p1_mux`, `p1_fmt`, `p1_fmtdpp` (readbacks), `p1_dig2_vid` (0x57cc, read only), `p1_part_why` (the mask), `p1_part` (re-applies), `p1_part_cap`.
+- `tools/hosttest/pipe1_test.c`: `case_part`. Break-it: 4 mutants caught (format not compared, cap off by one, mask 0 not nothing, TOP not compared); 1 harmless control passes. `make hosttest`: pipe1 ok, follow ok. `make plugin` rc 0; `kmutil libraries` rc 0, 0 references to SystemKernelExtensions.kc. Plugin UUID 6A2C1979-01D4-3FA5-B2F8-CEB6A29B8523 (dev build, not for hand-out).
+
+**Reading the next armed boot** (`-rbgpupipe1 -rbgpufollow`, cable in at boot; the user loads):
+1. `p1_part_why` nonzero or `p1_part` > 0 at any time: a word was clobbered and the bring-up re-ran. Read which bit. `p1_part_cap` 1: the re-apply did not hold; the word is changing on its own.
+2. `p1_top` 1, `p1_mux` 0x4001, `p1_fmt` and `p1_fmtdpp` 0xa, `fo_match` 1, and the picture black: routing and format are right. Read `p1_dig2_vid`: bit 0 (0x201 on, 0x200 off, tools/dpstream_try.sh) clear means the DIG2 stream is not running. That is the step-5 class. The kext cannot write it under the pipe-1 table rule: a decision for the user.
+3. Everything right and the frame still black: the buffer contents (tiling or DCC, 3bnd-bx), not the scanout.
+
+**Not done.** The adoption path does not check TOP: an adopted pipe whose TOP is clear is not restored (no sign of it in the boot-749 data). The DIG2 step-5 writes are not added (outside the table). No boot, no load, no install.
