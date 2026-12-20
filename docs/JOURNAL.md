@@ -77159,3 +77159,13 @@ NOT DONE, STATED
 - The skipped `vt[0x880]` query and `setStreamState(link 2, 0, 0)` for index 0 (see above) are a known difference.
 - Bind (`-rbgpudalbind`) for index 1 still depends on the link state the original index-0 body would have left
   (setStreamState); if the MSI does not come up under `-rbgpudalsolo`, that is the first thing to check.
+
+## 3bnd-cx — boot with -rbgpudalsolo: index-0 body skipped, the ghost stays (2026-12-19)
+
+Boot 19:24, armed 1, plugin E5E32807. `solo_skips=1`, `fdb0_calls=1`, `fdb0_solo_why=0`,
+`fdb0_pre/post_cnt=0`, `link=255`, `bind_applied=1`. Belknap@0 still `display-type LCD`,
+`port-number 2`; CoreGraphics still lists two MSI displays. So Apple's
+`initializeFixedDisplayBinding` for index 0 is NOT what gives Belknap@0 the monitor; something
+later does (not identified; normal connector detection is a guess).
+Next cheap test, no build: boot without `-rbgpudalbind` (and without solo). If Belknap@0 alone
+takes the monitor and drives it, our bind is what created the second copy.
