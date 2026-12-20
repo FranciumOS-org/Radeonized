@@ -53,6 +53,7 @@
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
 #include "rb_vramdump.h" /* 3bnd-bz: -rbgpudalpoke, read-only VRAM dump (RBVramRead) */
 #include "rb_pipe1.h"
+#include "rb_surfres.h"  /* 3bnd-dj: -rbgpupipe1, RBSurfRes (IOSurface resource record) */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
@@ -12651,9 +12652,285 @@ static void rbgpu_surfrec_apply(KernelPatcher &patcher, size_t id,
               g_srec_routed ? "ARMED" : "NOT routed", g_srec_why);
 }
 
+/* 3bnd-dj: -rbgpupipe1, RBSurfRes: the IOSurface resource recorder. Pure logic in
+ * src/common/rb_surfres.h. The hook routes IOAccelResource2::newResourceWithIOSurface (static,
+ * 25G342, IOAcceleratorFamily2 0x14b879c2): it reads the IOSurface and the new resource with
+ * the kernel's nofault copy, and never calls, logs or allocates. The size gate is the OTG1
+ * active size that rbgpu_pipe1_refresh reads from the registers (0 when there is no timing,
+ * so nothing matches). rbgpu_surfres_poll (refresh thread) follows the matched resources and
+ * records a move of an address candidate or a vtable change. Armed by -rbgpupipe1 alone. */
+typedef void *(*t_srNewResIOSurf)(void *gacc, void *shared, void *surf, uint32_t plane, uint32_t a5);
+static t_srNewResIOSurf orig_newres_iosurf = nullptr;
+static t_rbFlipNoFaultCopy g_sr_copy = nullptr;   /* solved in rbgpu_surfres_apply */
+static uint32_t g_sr_armed = 0u, g_sr_routed = 0u, g_sr_why = RB_SURFRES_WHY_DISARMED;
+static volatile uint32_t g_sr_want_w = 0u, g_sr_want_h = 0u;   /* OTG1 size, set by the refresh */
+static uint64_t g_sr_total = 0u;      /* calls the hook saw                   */
+static uint64_t g_sr_mtotal = 0u;     /* size-matched calls                   */
+static uint64_t g_sr_chg = 0u;        /* change records written               */
+static uint64_t g_sr_chg_over = 0u;   /* change records refused (per-slot cap) */
+static uint64_t g_sr_gone = 0u;       /* tracked resources that went away     */
+static uint32_t g_sr_size[RB_SURFRES_N_SIZE][RB_SURFRES_SIZE_DW];
+static uint32_t g_sr_mring[RB_SURFRES_N_MATCH][RB_SURFRES_ENTRY];
+static uint32_t g_sr_cring[RB_SURFRES_N_CHG][RB_SURFRES_ENTRY];
+static uint32_t g_sr_blob[RB_SURFRES_BLOB_DW];
+struct rb_sr_track {
+    uint64_t res, vt, mem;
+    uint32_t active, snap_ok, chg, mem80;
+    uint32_t snap_res[RB_SURFRES_RES_DW];
+    uint32_t snap_mem[RB_SURFRES_MEM_DW];
+};
+static struct rb_sr_track g_sr_tr[RB_SURFRES_N_TRACK];
+
+/* Zero dst, then copy bytes from src with the nofault copy. 1 on a full copy. */
+static int rbgpu_sr_read(uint64_t src, uint32_t *dst, uint32_t bytes) {
+    uint32_t i;
+    for (i = 0u; i < bytes / 4u; i++)
+        dst[i] = 0u;
+    if (g_sr_copy == nullptr || !rb_surfres_ptr_ok(src))
+        return 0;
+    if (g_sr_copy(static_cast<uintptr_t>(src), reinterpret_cast<uintptr_t>(dst), bytes) != bytes)
+        return 0;
+    return 1;
+}
+
+static uint64_t rbgpu_sr_q(const uint32_t *d, uint32_t off) {
+    return static_cast<uint64_t>(d[off / 4u]) | (static_cast<uint64_t>(d[off / 4u + 1u]) << 32);
+}
+
+/* The hook body. Post-call, so the new resource exists. Writes dwords and indices only. */
+__attribute__((noinline))
+static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint32_t a5) {
+    uint32_t s[RB_SURFRES_S_READ / 4u];
+    uint32_t act[RB_SURFRES_N_TRACK];
+    uint32_t *e, *rd, *md, *od;
+    uint64_t n, w, h, bpr, alloc, mem, p88, p80, p40;
+    uint32_t flags = 0u, fmt, sid, ms, tr, sl, i;
+
+    n = g_sr_total;
+    g_sr_total = n + 1u;
+    (void)rbgpu_sr_read(surf, s, RB_SURFRES_S_READ);
+    w     = rbgpu_sr_q(s, RB_SURFRES_S_W);
+    h     = rbgpu_sr_q(s, RB_SURFRES_S_H);
+    bpr   = rbgpu_sr_q(s, RB_SURFRES_S_BPR);
+    alloc = rbgpu_sr_q(s, RB_SURFRES_S_ALLOC);
+    fmt   = s[RB_SURFRES_S_FMT / 4u];
+    sid   = s[RB_SURFRES_S_ID / 4u];
+    sl = rb_surfres_slot(n, RB_SURFRES_N_SIZE);
+    g_sr_size[sl][0] = static_cast<uint32_t>(w);
+    g_sr_size[sl][1] = static_cast<uint32_t>(h);
+    g_sr_size[sl][2] = static_cast<uint32_t>(bpr);
+    g_sr_size[sl][3] = fmt;
+    if (!rb_surfres_gate(w, h, g_sr_want_w, g_sr_want_h))
+        return;
+
+    /* Size matched: the one write of a full entry, into the match ring. seq is 0 until the end. */
+    flags = RB_SURFRES_F_MATCH | (rb_surfres_pitch_ok(w, bpr) ? RB_SURFRES_F_PITCH : 0u);
+    ms = rb_surfres_slot(g_sr_mtotal, RB_SURFRES_N_MATCH);
+    e = g_sr_mring[ms];
+    e[RB_SURFRES_E_SEQ] = 0u;
+    rd = e + RB_SURFRES_HDR;
+    md = rd + RB_SURFRES_RES_DW;
+    od = md + RB_SURFRES_MEM_DW;
+    if (!rbgpu_sr_read(res, rd, RB_SURFRES_RES_DW * 4u))
+        flags |= RB_SURFRES_F_RESBAD;
+    p88 = rbgpu_sr_q(rd, RB_SURFRES_R_MEM);
+    p80 = rbgpu_sr_q(rd, RB_SURFRES_R_MEM2);
+    p40 = rbgpu_sr_q(rd, RB_SURFRES_R_OBJ);
+    mem = rb_surfres_mem_ptr(p88, p80, &flags);
+    if (!rbgpu_sr_read(mem, md, RB_SURFRES_MEM_DW * 4u))
+        flags |= RB_SURFRES_F_MEMBAD;
+    if (!rbgpu_sr_read(p40, od, RB_SURFRES_OBJ_DW * 4u))
+        flags |= RB_SURFRES_F_OBJBAD;
+    rb_surfres_entry_hdr(e, static_cast<uint32_t>(g_sr_mtotal + 1u), flags, w, h, bpr, fmt, sid,
+                         alloc, plane, a5, ms, res, mem);
+    g_sr_mtotal = g_sr_mtotal + 1u;
+
+    /* Follow it on the refresh, unless its vtable could not be read. */
+    if (!(flags & RB_SURFRES_F_RESBAD)) {
+        for (i = 0u; i < RB_SURFRES_N_TRACK; i++)
+            act[i] = g_sr_tr[i].active;
+        tr = rb_surfres_free_slot(act, RB_SURFRES_N_TRACK);
+        if (tr < RB_SURFRES_N_TRACK) {
+            g_sr_tr[tr].res = res;
+            g_sr_tr[tr].mem = mem;
+            g_sr_tr[tr].vt = rbgpu_sr_q(rd, 0u);
+            g_sr_tr[tr].mem80 = (flags & RB_SURFRES_F_MEM80) ? 1u : 0u;
+            g_sr_tr[tr].chg = 0u;
+            g_sr_tr[tr].snap_ok = 0u;
+            g_sr_tr[tr].active = 1u;
+        }
+    }
+    rbgpu_pub_request(RB_SURFRES_PUB_BIT);   /* the refresh publishes; never here */
+}
+
+static void *hooked_newres_iosurf(void *gacc, void *shared, void *surf, uint32_t plane, uint32_t a5) {
+    void *const res = orig_newres_iosurf ? orig_newres_iosurf(gacc, shared, surf, plane, a5) : nullptr;
+    if (g_sr_armed)
+        rbgpu_surfres_hook(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res)),
+                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(surf)), plane, a5);
+    return res;
+}
+
+/* One change or gone record into the change ring (refresh thread). Arrays first, header last. */
+static void rbgpu_surfres_change(uint32_t slot, uint64_t res, uint64_t mem, uint32_t flags,
+                                 const uint32_t *tres, const uint32_t *tmem) {
+    uint32_t tobj[RB_SURFRES_OBJ_DW];
+    const uint32_t cs = rb_surfres_slot(g_sr_chg, RB_SURFRES_N_CHG);
+    uint32_t *e = g_sr_cring[cs];
+    uint32_t i;
+    e[RB_SURFRES_E_SEQ] = 0u;
+    if (!rbgpu_sr_read(rbgpu_sr_q(tres, RB_SURFRES_R_OBJ), tobj, RB_SURFRES_OBJ_DW * 4u))
+        flags |= RB_SURFRES_F_OBJBAD;
+    for (i = 0u; i < RB_SURFRES_RES_DW; i++)
+        e[RB_SURFRES_HDR + i] = tres[i];
+    for (i = 0u; i < RB_SURFRES_MEM_DW; i++)
+        e[RB_SURFRES_HDR + RB_SURFRES_RES_DW + i] = tmem[i];
+    for (i = 0u; i < RB_SURFRES_OBJ_DW; i++)
+        e[RB_SURFRES_HDR + RB_SURFRES_RES_DW + RB_SURFRES_MEM_DW + i] = tobj[i];
+    rb_surfres_entry_hdr(e, static_cast<uint32_t>(g_sr_chg + 1u), flags, 0u, 0u, 0u, 0u, 0u, 0u,
+                         0u, 0u, slot, res, mem);
+    g_sr_chg = g_sr_chg + 1u;
+}
+
+/* The blob, RBSurfRes: header, the last sizes, the match ring, the change ring. Refresh thread. */
+static void rbgpu_surfres_publish(void) {
+    uint32_t i, j, tracked = 0u, off;
+    for (i = 0u; i < RB_SURFRES_N_TRACK; i++) {
+        if (g_sr_tr[i].active)
+            tracked++;
+    }
+    off = rb_surfres_blob_hdr(g_sr_blob, g_sr_total, g_sr_mtotal, g_sr_routed, g_sr_why,
+                              g_sr_want_w, g_sr_want_h, tracked, g_sr_chg, g_sr_chg_over, g_sr_gone);
+    for (i = 0u; i < RB_SURFRES_N_SIZE; i++) {
+        for (j = 0u; j < RB_SURFRES_SIZE_DW; j++)
+            g_sr_blob[off + i * RB_SURFRES_SIZE_DW + j] = g_sr_size[i][j];
+    }
+    off += RB_SURFRES_N_SIZE * RB_SURFRES_SIZE_DW;
+    for (i = 0u; i < RB_SURFRES_N_MATCH; i++) {
+        for (j = 0u; j < RB_SURFRES_ENTRY; j++)
+            g_sr_blob[off + i * RB_SURFRES_ENTRY + j] = g_sr_mring[i][j];
+    }
+    off += RB_SURFRES_N_MATCH * RB_SURFRES_ENTRY;
+    for (i = 0u; i < RB_SURFRES_N_CHG; i++) {
+        for (j = 0u; j < RB_SURFRES_ENTRY; j++)
+            g_sr_blob[off + i * RB_SURFRES_ENTRY + j] = g_sr_cring[i][j];
+    }
+    rbgpu_publish_blob("RBSurfRes", g_sr_blob, RB_SURFRES_BLOB_DW * (uint32_t)sizeof(uint32_t));
+    rbgpu_diag_set_num("sr_total",   g_sr_total);
+    rbgpu_diag_set_num("sr_match",   g_sr_mtotal);
+    rbgpu_diag_set_num("sr_routed",  g_sr_routed);
+    rbgpu_diag_set_num("sr_why",     g_sr_why);
+    rbgpu_diag_set_num("sr_want_w",  g_sr_want_w);
+    rbgpu_diag_set_num("sr_want_h",  g_sr_want_h);
+    rbgpu_diag_set_num("sr_tracked", tracked);
+    rbgpu_diag_set_num("sr_chg",     g_sr_chg);
+    rbgpu_diag_set_num("sr_chg_over", g_sr_chg_over);
+    rbgpu_diag_set_num("sr_gone",    g_sr_gone);
+}
+
+/* Refresh thread, every refresh: re-read each tracked resource. A moved address candidate or
+ * a changed vtable (freed or reused) is a record, at most RB_SURFRES_CHG_PER per resource. */
+static void rbgpu_surfres_poll(void) {
+    uint32_t tres[RB_SURFRES_RES_DW], tmem[RB_SURFRES_MEM_DW];
+    uint32_t i, flags, any = 0u;
+    uint64_t mem;
+    if (!g_sr_armed)
+        return;
+    for (i = 0u; i < RB_SURFRES_N_TRACK; i++) {
+        struct rb_sr_track *t = &g_sr_tr[i];
+        if (!t->active)
+            continue;
+        any = 1u;
+        flags = t->mem80 ? RB_SURFRES_F_MEM80 : 0u;
+        if (!rbgpu_sr_read(t->res, tres, RB_SURFRES_RES_DW * 4u)) {
+            flags |= RB_SURFRES_F_RESBAD | RB_SURFRES_F_GONE;
+            for (uint32_t k = 0u; k < RB_SURFRES_MEM_DW; k++) tmem[k] = 0u;
+            rbgpu_surfres_change(i, t->res, t->mem, flags, tres, tmem);
+            t->active = 0u;
+            g_sr_gone++;
+            continue;
+        }
+        if (rb_surfres_gone(t->vt, rbgpu_sr_q(tres, 0u))) {
+            flags |= RB_SURFRES_F_GONE;
+            for (uint32_t k = 0u; k < RB_SURFRES_MEM_DW; k++) tmem[k] = 0u;
+            rbgpu_surfres_change(i, t->res, t->mem, flags, tres, tmem);
+            t->active = 0u;
+            g_sr_gone++;
+            continue;
+        }
+        mem = rb_surfres_mem_ptr(rbgpu_sr_q(tres, RB_SURFRES_R_MEM), rbgpu_sr_q(tres, RB_SURFRES_R_MEM2), &flags);
+        if (!rbgpu_sr_read(mem, tmem, RB_SURFRES_MEM_DW * 4u))
+            flags |= RB_SURFRES_F_MEMBAD;
+        if (!t->snap_ok) {
+            for (uint32_t k = 0u; k < RB_SURFRES_RES_DW; k++) t->snap_res[k] = tres[k];
+            for (uint32_t k = 0u; k < RB_SURFRES_MEM_DW; k++) t->snap_mem[k] = tmem[k];
+            t->mem = mem;
+            t->snap_ok = 1u;
+            continue;
+        }
+        if (mem != t->mem || rb_surfres_moved(tres, t->snap_res, tmem, t->snap_mem)) {
+            if (t->chg < RB_SURFRES_CHG_PER) {
+                rbgpu_surfres_change(i, t->res, mem, flags | RB_SURFRES_F_CHANGE, tres, tmem);
+                t->chg++;
+            } else {
+                g_sr_chg_over++;
+            }
+            for (uint32_t k = 0u; k < RB_SURFRES_RES_DW; k++) t->snap_res[k] = tres[k];
+            for (uint32_t k = 0u; k < RB_SURFRES_MEM_DW; k++) t->snap_mem[k] = tmem[k];
+            t->mem = mem;
+        }
+    }
+    if (any)
+        rbgpu_surfres_publish();
+}
+
+/* Route newResourceWithIOSurface once (rule 3), after the prologue and the text range are
+ * checked (rule 2). Armed by -rbgpupipe1 alone; never on a stock boot. */
+__attribute__((noinline))
+static void rbgpu_surfres_apply(KernelPatcher &patcher, size_t id,
+                                mach_vm_address_t address, size_t size) {
+    static const char *const kName =
+        "__ZN16IOAccelResource224newResourceWithIOSurfaceEP22IOGraphicsAccelerator2P14IOAccelShared2P9IOSurfacejj";
+    g_sr_armed = 0u;
+    if (!(checkKernelArgument("-rbgpupipe1") && !rbgpu_stock())) {
+        g_sr_why = RB_SURFRES_WHY_DISARMED;
+    } else {
+        const mach_vm_address_t fn = patcher.solveSymbol(id, kName, address, size);
+        if (!fn) {
+            patcher.clearError();
+            g_sr_why = RB_SURFRES_WHY_NOSYM;
+        } else if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn)) ||
+                   !rb_surfrec_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)))) {
+            g_sr_why = RB_SURFRES_WHY_PRO;
+        } else {
+            const mach_vm_address_t nc = patcher.solveSymbol(KernelPatcher::KernelID, "_ml_nofault_copy");
+            if (patcher.getError() != KernelPatcher::Error::NoError || nc == 0) {
+                patcher.clearError();
+                g_sr_why = RB_SURFRES_WHY_NOCOPY;
+            } else {
+                g_sr_copy = reinterpret_cast<t_rbFlipNoFaultCopy>(static_cast<uintptr_t>(nc));
+                KernelPatcher::RouteRequest rq(kName, hooked_newres_iosurf, orig_newres_iosurf);
+                if (patcher.routeMultiple(id, &rq, 1, address, size)) {
+                    g_sr_routed = 1u;
+                    g_sr_why = RB_SURFRES_WHY_OK;
+                    g_sr_armed = 1u;
+                } else {
+                    patcher.clearError();
+                    g_sr_why = RB_SURFRES_WHY_ROUTE;
+                }
+            }
+        }
+    }
+    rbgpu_diag_set_num("sr_why",    g_sr_why);
+    rbgpu_diag_set_num("sr_routed", g_sr_routed);
+    rbgpu_log("3bnd-dj: RBSurfRes newResourceWithIOSurface %s (why %u)",
+              g_sr_routed ? "ARMED" : "NOT routed", g_sr_why);
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
+    rbgpu_surfres_poll();    /* 3bnd-dj: follow matched IOSurface resources (refresh thread) */
     rbgpu_wrangler_diag();   /* 3bnd-ck: counters every refresh, so absence is explained (rule 14) */
     const uint32_t want = rbgpu_pub_take();
     if (want & (1u << RBGPU_PUB_DIG2))    rbgpu_dig2_publish();
@@ -12668,6 +12945,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RB_PIPELOG_PUB_BIT))  rbgpu_pipelog_publish();     /* 3bnd-cu */
     if (want & (1u << RB_TXLOG_PUB_BIT))    rbgpu_txlog_publish();       /* 3bnd-db */
     if (want & (1u << RB_SURFREC_PUB_BIT))  rbgpu_surfrec_publish();    /* 3bnd-dh */
+    if (want & (1u << RB_SURFRES_PUB_BIT))  rbgpu_surfres_publish();    /* 3bnd-dj */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -15549,6 +15827,9 @@ void rbgpu_pipe1_refresh(void) {
     }
     g.hact = 0u; g.vact = 0u; g.viewport = 0u; g.pitch_m1 = 0u; g.measured = 0u;
     why = rb_pipe1_preflight(&in, &g, g_pipe1_up);
+    /* 3bnd-dj: the OTG1 active size is RBSurfRes's gate (0 without timing: nothing matches). */
+    g_sr_want_w = g.hact;
+    g_sr_want_h = g.vact;
     /* Sleep, wake and modeset reset pipe 1 (3bnd-dh: pitch 0x77f and a new address after
      * wake). Every refresh re-checks it: a lost bring-up goes back to stage 0 with force
      * set, and the next OK refresh re-applies it. */
@@ -23653,6 +23934,7 @@ void RGPU::processAccelFamily(KernelPatcher &patcher, size_t id, mach_vm_address
     // -rbgpudalbind; a separate route from found_framebuffer above.
     rbgpu_pipelog_apply(patcher, id, address, size);
     rbgpu_surfrec_apply(patcher, id, address, size);   /* 3bnd-dh: -rbgpupipe1 */
+    rbgpu_surfres_apply(patcher, id, address, size);   /* 3bnd-dj: -rbgpupipe1 */
 
     // 2gp: count the channel restarts that finishStamp's unconditional retry
     // at 0x14e439a0 drives. External and defined in this kext's __TEXT, and

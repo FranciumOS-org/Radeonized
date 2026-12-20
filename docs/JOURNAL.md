@@ -77774,3 +77774,35 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 - MEASURED: plugin pipe-1 bring-up ran (p1_stage=1, p1_writes=27, p1_refuse=0, p1_why=0); boot came up armed.
 - MEASURED: srec_routed=1, 12813 new_resource calls, 0 with a 1280/720 dword pair; live surface 0x12c8d000 (second 0x13011000) not in the 48-entry ring.
 - GUESS: the surface is IOSurface-backed, so size and address are not in the call structs. Next: record at newResourceWithIOSurface and read the IOSurface size and the resulting resource GPU address; keep only size matches, so the ring cannot be flooded.
+
+## 3bnd-dj (2026-12-19, static + plugin build, not loaded, no reboot, no MMIO write): RBSurfRes, the IOSurface resource recorder under -rbgpupipe1
+
+**Why this route.** 3bnd-di measured 12813 new_resource calls with 0 carrying the 1280/720 pair: the size is in the IOSurface, not in the call's args. The successor routes the IOSurface path instead.
+
+**Static, proven from disassembly (25G342; tools in build/re; rules 1-7).**
+- `IOAccelResource2::newResourceWithIOSurface(IOGraphicsAccelerator2*, IOAccelShared2*, IOSurface*, uint32 plane, uint32 a5)` is static at 0x14b879c2 in IOAcceleratorFamily2 (`nm -m`: external; prologue `55 48 89 e5 41 57`). Routed by name; checked against nm (rule 5).
+- Its stub calls resolve through `tools/re/kc_stubs.py map` (stub keys are small kc addresses, 0x102dc and so on): `IOSurface::getProtectionOptions`, `getClientAlignedOffset`, `getPlaneOffset(j)`, `IORegistryEntry::getRegistryEntryID`, `_kernel_debug`, `__os_log_internal`. The plane offset and the aligned offset are summed into `res+0xfc`; `res+0xf8` = the plane argument (dword).
+- IOSurface getters (build/re/IOSurface, BootKernelExtensions, `kc_extract.py`): `getSurfaceID` = dword +0x10; `getWidth` = qword +0x58; `getHeight` = qword +0x60; `getBytesPerRow` = qword +0x68; `getPixelFormat` = dword +0x80; `getAllocSize` = qword +0x90. All plain loads, no lock, no call. `getPlaneWidth/Height` are NOT used: their error paths call `.cold` (not safe in a hook).
+- The AMD address helper (AMDRadeonX6000, the flip path's read; listing around 0xbdca69x-0xbdca7d7 in the 25G342 extraction): `mem = res+0x88 or res+0x80 if null`; offset = qword +0xf8 when byte +0x14 is 0 or 0x80, dword +0xfc when it is 0x82, else 0. The base is a vtable call (on the object at res+0x40 in this listing) and is NOT proven, so the recorder never calls it.
+- Note: the 2w9-era helper address 0xbe88846 (journal 2w9/2wc) is not a function start in the current 25G342 extraction (`0xbe88844` `leaq` spans it). Use the listing addresses above, not that one.
+
+**Built (`src/common/rb_surfres.h`, `src/plugin/kern_start.cpp` block `rbgpu_surfres_*`, `tools/hosttest/surfres_test.c`, `tools/re/surfres_decode.py`).**
+- Hook (post-call): reads the IOSurface (0x98 bytes, nofault), records the last 16 sizes of every call (fixed ring), and records a full entry only when width and height equal the OTG1 active size. The gate's want is set by `rbgpu_pipe1_refresh` from OTG1's registers (0 when there is no timing), so nothing matches while the external is off.
+- Entry (272 dwords): 16 header dwords (seq last; flags MATCH, CHANGE, GONE, MEM80, RESBAD, MEMBAD, OBJBAD, PITCH; size, bpr, format, surface id, alloc, plane, a5, slot, res and mem pointers), then the res copy (0x200 bytes), the mem object (+0x88 or +0x80, 0x100 bytes) and the object at res+0x40 (0x100 bytes). Candidates are all recorded raw; the decoder searches them.
+- Match ring 16, change ring 8, track up to 8 matched resources. `rbgpu_surfres_poll` (refresh thread, from `rbgpu_pub_run`) re-reads each tracked resource: a move of +0x14, +0x40, +0x80, +0x88, +0xf8, +0xfc, or any mem dword, records a CHANGE (at most 4 per resource); a changed vtable is GONE and stops the tracking. Publishing is the refresh thread's job (`RBSurfRes`, bit 12).
+- Routed under `-rbgpupipe1` alone (`checkKernelArgument`, `!rbgpu_stock()`); `_ml_nofault_copy` solved at arm time (`sr_why` 5 if not). Diag: `sr_total`, `sr_match`, `sr_routed`, `sr_why`, `sr_want_w/h`, `sr_tracked`, `sr_chg`, `sr_chg_over`, `sr_gone`.
+- NOT DONE, by design: no pipe-1 source. The address is `mem.base + off`; `mem.base` is a vtable call that is not proven, so `rb_pipe1.h` stays unfed. Recorder only.
+
+**Verification (no boot).**
+- `make hosttest`: `surfres: ok`; hosttest rc 0.
+- Break-it, 17 mutants of rb_surfres.h (scratch script, not kept): gate zero-want, gate truncates width, ptr floor, ptr align, mem80 flag, mem picks +0x80 first, kind 0x80 dropped, kind 0x82 reads qword, moved misses last cmp dword, moved ignores mem, gone inverted, slot modulus, free slot inverted, seq not written, blob entry size 0, pitch factor, publish bit clash. Every one gives FAIL lines (rc 1).
+- `make plugin`: rc 0, no new warnings in the block. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 0 references to SystemKernelExtensions.kc, no undefined symbols.
+- `tools/re/surfres_decode.py --self-test`: ok (PAIR hit and candidate base).
+
+**One armed boot answers (cable in at boot, -rbgpudalpipe -rbgpupipe1; no load run by Claude).**
+1. `sr_why` must be 0 and `sr_routed` 1.
+2. `sr_want_w/h` must read 1280x720 while the external is up (else the gate is shut and nothing matches; read `p1_hact`).
+3. `ioreg -l -w0 > ioreg.txt`; `python3 tools/re/surfres_decode.py ioreg.txt`: the size ring shows whether any 1280x720 IOSurface is created at all (rule 14: absence is a result only with `sr_total` > 0).
+4. `--find 0x12c8d000` (or the live low dword from `rbpoke r 0x3ba6`): a PAIR hit in a mem or obj region names the base object; a hit in res names the field; `candidate base` is the MC base the helper would start from. Read `RBSurfRes` change records for the moment the address moves.
+
+**Open.** (a) Whether WindowServer's desktop is created through this path at all (the size ring will say). (b) The mem base: decode it from the mem object's dwords, then prove the vtable slot before any pipe-1 source. (c) Loading and reboot are the user's call.
