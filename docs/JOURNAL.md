@@ -78008,3 +78008,31 @@ Why codes: 0 OK, 1 disarmed (boot), 2 dial off, 3 not routed, 4 pipe 1 not in st
 3. Everything right and the frame still black: the buffer contents (tiling or DCC, 3bnd-bx), not the scanout.
 
 **Not done.** The adoption path does not check TOP: an adopted pipe whose TOP is clear is not restored (no sign of it in the boot-749 data). The DIG2 step-5 writes are not added (outside the table). No boot, no load, no install.
+
+## 3bnd-dt (2026-12-20, built and hosttested, NOT loaded, no reboot, no sudo, no MMIO from this session): the DIG2 stream restart under -rbgpupipe1
+
+**Basis (measured).** Boot 750: the external showed its desktop green. The user ran `tools/pipe1_up.sh` step 5 by hand (`tools/dpstream_try.sh`: VID_STREAM_CNTL 0x200, DP2_DP_PIXEL_FORMAT 0x1000002 -> 0x01000000, DP2_DP_MSA_COLORIMETRY 0x3c000000 -> 0x20000000, DP2_DP_MSA_MISC 0, STEER_FIFO 1 then 0, VID_STREAM_CNTL 0x201). The colours were fixed; the user confirmed it. That is one run, not a table: the step below verifies each run and caps the retries.
+
+**What it does.** `src/common/rb_dpstream.h` (pure logic) and `rbgpu_dps_step` in `kern_start.cpp`, called from the stage 1/2 block of `rbgpu_pipe1_refresh` before the surface follow (step 5 sits between the bring-up and step 6). Refresh thread only. Every refresh it reads the three words (pixel format, colorimetry, MSA_MISC). It runs the script's sequence only when one differs from its target: stop (0x200), 0.1 s, the three words, FIFO set, 0.05 s, FIFO clear, start (0x201). It reads the three words back after the restart. A verified run clears the failure streak. RB_DPS_RETRY_MAX = 3 failed runs in a row stop the step for the rest of the boot (`dps_capped`). A sleep or modeset that resets the words is re-applied the same way, since the check runs every refresh in stage 1 or 2.
+
+**Policy.** Five words only: 0x57c9 PIXEL_FORMAT, 0x57ca MSA_COLORIMETRY, 0x57cc VID_STREAM_CNTL, 0x57cd STEER_FIFO, 0x57ce MSA_MISC. All five are in `rb_dig2_allow.h` (checked in hosttest). Each write also passes `rb_dps_dw_ok`. Writes go through the DAL's original writer, not through a hook. No DIG0 or DP0 word is in any table here. The pipe-1 table (`rb_pipe1_dw_ok`) is NOT extended: these words are not pipe-1 words.
+
+**Gates.** Boot arm: `-rbgpupipe1`, `-rbgpudaldig2`, not `-rbgpunodpstream`, not stock. Runtime dial: setProperties key `RBGPUDpStream` (0 off, 1 on; other values refused). The preflight (live self, OTG1 on, measured mode) must pass in the same refresh.
+
+**Waits.** IODelay 0.1 s and 0.05 s on the refresh thread, about 150 ms per run, at most 3 runs in a row before the cap. Not under any hook lock.
+
+**Diag (15 keys, new).** `dps_want`, `dps_disarm`, `dps_act` (0 none, 1 run, 2 capped, 3 off), `dps_pre` (mismatch mask before the run), `dps_mask` (after the last run), `dps_runs`, `dps_fail`, `dps_consec`, `dps_capped`, `dps_writes`, `dps_refuse` (must stay 0), `dps_pixfmt`, `dps_color`, `dps_misc`, `dps_vid`. Mask bits: 1 PIXFMT, 2 COLOR, 4 MISC, 8 ABORT. `diag_used` was 1467 of 1536 at 3bnd-cw; check it on the next armed boot (rule 14).
+
+**Tests.** `tools/hosttest/dpstream_test.c` (in HOSTTEST_SRCS and hosttest.c): policy, mask, decide, note, plan order and delays, dial, and a ten-refresh simulation (good, resleep, stuck, dial off). `make hosttest`: dpstream ok, all passed. Break-it (rule 48), 13 mutants in a scratch copy: 12 caught (list gate removed, MISC dropped from the mask, cap off by one, cap slack +2, dial ignored, streak not reset, capped flag not set, stop write dropped, VID_ON replaced by OFF, FIFO delay dropped, dial accepting 2, colorimetry target wrong). 1 survived by construction: removing the `rb_dig2_allowed` check alone changes nothing, because the five-word gate already fixes the set and all five are in the table (the table gate matters only if the table changes). Control (unmutated): ok.
+
+**Build.** `make plugin` rc 0 (45 warnings, all pre-existing sign-conversion, none in the new lines). `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, 0 references to SystemKernelExtensions.kc. No new symbols (IODelay and orig_dal_w2_2ph were already linked). Plugin UUID F70DE290-54D2-387D-8D63-B17B3A92D90B (dev build, not for hand-out).
+
+**Not established.** That a verified run holds on a live boot (the DAL may rewrite these words during its own link training). That `RB_DPS_RETRY_MAX` is enough, or that a word whose unknown bits never match reaches the cap as the design expects. The kext writes VID_STREAM_CNTL as the whole value 0x200 / 0x201, as the script does (its other bits are not known).
+
+**Reading the next armed boot** (`-rbgpupipe1`, cable in at boot; the user loads):
+1. `dps_act` 1 then 0 with `dps_runs` 1 and `dps_fail` 0: the words were wrong at boot and the run held. `dps_pre` shows which (bit 1 PIXFMT, 2 COLOR, 4 MISC).
+2. `dps_capped` 1 or `dps_consec` 3: the words do not hold. Read `dps_pixfmt`, `dps_color`, `dps_misc` against the targets 0x01000000, 0x20000000, 0: an unknown bit that never clears is a readback problem, not a failure of the stream.
+3. `dps_refuse` must be 0. `dps_writes` = 7 x `dps_runs` on a clean run.
+4. The external picture: colours right and no re-run after sleep means the step holds; the remaining issues are in the journal 3bnd-ds list (TOP, MUX, buffer contents).
+
+**Changed (no load).** `src/common/rb_dpstream.h` (new), `tools/hosttest/dpstream_test.c` (new), `src/plugin/kern_start.cpp` (include, `g_dps_*`, `rbgpu_dps_read`, `rbgpu_dps_diag`, `rbgpu_dps_step`, `rbgpu_dps_dial`, the boot arm, the call in the stage 1/2 block), `src/plugin/RembrandtGPUPeer.cpp` (extern and the RBGPUDpStream setProperties key), `tools/hosttest/hosttest.c`, `Makefile` (HOSTTEST_SRCS).

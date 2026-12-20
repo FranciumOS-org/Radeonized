@@ -159,6 +159,7 @@ extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
 extern uint32_t rbgpu_extflip_dial(uint32_t v);   /* 3bnd-dm */
 extern uint32_t rbgpu_follow_dial(uint32_t v);    /* 3bnd-dr: RBGPUFollow */
+extern uint32_t rbgpu_dps_dial(uint32_t v);       /* 3bnd-dt: RBGPUDpStream */
 extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
 extern bool rbgpu_poke_dial(uint64_t arg);                  /* 3dpk */
 extern bool rbgpu_vram_dial(uint64_t arg);                 /* 3bnd-bz */
@@ -4356,6 +4357,13 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (dfol) {
         handled++;
         if (rbgpu_follow_dial(dfol->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-dt: -rbgpupipe1 runtime dial. 0 stops the DIG2 stream restart, 1 re-arms it. */
+    OSNumber *ddps = OSDynamicCast(OSNumber, dict->getObject("RBGPUDpStream"));
+    if (ddps) {
+        handled++;
+        if (rbgpu_dps_dial(ddps->unsigned32BitValue()) != 0u)
             rc = kIOReturnBadArgument;
     }
     OSNumber *dhi = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWHigh"));

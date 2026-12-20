@@ -56,6 +56,7 @@
 #include "rb_surfres.h"  /* 3bnd-dj: -rbgpupipe1, RBSurfRes (IOSurface resource record) */
 #include "rb_extflip.h" /* 3bnd-dm: -rbgpuextflip, completion for the external pipes */
 #include "rb_follow.h"  /* 3bnd-dr: -rbgpufollow, HUBP1 follows the newest external buffer */
+#include "rb_dpstream.h" /* 3bnd-dt: -rbgpupipe1, the DIG2 stream restart (pipe1_up.sh step 5) */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
@@ -16167,6 +16168,81 @@ static void rbgpu_p1_snap(struct rb_pipe1_base *b) {
     b->fmt_dpp = rbgpu_p1_rd(RB_P1_FMT_DPP);
 }
 
+/* 3bnd-dt: -rbgpupipe1, the DIG2 stream restart (step 5 of tools/pipe1_up.sh; pure logic in
+ * src/common/rb_dpstream.h). Refresh thread only, from the stage 1/2 block of
+ * rbgpu_pipe1_refresh, so the preflight (live self, OTG1 on) already holds. Reads the three
+ * DIG2 words every refresh; runs the sequence only when one differs from its target. Writes
+ * go through rb_dps_dw_ok (the five words plus rb_dig2_allowed), never through rbgpu_p1_wr.
+ * Disarmed by -rbgpunodpstream at boot, and by the RBGPUDpStream dial at runtime. */
+static uint32_t g_dps_want   = 0u;     /* boot arm: -rbgpupipe1 and not -rbgpunodpstream  */
+static uint32_t g_dps_disarm = 0u;     /* RBGPUDpStream dial: 1 = off                     */
+static struct rb_dps_st g_dps;
+static uint32_t g_dps_rd_pf = 0u, g_dps_rd_col = 0u, g_dps_rd_misc = 0u, g_dps_rd_vid = 0u;
+
+static uint32_t rbgpu_dps_read(void) {
+    g_dps_rd_pf   = rbgpu_p1_rd(RB_DPS_PIXFMT_DW);
+    g_dps_rd_col  = rbgpu_p1_rd(RB_DPS_COLOR_DW);
+    g_dps_rd_misc = rbgpu_p1_rd(RB_DPS_MISC_DW);
+    g_dps_rd_vid  = rbgpu_p1_rd(RB_DPS_VID_DW);
+    return rb_dps_mask(g_dps_rd_pf, g_dps_rd_col, g_dps_rd_misc);
+}
+
+static void rbgpu_dps_diag(uint32_t act, uint32_t pre) {
+    rbgpu_diag_set_num("dps_act",    act);
+    rbgpu_diag_set_num("dps_pre",    pre);
+    rbgpu_diag_set_num("dps_mask",   g_dps.mask);
+    rbgpu_diag_set_num("dps_runs",   g_dps.runs);
+    rbgpu_diag_set_num("dps_fail",   g_dps.fail);
+    rbgpu_diag_set_num("dps_consec", g_dps.consec);
+    rbgpu_diag_set_num("dps_capped", g_dps.capped);
+    rbgpu_diag_set_num("dps_writes", g_dps.writes);
+    rbgpu_diag_set_num("dps_refuse", g_dps.refuse);
+    rbgpu_diag_set_num("dps_pixfmt", g_dps_rd_pf);
+    rbgpu_diag_set_num("dps_color",  g_dps_rd_col);
+    rbgpu_diag_set_num("dps_misc",   g_dps_rd_misc);
+    rbgpu_diag_set_num("dps_vid",    g_dps_rd_vid);
+}
+
+/* 3bnd-dt: one refresh of the step. Stops at the first refused write (the policy is static,
+ * so a refusal is a bug; the run then counts as a failed run and the cap applies). */
+static void rbgpu_dps_step(void) {
+    struct rb_dps_step plan[RB_DPS_PLAN_MAX];
+    uint32_t pre = 0u, act = RB_DPS_OFF, n, i, ok = 1u, after;
+    if (!g_dps_want || g_dps_disarm) {
+        rbgpu_dps_diag(RB_DPS_OFF, 0u);
+        return;
+    }
+    g_dps.calls++;
+    pre = rbgpu_dps_read();
+    act = rb_dps_decide(&g_dps, pre, g_dps_disarm);
+    if (act == RB_DPS_RUN) {
+        n = rb_dps_plan(plan, RB_DPS_PLAN_MAX);
+        for (i = 0u; i < n && ok; i++) {
+            if (plan[i].kind == RB_DPS_K_DELAY) {
+                IODelay(plan[i].val);
+                continue;
+            }
+            if (!rb_dps_dw_ok(plan[i].dw)) {
+                g_dps.refuse++;
+                ok = 0u;
+                break;
+            }
+            orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(plan[i].dw, g_dal_enc), plan[i].val);
+            g_dps.writes++;
+        }
+        after = ok ? rbgpu_dps_read() : RB_DPS_M_ABORT;
+        rb_dps_note(&g_dps, after);
+    }
+    rbgpu_dps_diag(act, pre);
+}
+
+/* setProperties dial (RBGPUDpStream): 0 stops the DIG2 restart, 1 re-arms it. */
+uint32_t rbgpu_dps_dial(uint32_t v) {
+    const uint32_t r = rb_dps_dial(&g_dps_disarm, v);
+    rbgpu_diag_set_num("dps_disarm", g_dps_disarm);
+    return r;
+}
+
 void rbgpu_pipe1_refresh(void) {
     struct rb_pipe1_in in;
     struct rb_pipe1_geom g;
@@ -16260,6 +16336,9 @@ void rbgpu_pipe1_refresh(void) {
     }
 
     if (g_pipe1_stage == 1u || g_pipe1_stage == 2u) {
+        /* 3bnd-dt: the DIG2 stream restart, before the surface follow (pipe1_up.sh step 5 sits
+         * between the bring-up and step 6). */
+        rbgpu_dps_step();
         /* 3bnd-dr: -rbgpufollow. Off unless armed; the verdict says why not (fo_why). */
         if (!g_fo_want) {
             g_fo_why = RB_FO_W_DISARMED;
@@ -18245,6 +18324,11 @@ void RGPU::init() {
      * -rbgpudalpipe). Exact boot-arg match; never on a stock boot. */
     g_fo_want = (checkKernelArgument("-rbgpufollow") && g_pipe1_armed && !rbgpu_stock()) ? 1u : 0u;
     rbgpu_diag_set_num("fo_want", g_fo_want);
+    /* 3bnd-dt: the DIG2 stream restart. Needs -rbgpupipe1 and -rbgpudaldig2. Exact boot-arg
+     * match; -rbgpunodpstream disarms it at boot (the RBGPUDpStream dial does it at runtime). */
+    g_dps_want = (g_pipe1_armed && g_dal_dig2 && !checkKernelArgument("-rbgpunodpstream") &&
+                  !rbgpu_stock()) ? 1u : 0u;
+    rbgpu_diag_set_num("dps_want", g_dps_want);
     rbgpu_diag_set_num("fo_tile_assumed", 1);   /* linear assumed (3bnd-de), not read */
     /* 3bnd-bz: the VRAM dump dial takes the MM_INDEX lock the walk uses. The walk and the
      * sampler run only under -rbgpudmubwin, so with the poke arm alone nothing else takes

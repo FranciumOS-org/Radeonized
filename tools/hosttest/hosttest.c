@@ -99,6 +99,7 @@ int surfrec_tests(void);      /* 3bnd-dh */
 int surfres_tests(void);     /* 3bnd-dj */
 int extflip_tests(void);     /* 3bnd-dm */
 int follow_tests(void);      /* 3bnd-dr */
+int dpstream_tests(void);    /* 3bnd-dt */
 int agdcext_tests(void);     /* 3bnd-cq */
 int dlpref_tests(void);      /* 3dlp */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
@@ -1005,6 +1006,7 @@ int main(int argc, char **argv)
     failures += surfres_tests();      /* 3bnd-dj */
     failures += extflip_tests();      /* 3bnd-dm */
     failures += follow_tests();       /* 3bnd-dr */
+    failures += dpstream_tests();     /* 3bnd-dt */
     failures += agdcext_tests();      /* 3bnd-cq */
     failures += dlpref_tests();       /* 3dlp */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */
