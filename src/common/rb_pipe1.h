@@ -1,0 +1,255 @@
+/* SPDX-License-Identifier: MIT */
+/* rb_pipe1.h - 3bnd-dh: -rbgpupipe1, the pipe-1 bring-up and the HUBP1 surface follow.
+ *
+ * The decision logic only. The kext (kern_start.cpp, rbgpu_pipe1_refresh) reads the
+ * live registers, asks this file what to do, and makes only the writes listed here.
+ * tools/hosttest/pipe1_test.c runs every function below on the host.
+ *
+ * WHAT IT REPLACES. The by-hand recipe: logs/plane2.sh and tools/pipe1_up.sh steps
+ * 1..4 and 7 (journal 3bnd-bv, 3bnd-de), with the surface step from tools/msi_up.py
+ * (3bnd-dg). Step 5 (the DIG2 stream) is NOT written here: under -rbgpudalpipe the
+ * DAL owns the OTG1 -> DIG2 link.
+ *
+ * WHAT IS DERIVED AND WHAT IS NOT.
+ *   Derived from OTG1's own registers: hactive, vactive, the viewport (vactive << 16
+ *   | hactive, the HUBP1 viewport word: 1280x720 reads 0x02d00500), and the pitch
+ *   word (hactive - 1; 1280 reads 0x4ff).
+ *   NOT derived: the DET1 size, the DSCL1 scaler words, the VTG1, DPG1, MPCC1, CNVC
+ *   and HUBP1 request-size and control words. Their field layouts are in
+ *   dcn_3_1_2_sh_mask.h, which this repo does not carry (rb_hubp.h records the same
+ *   limit). They are the recipe's measured values, so they are written only for the
+ *   measured 1280x720 mode. Any other mode is refused (RB_P1_W_NOMEASURED), not
+ *   scaled by guesswork.
+ *
+ * THE SURFACE. HUBP1's address is written only from a source the kext has
+ * established. None is established yet (journal 3bnd-dh), so the surface stage never
+ * runs in this build. The address check lives here so a source can be added without
+ * touching the guards.
+ *
+ * GUARDS, in the order rb_pipe1_preflight tests them: armed, live self, enc, OTG1 on,
+ * sane timing, measured mode, pipe 1 not owned by someone else. Every write goes through
+ * rb_pipe1_dw_ok, a table of pipe-1 dwords; no pipe-0 dword is in it (the test checks).
+ */
+#ifndef RB_PIPE1_H
+#define RB_PIPE1_H
+
+#include <stdint.h>
+#include "rb_otg.h"
+
+#define RB_PIPE1_MEAS_W    1280u
+#define RB_PIPE1_MEAS_H    720u
+#define RB_PIPE1_BPP       4u          /* ARGB2101010, linear, 4 bytes */
+#define RB_PIPE1_ALIGN     0x1000u     /* surface base is page aligned */
+#define RB_PIPE1_VRAM_END  0x20000000u /* 512 MB UMA carve-out (uma-framebuffer-512mb) */
+#define RB_PIPE1_MAX       32u
+
+/* Absolute dwords: DMU seg 2 base 0x34c0 + the rb_regs.h offset. Same space as
+ * rb_poke_tbl.h and rb_pipesnap.h (OTG1_OTG_CONTROL 0x5081 = 0x34c0 + 0x1bc1). */
+#define RB_P1_OTG_CTRL     0x5081u     /* OTG1_OTG_CONTROL           (0x1bc1) */
+#define RB_P1_OTG_HTOT     0x506au     /* OTG1_OTG_H_TOTAL           (0x1baa) */
+#define RB_P1_OTG_HBLANK   0x506bu     /* OTG1_OTG_H_BLANK_START_END (0x1bab) */
+#define RB_P1_OTG_HSYNC    0x506cu     /* OTG1_OTG_H_SYNC_A          (0x1bac) */
+#define RB_P1_OTG_VTOT     0x506fu     /* OTG1_OTG_V_TOTAL           (0x1baf) */
+#define RB_P1_OTG_VBLANK   0x5076u     /* OTG1_OTG_V_BLANK_START_END (0x1bb6) */
+#define RB_P1_OTG_VSYNC    0x5077u     /* OTG1_OTG_V_SYNC_A          (0x1bb7) */
+#define RB_P1_DET1         0x398du     /* DCHUBBUB_DET1_CTRL */
+#define RB_P1_HUBP1_PITCH  0x3ba3u     /* HUBPREQ1 surface pitch, pixels - 1 */
+#define RB_P1_HUBP1_VP     0x3b86u     /* HUBPREQ1 viewport, height << 16 | width */
+#define RB_P1_HUBP1_LO     0x3ba6u     /* HUBPREQ1 DCSURF_PRIMARY_SURFACE_ADDRESS */
+#define RB_P1_HUBP1_HI     0x3ba7u     /* ... _HIGH, the carve-out high dword */
+#define RB_P1_HUBP0_HI     0x3acbu     /* pipe 0's address high: READ ONLY, the carve-out */
+#define RB_P1_MPCC1_TOP    0x9020u     /* MPCC1_MPCC_TOP_SEL */
+
+/* Verdicts from rb_pipe1_preflight. RB_P1_OK is zero, so "why 0" means run. */
+enum rb_pipe1_why {
+    RB_P1_OK          = 0,
+    RB_P1_W_DISARMED  = 1,  /* -rbgpupipe1 absent, stock boot, or -rbgpudalpipe absent */
+    RB_P1_W_NOLIVE    = 2,  /* no live DAL self                                   */
+    RB_P1_W_NOENC     = 3,  /* DAL register accessor encoding unknown             */
+    RB_P1_W_NOMONITOR = 4,  /* OTG1 off: no master enable, or the off value 0x300  */
+    RB_P1_W_NOTIMING  = 5,  /* OTG1 timing is not a sane one                      */
+    RB_P1_W_NOMEASURED= 6,  /* the active size is not the measured 1280x720       */
+    RB_P1_W_BUSY      = 7   /* pipe 1 viewport is set and is not ours             */
+};
+
+/* Verdicts from rb_pipe1_addr_check. */
+enum rb_pipe1_addr {
+    RB_P1_A_OK    = 0,
+    RB_P1_A_NONE  = 1,  /* no source established (the kext passes this)        */
+    RB_P1_A_ZERO  = 2,
+    RB_P1_A_ALIGN = 3,
+    RB_P1_A_HI    = 4,  /* high dword is not the carve-out high dword          */
+    RB_P1_A_RANGE = 5   /* the frame does not fit below RB_PIPE1_VRAM_END      */
+};
+
+/* Raw inputs: every value is a register read, or a flag the kext computed. */
+struct rb_pipe1_in {
+    uint32_t armed;
+    uint32_t live;
+    uint32_t enc_ok;
+    uint32_t otg_ctrl;
+    uint32_t htot, hblank, hsync;
+    uint32_t vtot, vblank, vsync;
+    uint32_t hubp1_vp;
+    uint32_t det1;
+};
+
+struct rb_pipe1_geom {
+    uint32_t hact, vact;
+    uint32_t viewport;
+    uint32_t pitch_m1;
+    uint32_t measured;
+};
+
+struct rb_pipe1_w {
+    uint32_t dw;
+    uint32_t val;
+};
+
+/* Every dword the bring-up or the surface step may write. Nothing else. */
+static const uint32_t rb_pipe1_dws[] = {
+    0x398du,                                  /* DET1_CTRL                       */
+    0x4326u, 0x4328u, 0x4329u, 0x432bu,      /* DSCL1 scaler                    */
+    0x432fu, 0x4337u, 0x433au, 0x433bu,
+    0x433du, 0x433eu,                         /* DSCL1 viewport words            */
+    0x3b90u, 0x42f0u,                         /* HUBP1 and DPP1 clocks           */
+    0x3bd1u, 0x3bd2u,                         /* HUBPREQ1 aperture               */
+    0x3ba3u, 0x3b86u,                         /* HUBPREQ1 pitch, viewport        */
+    0x39eeu, 0x4d6eu,                         /* VTG1, DPG1                      */
+    0x3b8du, 0x42fbu, 0x3b8fu,                /* HUBP1 request size, CNVC, CNTL  */
+    0x9020u, 0x9022u, 0x9023u, 0x9584u,       /* MPCC1 top, control, MPC_OUT1    */
+    0x3ba6u, 0x3ba7u                          /* HUBPREQ1 surface address pair   */
+};
+#define RB_PIPE1_DW_N (sizeof(rb_pipe1_dws) / sizeof(rb_pipe1_dws[0]))
+
+static inline int rb_pipe1_dw_ok(uint32_t dw) {
+    uint32_t i;
+    for (i = 0u; i < (uint32_t)RB_PIPE1_DW_N; i++) {
+        if (rb_pipe1_dws[i] == dw) return 1;
+    }
+    return 0;
+}
+
+static inline uint32_t rb_pipe1_otg_on(uint32_t ctrl) {
+    return ((ctrl & RB_OTG_MASTER_EN) != 0u && ctrl != RB_OTG_OFF_VALUE) ? 1u : 0u;
+}
+
+/* OTG1 timing -> active size, viewport and pitch. Returns RB_P1_OK or NOTIMING.
+ * The blanking words hold start and end in two 13-bit halves; rb_otg_lo/hi take
+ * the span, so the field order is not assumed (rb_otg.h). */
+static inline uint32_t rb_pipe1_geom(const struct rb_pipe1_in *in, struct rb_pipe1_geom *g) {
+    const uint32_t htot = in->htot & RB_OTG_TOTAL_MASK;
+    const uint32_t vtot = in->vtot & RB_OTG_TOTAL_MASK;
+    const uint32_t hact = rb_otg_hi(in->hblank) - rb_otg_lo(in->hblank);
+    const uint32_t vact = rb_otg_hi(in->vblank) - rb_otg_lo(in->vblank);
+
+    g->hact = 0u; g->vact = 0u; g->viewport = 0u; g->pitch_m1 = 0u; g->measured = 0u;
+    if (!htot || !vtot) return RB_P1_W_NOTIMING;
+    if (!hact || !vact || hact >= htot || vact >= vtot) return RB_P1_W_NOTIMING;
+    if (hact > 0x3fffu || vact > 0x3fffu) return RB_P1_W_NOTIMING;
+    if (rb_otg_hi(in->hsync) == rb_otg_lo(in->hsync)) return RB_P1_W_NOTIMING;
+    if (rb_otg_hi(in->vsync) == rb_otg_lo(in->vsync)) return RB_P1_W_NOTIMING;
+
+    g->hact = hact;
+    g->vact = vact;
+    g->viewport = (vact << 16) | hact;
+    g->pitch_m1 = hact - 1u;
+    g->measured = (hact == RB_PIPE1_MEAS_W && vact == RB_PIPE1_MEAS_H) ? 1u : 0u;
+    return RB_P1_OK;
+}
+
+/* The whole gate, in order. g is filled whenever the timing parsed. */
+static inline uint32_t rb_pipe1_preflight(const struct rb_pipe1_in *in, struct rb_pipe1_geom *g) {
+    uint32_t why;
+    if (!in->armed) return RB_P1_W_DISARMED;
+    if (!in->live) return RB_P1_W_NOLIVE;
+    if (!in->enc_ok) return RB_P1_W_NOENC;
+    if (!rb_pipe1_otg_on(in->otg_ctrl)) return RB_P1_W_NOMONITOR;
+    why = rb_pipe1_geom(in, g);
+    if (why != RB_P1_OK) return why;
+    if (!g->measured) return RB_P1_W_NOMEASURED;
+    if (in->hubp1_vp != 0u && in->hubp1_vp != g->viewport) return RB_P1_W_BUSY;
+    return RB_P1_OK;
+}
+
+/* 1 when the bring-up stage has to run: pipe 1 has no viewport or no DET1 buffer.
+ * A pipe that already shows our viewport with DET1 set is left alone (no write). */
+static inline uint32_t rb_pipe1_stage1_needed(const struct rb_pipe1_in *in) {
+    return (in->hubp1_vp == 0u || in->det1 == 0u) ? 1u : 0u;
+}
+
+#define RB_P1_PUT(d, v) do { if (n >= cap) return 0u; \
+                             o[n].dw = (d); o[n].val = (v); n++; } while (0)
+
+/* The bring-up writes, in order (pipe1_up.sh steps 1..4, plane2.sh for the rest).
+ * Returns the count; 0 when the mode is not the measured one (refused, not scaled).
+ * The HUBP1_CNTL pair is written twice on purpose: the second value is the final one
+ * (journal 3bnd-bv). The MPC_OUT1 value is the later step-4 one, 0x4001 (plane2.sh
+ * wrote 0x000b9001 first and step 4 overwrote it). */
+static inline uint32_t rb_pipe1_plan_stage1(const struct rb_pipe1_geom *g,
+                                            struct rb_pipe1_w *o, uint32_t cap) {
+    uint32_t n = 0u;
+    if (!g->measured) return 0u;
+    RB_P1_PUT(RB_P1_DET1, 3u);
+    RB_P1_PUT(0x4326u, 1u);          RB_P1_PUT(0x4328u, 1u);
+    RB_P1_PUT(0x4329u, 0x01110111u); RB_P1_PUT(0x432bu, 0x01000000u);
+    RB_P1_PUT(0x432fu, 0x01000000u); RB_P1_PUT(0x4337u, 0x100u);
+    RB_P1_PUT(0x433au, 0x01040604u); RB_P1_PUT(0x433bu, 0x001902e9u);
+    RB_P1_PUT(0x3b90u, 0x700001u);   RB_P1_PUT(0x42f0u, 0x70000010u);
+    RB_P1_PUT(0x3bd1u, 0x3d0000u);   RB_P1_PUT(0x3bd2u, 0x3d07ffu);
+    RB_P1_PUT(RB_P1_HUBP1_PITCH, g->pitch_m1);
+    RB_P1_PUT(RB_P1_HUBP1_VP, g->viewport);
+    RB_P1_PUT(0x433du, g->viewport); RB_P1_PUT(0x433eu, g->viewport);
+    RB_P1_PUT(0x3b8du, 0x055d0300u); RB_P1_PUT(0x42fbu, 0x24000000u);
+    RB_P1_PUT(0x3b8fu, 0x84001011u); RB_P1_PUT(0x3b8fu, 0x1010u);
+    RB_P1_PUT(0x9023u, 0xffff0461u); RB_P1_PUT(0x9584u, 0x4001u);
+    RB_P1_PUT(0x39eeu, 0x82e90000u); RB_P1_PUT(0x4d6eu, 0x40u);
+    RB_P1_PUT(0x9022u, 1u);          RB_P1_PUT(RB_P1_MPCC1_TOP, 1u);
+    return n;
+}
+#undef RB_P1_PUT
+
+/* Is this address a surface pipe 1 can scan? Refuses rather than guesses. The frame
+ * is hact x vact x 4 bytes, linear, from lo. hi must equal the carve-out high dword
+ * the kext reads from pipe 0 (RB_P1_HUBP0_HI): same aperture, same carve-out. */
+static inline uint32_t rb_pipe1_addr_check(uint32_t lo, uint32_t hi, uint32_t carve_hi,
+                                           const struct rb_pipe1_geom *g) {
+    uint64_t size, end;
+    if (!g->measured) return RB_P1_A_NONE;
+    if (lo == 0u || hi == 0u) return RB_P1_A_ZERO;
+    if ((lo & (RB_PIPE1_ALIGN - 1u)) != 0u) return RB_P1_A_ALIGN;
+    if (carve_hi == 0u || hi != carve_hi) return RB_P1_A_HI;
+    size = (uint64_t)g->hact * RB_PIPE1_BPP * (uint64_t)g->vact;
+    end = (uint64_t)lo + size;
+    if (lo >= RB_PIPE1_VRAM_END || end > RB_PIPE1_VRAM_END) return RB_P1_A_RANGE;
+    return RB_P1_A_OK;
+}
+
+/* 1 when the surface must be written now: the source address passed the check and
+ * differs from what HUBP1 holds. A failed check never writes. */
+static inline uint32_t rb_pipe1_follow(uint32_t addr_code, uint32_t lo, uint32_t hi,
+                                       uint32_t cur_lo, uint32_t cur_hi) {
+    if (addr_code != RB_P1_A_OK) return 0u;
+    return (lo != cur_lo || hi != cur_hi) ? 1u : 0u;
+}
+
+/* The surface writes: high dword first, then low (the pipe1_up.sh order). The MPCC1
+ * top select is added once, on the first surface write, as in pipe1_up.sh step 7. */
+static inline uint32_t rb_pipe1_plan_surface(uint32_t lo, uint32_t hi, uint32_t first,
+                                             struct rb_pipe1_w *o, uint32_t cap) {
+    uint32_t n = 0u;
+    if (cap < 3u) return 0u;
+    o[n].dw = RB_P1_HUBP1_HI; o[n].val = hi; n++;
+    o[n].dw = RB_P1_HUBP1_LO; o[n].val = lo; n++;
+    if (first) { o[n].dw = RB_P1_MPCC1_TOP; o[n].val = 1u; n++; }
+    return n;
+}
+
+/* Only the readbacks that are exact are verified. The rest are published (rule 20)
+ * and not checked: HUBP1_CNTL and DET1 read back with other bits set (0x303, 0xf1012). */
+static inline int rb_pipe1_exact(uint32_t dw) {
+    return dw == RB_P1_HUBP1_VP || dw == RB_P1_HUBP1_PITCH ||
+           dw == RB_P1_HUBP1_LO || dw == RB_P1_HUBP1_HI;
+}
+
+#endif /* RB_PIPE1_H */

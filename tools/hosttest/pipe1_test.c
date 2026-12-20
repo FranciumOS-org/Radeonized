@@ -1,0 +1,255 @@
+/* pipe1_test.c: 3bnd-dh - the -rbgpupipe1 decision logic (src/common/rb_pipe1.h).
+ *
+ * Every guard has a case in which that guard is the only one failing, so a break of
+ * that guard flips exactly that case (rule 48). The OTG1 timing below is SYNTHETIC
+ * (1280x720 and 1920x1080 blanking built from the porch arithmetic, not read from this
+ * chip); the 1920x1080 numbers are the panel's measured ones (rb_otg.h), the 1280x720
+ * viewport word 0x02d00500 is measured (journal 3bnd-de). */
+#include <stdio.h>
+#include <stdint.h>
+
+#include "../../src/common/rb_pipe1.h"
+
+static int fails;
+static void ck(int cond, const char *what) {
+    if (!cond) { printf("FAIL pipe1: %s\n", what); fails++; }
+}
+
+/* 1280x720 at 60 Hz, synthetic: htot 1650, blank 110..1390, sync 0..40;
+ * vtot 750, blank 30..750, sync 0..5. */
+static void in_1280(struct rb_pipe1_in *in) {
+    in->armed = 1; in->live = 1; in->enc_ok = 1;
+    in->otg_ctrl = 0x00011201u;
+    in->htot = 1650u;  in->hblank = (1390u << 16) | 110u;  in->hsync = (40u << 16) | 0u;
+    in->vtot = 750u;   in->vblank = (750u << 16) | 30u;    in->vsync = (5u << 16) | 0u;
+    in->hubp1_vp = 0u; in->det1 = 0u;
+}
+
+/* 1920x1080: the panel's measured timing (rb_otg.h, 2106 x 1129). */
+static void in_1920(struct rb_pipe1_in *in) {
+    in_1280(in);
+    in->htot = 2106u;  in->hblank = (2047u << 16) | 127u;  in->hsync = (60u << 16) | 0u;
+    in->vtot = 1129u;  in->vblank = (1100u << 16) | 20u;   in->vsync = (5u << 16) | 0u;
+}
+
+static void case_geom_measured(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in);
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_OK, "geom: 1280x720 timing parses");
+    ck(g.hact == 1280u && g.vact == 720u, "geom: active size 1280x720");
+    ck(g.viewport == 0x02d00500u, "geom: viewport word is 0x02d00500 (height<<16|width)");
+    ck(g.pitch_m1 == 0x4ffu, "geom: pitch word is width-1 (0x4ff)");
+    ck(g.measured == 1u, "geom: 1280x720 is the measured mode");
+}
+
+static void case_geom_other(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1920(&in);
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_OK, "geom: 1920x1080 timing parses");
+    ck(g.hact == 1920u && g.vact == 1080u, "geom: 1920x1080 active size");
+    ck(g.viewport == 0x04380780u, "geom: 1920x1080 viewport word");
+    ck(g.measured == 0u, "geom: 1920x1080 is NOT the measured mode");
+}
+
+static void case_geom_notiming(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in); in.htot = 0u;
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_W_NOTIMING, "guard htot: zero total refuses");
+    in_1280(&in); in.vtot = 0u;
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_W_NOTIMING, "guard vtot: zero total refuses");
+    in_1280(&in); in.hblank = (110u << 16) | 110u;
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_W_NOTIMING, "guard hact: empty active refuses");
+    in_1280(&in); in.htot = 1200u;
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_W_NOTIMING, "guard hact<htot: active >= total refuses");
+    in_1280(&in); in.vsync = (5u << 16) | 5u;
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_W_NOTIMING, "guard vsync: zero sync width refuses");
+    in_1280(&in); in.hsync = (40u << 16) | 40u;
+    ck(rb_pipe1_geom(&in, &g) == RB_P1_W_NOTIMING, "guard hsync: zero sync width refuses");
+}
+
+static void case_pre_order(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in); in.armed = 0;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_DISARMED, "guard armed: unarmed refuses");
+    in_1280(&in); in.live = 0;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOLIVE, "guard live: no live self refuses");
+    in_1280(&in); in.enc_ok = 0;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOENC, "guard enc: unknown encoding refuses");
+}
+
+static void case_pre_monitor(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in); in.otg_ctrl = 0u;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMONITOR, "guard monitor: OTG1 control 0 refuses");
+    in_1280(&in); in.otg_ctrl = RB_OTG_OFF_VALUE;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMONITOR, "guard monitor: off value 0x300 refuses");
+    in_1280(&in); in.otg_ctrl = 0x00011200u;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMONITOR, "guard monitor: master enable clear refuses");
+}
+
+static void case_pre_measured(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1920(&in);
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMEASURED, "guard measured: 1920x1080 refuses");
+}
+
+static void case_pre_busy(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in); in.hubp1_vp = 0x02d00400u;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_BUSY, "guard busy: foreign viewport refuses");
+    in_1280(&in); in.hubp1_vp = 0x02d00500u;
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_OK, "guard busy: our own viewport is not busy");
+}
+
+static void case_pre_ok(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in);
+    ck(rb_pipe1_preflight(&in, &g) == RB_P1_OK, "preflight: a clean 1280x720 pipe 1 runs");
+}
+
+static void case_stage1_needed(void) {
+    struct rb_pipe1_in in;
+    in_1280(&in);
+    ck(rb_pipe1_stage1_needed(&in) == 1u, "stage1: unprogrammed pipe needs the bring-up");
+    in_1280(&in); in.hubp1_vp = 0x02d00500u; in.det1 = 0x303u;
+    ck(rb_pipe1_stage1_needed(&in) == 0u, "stage1: programmed pipe (boot 740 state) is not rewritten");
+    in_1280(&in); in.hubp1_vp = 0x02d00500u; in.det1 = 0u;
+    ck(rb_pipe1_stage1_needed(&in) == 1u, "stage1: DET1 off still needs the bring-up");
+}
+
+static void case_plan_stage1(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    struct rb_pipe1_w w[RB_PIPE1_MAX];
+    uint32_t n, i, saw_pitch = 0u, saw_vp = 0u, saw_det = 0u, bad = 0u;
+    in_1280(&in);
+    rb_pipe1_geom(&in, &g);
+    n = rb_pipe1_plan_stage1(&g, w, RB_PIPE1_MAX);
+    ck(n >= 20u && n <= RB_PIPE1_MAX, "plan: stage 1 has the recipe's writes");
+    for (i = 0u; i < n; i++) {
+        if (!rb_pipe1_dw_ok(w[i].dw)) bad++;
+        if (w[i].dw == RB_P1_HUBP1_PITCH && w[i].val == 0x4ffu) saw_pitch++;
+        if (w[i].dw == RB_P1_HUBP1_VP && w[i].val == 0x02d00500u) saw_vp++;
+        if (w[i].dw == RB_P1_DET1 && w[i].val == 3u) saw_det++;
+    }
+    ck(bad == 0u, "plan: every stage 1 dword is in the pipe-1 table");
+    ck(saw_pitch == 1u, "plan: pitch word derived from OTG1 (0x4ff)");
+    ck(saw_vp == 1u, "plan: viewport word derived from OTG1 (0x02d00500)");
+    ck(saw_det == 1u, "plan: DET1 is the recipe value 3");
+    for (i = 0u; i < n; i++) {
+        if (w[i].dw == RB_P1_HUBP1_LO || w[i].dw == RB_P1_HUBP1_HI)
+            bad++;   /* the address is never a stage 1 write */
+    }
+    ck(bad == 0u, "plan: stage 1 never writes the surface address");
+    ck(rb_pipe1_plan_stage1(&g, w, 5u) == 0u, "plan: a short buffer writes nothing");
+}
+
+static void case_plan_unmeasured(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    struct rb_pipe1_w w[RB_PIPE1_MAX];
+    in_1920(&in);
+    rb_pipe1_geom(&in, &g);
+    ck(rb_pipe1_plan_stage1(&g, w, RB_PIPE1_MAX) == 0u,
+       "guard plan measured: 1920x1080 plans no bring-up writes");
+}
+
+static void case_dw_table(void) {
+    uint32_t i;
+    /* Pipe 0 never: the HUBP0 block (0x3a80..0x3b00), its address pair, DET0, and the
+     * OTG0 block (0x4fea..0x5062, panel-walled) are all refused. */
+    ck(!rb_pipe1_dw_ok(0x3aca) && !rb_pipe1_dw_ok(0x3acb), "guard pipe0: HUBP0 address pair refused");
+    ck(!rb_pipe1_dw_ok(0x3a86) && !rb_pipe1_dw_ok(0x3a8d), "guard pipe0: HUBP0 block refused");
+    ck(!rb_pipe1_dw_ok(0x398c), "guard pipe0: DET0 refused");
+    ck(!rb_pipe1_dw_ok(0x4fea) && !rb_pipe1_dw_ok(0x5062), "guard pipe0: OTG0 block refused");
+    ck(!rb_pipe1_dw_ok(0x5081), "guard read-only: OTG1 control is not a write dword");
+    ck(!rb_pipe1_dw_ok(0x3ba9) && !rb_pipe1_dw_ok(0x0), "guard table: unlisted dword refused");
+    for (i = 0u; i < (uint32_t)RB_PIPE1_DW_N; i++) {
+        const uint32_t d = rb_pipe1_dws[i];
+        ck(!(d >= 0x3a80u && d < 0x3b00u), "table: no pipe-0 HUBP dword in the pipe-1 table");
+        ck(d != 0x3acbu && d != 0x3acau, "table: pipe-0 address dword absent");
+    }
+}
+
+static void case_addr(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in); rb_pipe1_geom(&in, &g);
+    ck(rb_pipe1_addr_check(0x13fc0000u, 0xf4u, 0xf4u, &g) == RB_P1_A_OK,
+       "addr: measured desktop address passes");
+    ck(0x13fc0000u + 1280u * 4u * 720u == 0x14344000u,
+       "addr: the second buffer is one frame later (0x384000)");
+    ck(rb_pipe1_addr_check(0u, 0xf4u, 0xf4u, &g) == RB_P1_A_ZERO, "guard zero(lo): refused");
+    ck(rb_pipe1_addr_check(0x13fc0000u, 0u, 0xf4u, &g) == RB_P1_A_ZERO, "guard zero(hi): refused");
+    ck(rb_pipe1_addr_check(0x13fc0010u, 0xf4u, 0xf4u, &g) == RB_P1_A_ALIGN,
+       "guard align: unaligned base refused");
+    ck(rb_pipe1_addr_check(0x13fc0000u, 0xf5u, 0xf4u, &g) == RB_P1_A_HI,
+       "guard hi: high dword off the carve-out refused");
+    ck(rb_pipe1_addr_check(0x13fc0000u, 0xf4u, 0u, &g) == RB_P1_A_HI,
+       "guard hi: no carve-out high read refuses");
+    ck(rb_pipe1_addr_check(0x1fff0000u, 0xf4u, 0xf4u, &g) == RB_P1_A_RANGE,
+       "guard range: frame past the 512 MB carve-out refused");
+    ck(rb_pipe1_addr_check(0x1ec00000u, 0xf4u, 0xf4u, &g) == RB_P1_A_OK,
+       "addr: a frame that fits passes");
+    in_1920(&in); rb_pipe1_geom(&in, &g);
+    ck(rb_pipe1_addr_check(0x13fc0000u, 0xf4u, 0xf4u, &g) == RB_P1_A_NONE,
+       "guard measured(addr): unmeasured mode never passes an address");
+}
+
+static void case_follow(void) {
+    ck(rb_pipe1_follow(RB_P1_A_NONE, 0x13fc0000u, 0xf4u, 0u, 0u) == 0u,
+       "guard source: no source never writes");
+    ck(rb_pipe1_follow(RB_P1_A_RANGE, 0x13fc0000u, 0xf4u, 0u, 0u) == 0u,
+       "guard source: a failed check never writes");
+    ck(rb_pipe1_follow(RB_P1_A_OK, 0x13fc0000u, 0xf4u, 0x13fc0000u, 0xf4u) == 0u,
+       "follow: the same address is not rewritten");
+    ck(rb_pipe1_follow(RB_P1_A_OK, 0x14344000u, 0xf4u, 0x13fc0000u, 0xf4u) == 1u,
+       "follow: a new buffer is followed");
+}
+
+static void case_surface_plan(void) {
+    struct rb_pipe1_w w[4];
+    uint32_t n;
+    n = rb_pipe1_plan_surface(0x13fc0000u, 0xf4u, 1u, w, 4u);
+    ck(n == 3u, "surface: first write is address pair plus MPCC top");
+    ck(w[0].dw == RB_P1_HUBP1_HI && w[0].val == 0xf4u, "surface: high dword first");
+    ck(w[1].dw == RB_P1_HUBP1_LO && w[1].val == 0x13fc0000u, "surface: then the low dword");
+    ck(w[2].dw == RB_P1_MPCC1_TOP && w[2].val == 1u, "surface: MPCC1 top select on the first write");
+    n = rb_pipe1_plan_surface(0x14344000u, 0xf4u, 0u, w, 4u);
+    ck(n == 2u, "surface: later writes are the address pair only");
+    ck(rb_pipe1_plan_surface(0x13fc0000u, 0xf4u, 1u, w, 2u) == 0u,
+       "surface: a short buffer writes nothing");
+}
+
+static void case_exact(void) {
+    ck(rb_pipe1_exact(RB_P1_HUBP1_VP) && rb_pipe1_exact(RB_P1_HUBP1_PITCH) &&
+       rb_pipe1_exact(RB_P1_HUBP1_LO) && rb_pipe1_exact(RB_P1_HUBP1_HI),
+       "exact: viewport, pitch and address are verified on readback");
+    ck(!rb_pipe1_exact(RB_P1_DET1) && !rb_pipe1_exact(0x3b8fu),
+       "exact: DET1 and HUBP1_CNTL are published, not verified");
+}
+
+static void case_codes(void) {
+    ck(RB_P1_OK == 0 && RB_P1_W_BUSY == 7, "codes: why values as recorded");
+    ck(RB_P1_A_OK == 0 && RB_P1_A_RANGE == 5, "codes: addr values as recorded");
+}
+
+int pipe1_tests(void) {
+    int before = fails;
+    case_geom_measured();
+    case_geom_other();
+    case_geom_notiming();
+    case_pre_order();
+    case_pre_monitor();
+    case_pre_measured();
+    case_pre_busy();
+    case_pre_ok();
+    case_stage1_needed();
+    case_plan_stage1();
+    case_plan_unmeasured();
+    case_dw_table();
+    case_addr();
+    case_follow();
+    case_surface_plan();
+    case_exact();
+    case_codes();
+    if (fails == before) { printf("pipe1: ok\n"); }
+    return fails - before;
+}

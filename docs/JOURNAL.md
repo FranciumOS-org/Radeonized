@@ -77713,3 +77713,35 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 
 - One run: surfaces 0x13fc0000 and 0x14344000 (adjacent, 0x384000 = one 1280x720x4 frame apart), HUBP1 set to the first; user observed the MSI own desktop (mirror shown first, during the search).
 - Before it: two boots (22:36, 22:37) stopped about 10 s into the log, no panic report; cause unknown. n=2 failed, 1 good.
+
+## 3bnd-dh (2026-12-19, boot 740, live; no load, no install, no reboot, no MMIO write): -rbgpupipe1 built; the surface source is NOT established
+
+**Part 1: where the MSI's surface address comes from. NOT ESTABLISHED.** `sudo -n true` succeeded this session. Read-only DTrace of WindowServer (pid 204, `dtrace -p`, 4 s and 5 s windows, no probe writes; `tools/pipe1_src.d`). Measured:
+- Display-pipe work is on connection 0x1312b only. Its struct calls (selector 8, 280-byte input) come from IOAccelDisplayPipeTransactionEnd, via IOPresentmentDisplayPipe::IOPresentmentEnd and CoreDisplay::DisplayPipe::Commit. About 24 per second. Every one carries 1920x1080 (word 6 = 0x4487000044f00000): the laptop, pipe 0. Word 2 is a counter (0x100005040 and up, +1 each call), word 4 a slot word (2, 1 and 0xc seen; meaning not established).
+- The other connections in the same window: 0x3a07 and 0x13593 are IOFBGetAttributeForFramebuffer (content protection, selector 12, one scalar 0x68646373); 0x1dafb is command-queue submission (selector 1); 0x12403 is the Metal shared-event query (selector 0x3d). None carries a display-pipe transaction.
+- So no IOKit call on any connection names the MSI's surface in the sampled windows. Inference, not measured: WindowServer draws the MSI's desktop into its IOSurface and no present call ever names it. The scan of pipe 1 is a DCN-side fact only.
+- The address is not in ioreg (3bnd-df), and RBFlipRaw covers pipe 0 only. Rejected as the source: pipe 0's surface, DAL's 0x1_08380000, the unused 0x148xxxxx buffer.
+- What it has to be: the physical VRAM address of an IOAccelerator resource (the IOSurface's backing). Only the kernel can read that. The journal 3bnd-df recorder spec still stands: route IOAccelSharedUserClient2::new_resource (or the IOAccelResource2 init it calls), record resource ID and physical segment for 1280x720 ARGB2101010, pitch 5120, and compare with 0x13fc0000. NOT built: IOAcceleratorFamily2 is not extracted under build/re, and the route needs disassembly (rules 1..7).
+
+**Part 2: -rbgpupipe1 (built, opt-in, behind `-rbgpudalpipe`, not stock).**
+- Pure logic: `src/common/rb_pipe1.h`. Kext: `rbgpu_pipe1_refresh` in `src/plugin/kern_start.cpp`, called from `RembrandtGPUPeer::performRefreshDiag` right after `rbgpu_pub_run()` (refresh thread only; no hook calls it; pipe 0 is in no table).
+- Gate, in order: armed; live DAL self; accessor encoding known; OTG1 on (control has bit 0 and is not 0x300); OTG1 timing sane (active size from the blanking halves, sync non-zero, totals above active); active size is the measured 1280x720; HUBP1 viewport is 0 or our own value (else BUSY).
+- Derived from OTG1: active size, viewport word (vact<<16 | hact, 1280x720 gives 0x02d00500), pitch word (hact-1, 0x4ff).
+- Stage 1 (only if HUBP1 viewport or DET1 is 0): 28 writes, all in `rb_pipe1_dws`. Recipe values from logs/plane2.sh and pipe1_up.sh steps 2 to 4 and 7. NOT derived, and only written for the measured mode: DET1, the DSCL1 words, VTG1, DPG1, MPCC1 words, CNVC and HUBP1 request/control words. Their field layouts are in dcn_3_1_2_sh_mask.h, which the repo does not carry (rb_hubp.h records the same limit). Step 5 (DIG2 stream) is not written: under -rbgpudalpipe the DAL owns the link.
+- Stage 2 (surface): HUBP1 high then low, then MPCC1 top select once. Only from a source that passes the check (non-zero, 4 KB aligned, high dword equal to pipe 0's high dword 0x3acb read-only, frame below 512 MB). `rbgpu_pipe1_source` returns NONE, so this never runs.
+- Boot 740 state (live): HUBP1 viewport 0x02d00500, DET1 0x303. The bring-up would adopt it and write nothing (p1_adopt 1, p1_stage 1). Not run: no load, no reboot.
+- Diag: `pipe1_armed`, `p1_why` (0 ok, 1 disarmed, 2 no live, 3 no enc, 4 monitor off, 5 timing, 6 not measured, 7 busy), `p1_ctrl`, `p1_vp`, `p1_det1`, `p1_hact`, `p1_vact`, `p1_stage` (0 none, 1 bring-up, 2 surface, 3 refused), `p1_adopt`, `p1_writes`, `p1_refuse` (must stay 0), `p1_mism` (exact readbacks off), `p1_src_lo/hi`, `p1_code`.
+
+**Verification.**
+- `make hosttest`: `pipe1: ok` (tools/hosttest/pipe1_test.c, 17 case groups). The three pre-existing failures are unrelated and were there before (smu13, dpdto, dcio: tests/data/rembrandt-680m-*.bin missing).
+- Break-it, one per guard (mutants of rb_pipe1.h built against the same test; each row is the number of FAIL lines):
+  armed 1, live 1, enc 1, monitor 3, measured (preflight) 1, busy 1, measured (plan) 1, pipe-1 dword table (always accept) 6, align 1, carve-out high 2, range 1, zero 2, source code 2, follow-differs 1, hsync width 1, stage-1-needed 1, surface high-first 2, pipe-0 address in table 3 (`0x3aca`).
+  FIRES NOTHING: (a) the `htot == 0 || vtot == 0` guard, because `hact >= htot` already refuses zero totals (redundant; kept as documentation); (b) the `ctrl != 0x300` term, because bit 0 of 0x300 is clear, so the master-enable test refuses it first (redundant; kept).
+- `make plugin`: rc 0. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0; no new undefined symbols (the code calls only existing DAL accessors).
+
+**Read-only recorder (the part that settles Part 1 from the WindowServer side).** `tools/pipe1_src.d`, run as `sudo dtrace -q -p <WindowServer pid> -s tools/pipe1_src.d`. Five seconds on boot 740: 121 transactions on 1312b, all 1920x1080; none 1280x720. A line `MSI-SIZED flip` appears only if WindowServer ever flips to the MSI.
+
+**Open, in order.**
+1. Surface source: the kernel recorder described under Part 1. Until it exists, `-rbgpupipe1` brings pipe 1 up at most and never points HUBP1 at the desktop.
+2. First armed boot with `-rbgpudalpipe -rbgpupipe1` (cable in at boot): expect p1_why 0, p1_adopt 1 on a programmed pipe, p1_writes 0. On an unprogrammed pipe expect stage 1 writes and p1_mism 0. Read `p1_refuse` first: it must be 0.
+3. Whether the MSI desktop shows with `-rbgpupipe1` alone is not expected: stage 2 needs the source.

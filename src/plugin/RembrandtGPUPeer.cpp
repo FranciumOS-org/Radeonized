@@ -21,6 +21,7 @@
 #include "rb_pend.h"     /* 3bnd-af: hook-safe diag and log staging */
 #include <libkern/OSAtomic.h>   /* 3bnd-af: OSBitOrAtomic, OSBitAndAtomic */
 extern void rbgpu_pub_run(void);   /* 3bnd-af: kern_start.cpp, refresh thread */
+extern void rbgpu_pipe1_refresh(void);   /* 3bnd-dh: kern_start.cpp, -rbgpupipe1, refresh thread */
 
 // 2xx: the one-time migration off the pre-2xw consume-by-overwrite values.
 // Defined with the rest of the arming gate, far below; called from start()
@@ -3903,6 +3904,8 @@ void RembrandtGPUPeer::performRefreshDiag() {
 
     /* 3bnd-af: the blob publishers that DAL hooks requested, on this thread. */
     rbgpu_pub_run();
+    /* 3bnd-dh: -rbgpupipe1, the pipe-1 bring-up and surface follow. Refresh thread only. */
+    rbgpu_pipe1_refresh();
     /* 2zd: BEFORE the drain and the snapshot, so anything these publish is in the
      * table this refresh writes out. Diag sets here only queue; see rbgpu_pend_drain. */
     rbgpu_retire_publish_2zd();

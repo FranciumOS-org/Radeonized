@@ -52,6 +52,7 @@
 #include "rb_wrangler.h"  /* 3bnd-ck: AppleGPUWrangler reply recorder (RBWrangler), pure logic */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
 #include "rb_vramdump.h" /* 3bnd-bz: -rbgpudalpoke, read-only VRAM dump (RBVramRead) */
+#include "rb_pipe1.h"    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_novsc.h"     /* 3bnd-bs: -rbgpudalnovsc, DP1..3 MSA_MISC bit 0x40 cleared (VSC SDP colorimetry) */
@@ -15329,6 +15330,130 @@ bool rbgpu_vram_dial(uint64_t arg) {
     return v == RB_VRAMDUMP_OK;
 }
 
+/* 3bnd-dh: -rbgpupipe1, the pipe-1 bring-up and the HUBP1 surface follow. The decision is
+ * pure (src/common/rb_pipe1.h). This part reads the live registers through the DAL's
+ * original accessors on the live self, as the pipe snapshot and the poke dial do, and
+ * makes only the writes rb_pipe1_dw_ok accepts. It runs on the refresh thread only
+ * (RembrandtGPUPeer::performRefreshDiag, after rbgpu_pub_run), never from a DAL hook
+ * (3bnd-af). Pipe 0 is in no table, so it is never written. Stage: 0 nothing, 1 the
+ * bring-up is in (written, or adopted because pipe 1 already shows our viewport), 2 the
+ * surface follows a source, 3 a write was refused and everything stops. */
+static bool     g_pipe1_armed   = false;
+static uint32_t g_pipe1_stage   = 0u;
+static uint32_t g_pipe1_adopted = 0u;
+static uint32_t g_pipe1_writes  = 0u;   /* accepted writes, all stages             */
+static uint32_t g_pipe1_refused = 0u;   /* writes the dword table refused (stays 0) */
+static uint32_t g_pipe1_mism    = 0u;   /* exact readbacks that did not match      */
+static uint32_t g_pipe1_src_lo  = 0u;   /* last surface address the follow wrote   */
+static uint32_t g_pipe1_src_hi  = 0u;
+
+/* The surface source. NONE is established yet (journal 3bnd-dh), so this returns 0 and
+ * the surface stage never runs. tools/pipe1_src.d is the read-only recorder that settles
+ * which kernel object carries the address; the kernel side of it is not built. */
+static int rbgpu_pipe1_source(uint32_t *lo, uint32_t *hi) {
+    (void)lo;
+    (void)hi;
+    return 0;
+}
+
+static uint32_t rbgpu_p1_rd(uint32_t dw) {
+    return orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
+}
+
+static bool rbgpu_p1_wr(uint32_t dw, uint32_t val) {
+    if (!rb_pipe1_dw_ok(dw)) {
+        g_pipe1_refused++;
+        return false;
+    }
+    orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(dw, g_dal_enc), val);
+    g_pipe1_writes++;
+    if (rb_pipe1_exact(dw) && rbgpu_p1_rd(dw) != val)
+        g_pipe1_mism++;
+    return true;
+}
+
+void rbgpu_pipe1_refresh(void) {
+    struct rb_pipe1_in in;
+    struct rb_pipe1_geom g;
+    struct rb_pipe1_w plan[RB_PIPE1_MAX];
+    uint32_t why, n, i, ok, lo = 0u, hi = 0u, code = RB_P1_A_NONE, cur_lo, cur_hi;
+    if (!g_pipe1_armed)
+        return;
+    in.armed = 1u;
+    in.live = (rbgpu_dmub_self_live() && orig_dal_w2_2ph != nullptr) ? 1u : 0u;
+    in.enc_ok = (g_dal_enc != 0u) ? 1u : 0u;
+    in.otg_ctrl = 0u; in.htot = 0u; in.hblank = 0u; in.hsync = 0u;
+    in.vtot = 0u; in.vblank = 0u; in.vsync = 0u; in.hubp1_vp = 0u; in.det1 = 0u;
+    if (in.live && in.enc_ok) {
+        in.otg_ctrl = rbgpu_p1_rd(RB_P1_OTG_CTRL);
+        in.htot   = rbgpu_p1_rd(RB_P1_OTG_HTOT);
+        in.hblank = rbgpu_p1_rd(RB_P1_OTG_HBLANK);
+        in.hsync  = rbgpu_p1_rd(RB_P1_OTG_HSYNC);
+        in.vtot   = rbgpu_p1_rd(RB_P1_OTG_VTOT);
+        in.vblank = rbgpu_p1_rd(RB_P1_OTG_VBLANK);
+        in.vsync  = rbgpu_p1_rd(RB_P1_OTG_VSYNC);
+        in.hubp1_vp = rbgpu_p1_rd(RB_P1_HUBP1_VP);
+        in.det1   = rbgpu_p1_rd(RB_P1_DET1);
+    }
+    g.hact = 0u; g.vact = 0u; g.viewport = 0u; g.pitch_m1 = 0u; g.measured = 0u;
+    why = rb_pipe1_preflight(&in, &g);
+    rbgpu_diag_set_num("p1_why",    why);
+    rbgpu_diag_set_num("p1_ctrl",   in.otg_ctrl);
+    rbgpu_diag_set_num("p1_vp",     in.hubp1_vp);
+    rbgpu_diag_set_num("p1_det1",   in.det1);
+    rbgpu_diag_set_num("p1_hact",   g.hact);
+    rbgpu_diag_set_num("p1_vact",   g.vact);
+    rbgpu_diag_set_num("p1_stage",  g_pipe1_stage);
+    rbgpu_diag_set_num("p1_adopt",  g_pipe1_adopted);
+    rbgpu_diag_set_num("p1_writes", g_pipe1_writes);
+    rbgpu_diag_set_num("p1_refuse", g_pipe1_refused);
+    rbgpu_diag_set_num("p1_mism",   g_pipe1_mism);
+    if (why != RB_P1_OK || g_pipe1_stage == 3u)
+        return;
+
+    if (g_pipe1_stage == 0u) {
+        if (rb_pipe1_stage1_needed(&in)) {
+            n = rb_pipe1_plan_stage1(&g, plan, RB_PIPE1_MAX);
+            ok = (n != 0u) ? 1u : 0u;
+            for (i = 0u; i < n && ok; i++)
+                ok = rbgpu_p1_wr(plan[i].dw, plan[i].val) ? 1u : 0u;
+            g_pipe1_stage = ok ? 1u : 3u;
+        } else {
+            g_pipe1_adopted = 1u;
+            g_pipe1_stage = 1u;
+        }
+    }
+
+    if (g_pipe1_stage == 1u || g_pipe1_stage == 2u) {
+        if (rbgpu_pipe1_source(&lo, &hi)) {
+            code = rb_pipe1_addr_check(lo, hi, rbgpu_p1_rd(RB_P1_HUBP0_HI), &g);
+            cur_lo = rbgpu_p1_rd(RB_P1_HUBP1_LO);
+            cur_hi = rbgpu_p1_rd(RB_P1_HUBP1_HI);
+            if (rb_pipe1_follow(code, lo, hi, cur_lo, cur_hi)) {
+                n = rb_pipe1_plan_surface(lo, hi, g_pipe1_stage == 1u ? 1u : 0u, plan, RB_PIPE1_MAX);
+                ok = (n != 0u) ? 1u : 0u;
+                for (i = 0u; i < n && ok; i++)
+                    ok = rbgpu_p1_wr(plan[i].dw, plan[i].val) ? 1u : 0u;
+                if (ok) {
+                    g_pipe1_stage = 2u;
+                    g_pipe1_src_lo = lo;
+                    g_pipe1_src_hi = hi;
+                } else {
+                    g_pipe1_stage = 3u;
+                }
+            }
+        }
+    }
+    rbgpu_diag_set_num("p1_stage",  g_pipe1_stage);
+    rbgpu_diag_set_num("p1_adopt",  g_pipe1_adopted);
+    rbgpu_diag_set_num("p1_writes", g_pipe1_writes);
+    rbgpu_diag_set_num("p1_refuse", g_pipe1_refused);
+    rbgpu_diag_set_num("p1_mism",   g_pipe1_mism);
+    rbgpu_diag_set_num("p1_src_lo", g_pipe1_src_lo);
+    rbgpu_diag_set_num("p1_src_hi", g_pipe1_src_hi);
+    rbgpu_diag_set_num("p1_code",   code);
+}
+
 /* 3dlp: -rbgpudallinkpref, the DP link preference for EXTERNAL links. Pure logic
  * is in src/common/rb_dlpref.h. Two routes on stripped functions, found from the
  * named anchor by fixed deltas (A1), with the prologue bytes checked before any
@@ -17242,6 +17367,10 @@ void RGPU::init() {
     /* 3dpk: -rbgpudalpoke needs the pipe arm (above). Exact boot-arg match; not on a stock boot. */
     g_poke_armed = (checkKernelArgument("-rbgpudalpoke") && g_dal_pipe && !rbgpu_stock());
     rbgpu_diag_set_num("poke_armed", g_poke_armed ? 1u : 0u);
+    /* 3bnd-dh: -rbgpupipe1, the pipe-1 bring-up. Needs -rbgpudalpipe (pipe 1 in the DAL's set).
+     * Exact boot-arg match; never on a stock boot. Writes only on the refresh thread. */
+    g_pipe1_armed = (checkKernelArgument("-rbgpupipe1") && g_dal_pipe && !rbgpu_stock());
+    rbgpu_diag_set_num("pipe1_armed", g_pipe1_armed ? 1u : 0u);
     /* 3bnd-bz: the VRAM dump dial takes the MM_INDEX lock the walk uses. The walk and the
      * sampler run only under -rbgpudmubwin, so with the poke arm alone nothing else takes
      * this lock, and allocating it here is the only change. */
