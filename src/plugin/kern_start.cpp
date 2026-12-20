@@ -12100,20 +12100,39 @@ static void rbgpu_flipraw_publish(void) {
     rbgpu_diag_set_num("flipraw_nocopy", g_fr.nocopy);
 }
 
-/* 3bnd-cu: -rbgpudalbind, which framebuffer is framebufferIndex N (src/common/rb_pipelog.h).
- * RECORDING ONLY. The hook calls the original with the same four arguments and returns
- * its bool unchanged. It reads two getters on the framebuffer (the IORegistry entry ID
- * and the metaclass name), stages one call in g_pl, and asks for a publish. Nothing is
- * locked, allocated or logged under the hook. The route is armed by -rbgpudalbind and
- * disarmed by -rbgpunopipelog (and by rbgpu_stock()). The periodic pipe fields are NOT
- * read: their pipe object has no lifetime owner here (rb_pipelog.h). */
+/* 3bnd-cu / 3bnd-dc: the pipe records (src/common/rb_pipelog.h). RECORDING ONLY. Each hook
+ * calls the original with the same arguments and returns its value unchanged. It reads
+ * getters and one field (pipe+0x284, after init) and stages one call through
+ * rb_pipelog_offer(); then it requests a publish. Nothing is locked, allocated or logged
+ * under a hook. The route set is armed by -rbgpudalbind or -rbgputxlog and disarmed by
+ * -rbgpunopipelog (and by rbgpu_stock()). */
 typedef bool (*t_plInit)(void *self, void *accel, void *machine, void *fb, uint32_t index);
+typedef IOReturn (*t_plSetIdx)(void *self, uint32_t index, uint64_t *out);
+typedef bool (*t_plUcInit)(void *self, void *props, void *task);
+typedef bool (*t_plUcStart)(void *self, void *provider);
+typedef IOReturn (*t_plCaps)(void *self, uint8_t *buf, uint64_t *size);
 static t_plInit     orig_pipe_init_pl = nullptr;
-static rb_pipelog_t g_pl;                          /* zero until -rbgpudalbind arms */
+static t_plSetIdx   orig_pl_setidx    = nullptr;
+static t_plUcInit   orig_pl_ucinit    = nullptr;
+static t_plUcStart  orig_pl_ucstart   = nullptr;
+static t_plCaps     orig_pl_caps      = nullptr;
+static rb_pipelog_t g_pl;                          /* zero until armed */
+static uint32_t     g_pl_pub_noted = 0u;           /* refresh-thread only: last note's total */
+
+static void rbgpu_pl_offer(uint32_t kind, uint32_t index, uint32_t ret, int selfOk,
+                           uint32_t selfidx, int fbOk, uint64_t fbId, int clsOk, const char *cls) {
+    if (rb_pipelog_offer(&g_pl, kind, index, ret, selfOk, selfidx, fbOk, fbId, clsOk, cls))
+        rbgpu_pub_request(RB_PIPELOG_PUB_BIT);   /* the refresh publishes; never here */
+}
 
 static bool hooked_pipe_init_pl(void *self, void *accel, void *machine, void *fb,
                                 uint32_t index) {
     const bool ret = orig_pipe_init_pl(self, accel, machine, fb, index);
+    const int selfOk = rb_pipelog_ptr_ok(reinterpret_cast<uint64_t>(self), RB_FBSTUBS_HEAP_FLOOR);
+    uint32_t selfidx = 0u;
+    if (selfOk)
+        selfidx = *reinterpret_cast<const uint32_t *>(reinterpret_cast<const uint8_t *>(self) +
+                                                       RB_PIPELOG_OFF_FBIX);
     const int fbOk = rb_pipelog_ptr_ok(reinterpret_cast<uint64_t>(fb), RB_FBSTUBS_HEAP_FLOOR);
     uint64_t fbId = 0u;
     const char *cls = nullptr;
@@ -12126,13 +12145,37 @@ static bool hooked_pipe_init_pl(void *self, void *accel, void *machine, void *fb
             clsOk = rb_pipelog_ptr_ok(reinterpret_cast<uint64_t>(cls), RB_PIPELOG_KEXT_FLOOR);
         }
     }
-    if (rb_pipelog_offer(&g_pl, index, static_cast<uint32_t>(ret), fbOk, fbId, clsOk, cls))
-        rbgpu_pub_request(RB_PIPELOG_PUB_BIT);   /* the refresh publishes; never here */
+    rbgpu_pl_offer(RB_PIPELOG_K_INIT, index, ret ? 1u : 0u, selfOk, selfidx, fbOk, fbId, clsOk, cls);
     return ret;
 }
 
-/* The refresh thread's publisher: the blob, then the counters and the first calls
- * as diag keys (so ioreg shows the answer without decoding the blob). */
+static IOReturn hooked_pl_setidx(void *self, uint32_t index, uint64_t *out) {
+    const IOReturn ret = orig_pl_setidx(self, index, out);
+    rbgpu_pl_offer(RB_PIPELOG_K_SETIDX, index, static_cast<uint32_t>(ret), 0, 0u, 0, 0u, 0, nullptr);
+    return ret;
+}
+
+static bool hooked_pl_ucinit(void *self, void *props, void *task) {
+    const bool ret = orig_pl_ucinit(self, props, task);
+    rbgpu_pl_offer(RB_PIPELOG_K_UCINIT, 0u, ret ? 1u : 0u, 0, 0u, 0, 0u, 0, nullptr);
+    return ret;
+}
+
+static bool hooked_pl_ucstart(void *self, void *provider) {
+    const bool ret = orig_pl_ucstart(self, provider);
+    rbgpu_pl_offer(RB_PIPELOG_K_UCSTART, 0u, ret ? 1u : 0u, 0, 0u, 0, 0u, 0, nullptr);
+    return ret;
+}
+
+static IOReturn hooked_pl_caps(void *self, uint8_t *buf, uint64_t *size) {
+    const IOReturn ret = orig_pl_caps(self, buf, size);
+    rbgpu_pl_offer(RB_PIPELOG_K_CAPS, 0u, static_cast<uint32_t>(ret), 0, 0u, 0, 0u, 0, nullptr);
+    return ret;
+}
+
+/* The refresh thread's publisher: the blob, the counters and the first calls as diag keys
+ * (existing keys, no new ones), then at most RB_PIPELOG_NOTE_CAP NVRAM notes, each
+ * written only when a call has been recorded since the last one. */
 static void rbgpu_pipelog_publish(void) {
     static const char *const kIdx[RB_PIPELOG_DIAG_N] = { "pl0_idx", "pl1_idx", "pl2_idx", "pl3_idx" };
     static const char *const kRet[RB_PIPELOG_DIAG_N] = { "pl0_ret", "pl1_ret", "pl2_ret", "pl3_ret" };
@@ -12150,25 +12193,41 @@ static void rbgpu_pipelog_publish(void) {
         rbgpu_diag_set_num(kFb[k],  c->fb_id);
         rbgpu_diag_set_str(kCls[k], c->cls);
     }
+    if (rb_pipelog_note_due(&g_pl)) {
+        char note[RB_PIPELOG_NOTE_BYTES];
+        rb_pipelog_note(&g_pl, note, sizeof(note));
+        rbgpu_nvram_note("rbgpu-pipelog", note);       /* survives a hang: written before the hang */
+        rb_pipelog_note_mark(&g_pl);
+        g_pl_pub_noted = g_pl.noted;
+    }
 }
 
-/* Route IOAccelDisplayPipe::init (IOAcceleratorFamily2, 25G342). Armed only by
- * -rbgpudalbind; a refusal is a code (rule 14), published as pipelog_why. Solved by
- * hand (rule 4), prologue checked before the route (rule 2), one RouteRequest (rule 3). */
+/* Route the pipe records (25G342, IOAcceleratorFamily2). Five functions, one RouteRequest
+ * each (rule 3). Each is solved by hand (rule 4) and its entry bytes checked before the
+ * route (rule 2). All five or none: a refusal of any one leaves the set unrouted, and why
+ * says so. This is the set that 3bnd-dc needs to explain a kernel refusal of external pipes. */
+__attribute__((noinline))
 static void rbgpu_pipelog_apply(KernelPatcher &patcher, size_t id,
                                 mach_vm_address_t address, size_t size) {
-    static const char *const kInit =
-        "__ZN18IOAccelDisplayPipe4initEP22IOGraphicsAccelerator2P21IOAccelDisplayMachineP13IOFramebufferj";
-    const uint32_t arm = (rb_pipelog_armed(checkKernelArgument("-rbgpudalbind") ? 1 : 0,
-                                           checkKernelArgument("-rbgpunopipelog") ? 1 : 0)
-                          && !rbgpu_stock()) ? 1u : 0u;
+    static const char *const kNames[RB_PIPELOG_KINDS] = {
+        "__ZN18IOAccelDisplayPipe4initEP22IOGraphicsAccelerator2P21IOAccelDisplayMachineP13IOFramebufferj",
+        "__ZN29IOAccelDisplayPipeUserClient212setPipeIndexEjPy",
+        "__ZN29IOAccelDisplayPipeUserClient24initEP12OSDictionaryP4task",
+        "__ZN29IOAccelDisplayPipeUserClient25startEP9IOService",
+        "__ZN29IOAccelDisplayPipeUserClient219getCapabilitiesDataEPhPy",
+    };
+    const uint32_t arm = rb_pipelog_armed(checkKernelArgument("-rbgpudalbind") ? 1 : 0,
+                                          checkKernelArgument("-rbgputxlog") ? 1 : 0,
+                                          checkKernelArgument("-rbgpunopipelog") ? 1 : 0)
+                         && !rbgpu_stock() ? 1u : 0u;
     if (!arm) {
         rbgpu_diag_set_num("pipelog_armed", 0);
         rbgpu_diag_set_num("pipelog_why", RB_PIPELOG_WHY_DISARMED);
-        rbgpu_log("3bnd-cu: pipe index record NOT armed (needs -rbgpudalbind, no -rbgpunopipelog, not stock)");
+        rbgpu_log("3bnd-cu/dc: pipe records NOT armed (needs -rbgpudalbind or -rbgputxlog, no -rbgpunopipelog, not stock)");
         return;
     }
     rb_pipelog_init(&g_pl, 1u, 0u, RB_PIPELOG_WHY_REFUSED);
+    g_pl_pub_noted = 0u;
     rbgpu_diag_set_num("pipelog_armed",   1);
     rbgpu_diag_set_num("pipelog_routed",  0);
     rbgpu_diag_set_num("pipelog_why",     RB_PIPELOG_WHY_REFUSED);
@@ -12177,15 +12236,30 @@ static void rbgpu_pipelog_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("pipelog_dropped", 0);
 
     uint32_t why = RB_PIPELOG_WHY_REFUSED;
-    const mach_vm_address_t fn = patcher.solveSymbol(id, kInit, address, size);
-    if (!fn) {
-        patcher.clearError();
-    } else if (rb_dalbind_text_ok(static_cast<uint64_t>(fn)) &&
-               rb_pipelog_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)),
-                                      RB_PIPELOG_PRO_N)) {
-        KernelPatcher::RouteRequest rq(kInit, hooked_pipe_init_pl, orig_pipe_init_pl);
-        if (patcher.routeMultiple(id, &rq, 1, address, size)) {
+    uint32_t okMask = 0u;
+    mach_vm_address_t fn[RB_PIPELOG_KINDS];
+    for (uint32_t k = 0u; k < RB_PIPELOG_KINDS; k++) {
+        fn[k] = patcher.solveSymbol(id, kNames[k], address, size);
+        if (!fn[k]) {
+            patcher.clearError();
+            continue;
+        }
+        if (rb_dalbind_text_ok(static_cast<uint64_t>(fn[k])) &&
+            rb_pipelog_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn[k])),
+                                   RB_PIPELOG_PRO_N))
+            okMask |= 1u << k;
+    }
+    if (okMask == (1u << RB_PIPELOG_KINDS) - 1u) {
+        KernelPatcher::RouteRequest rq[RB_PIPELOG_KINDS] = {
+            KernelPatcher::RouteRequest(kNames[0], hooked_pipe_init_pl, orig_pipe_init_pl),
+            KernelPatcher::RouteRequest(kNames[1], hooked_pl_setidx,    orig_pl_setidx),
+            KernelPatcher::RouteRequest(kNames[2], hooked_pl_ucinit,    orig_pl_ucinit),
+            KernelPatcher::RouteRequest(kNames[3], hooked_pl_ucstart,   orig_pl_ucstart),
+            KernelPatcher::RouteRequest(kNames[4], hooked_pl_caps,      orig_pl_caps),
+        };
+        if (patcher.routeMultiple(id, rq, RB_PIPELOG_KINDS, address, size)) {
             why = RB_PIPELOG_WHY_OK;
+            g_pl.kinds = okMask;
         } else {
             patcher.clearError();
             why = RB_PIPELOG_WHY_ROUTE;
@@ -12195,8 +12269,8 @@ static void rbgpu_pipelog_apply(KernelPatcher &patcher, size_t id,
     g_pl.why = why;
     rbgpu_diag_set_num("pipelog_routed", g_pl.routed);
     rbgpu_diag_set_num("pipelog_why", why);
-    rbgpu_log("3bnd-cu: IOAccelDisplayPipe::init route %s (why %u)",
-              (why == RB_PIPELOG_WHY_OK) ? "ARMED" : "FAILED", why);
+    rbgpu_log("3bnd-cu/dc: pipe records (5 kinds) %s (why %u, ok mask 0x%x)",
+              (why == RB_PIPELOG_WHY_OK) ? "ARMED" : "FAILED", why, okMask);
 }
 
 /* 3bnd-db: -rbgputxlog, the per-transaction step recorder (src/common/rb_txlog.h).

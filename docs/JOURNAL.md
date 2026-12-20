@@ -77477,3 +77477,91 @@ blob). Gate 2's object at pipe+0x330 and the global at 0xbf1e1b0 are still unide
 
 **Next (user's decision):** one armed boot with `-rbgputxlog`; then `nvram rbgpu-txstuck` and `nvram rbgpu-txlog`, and
 `ioreg -rl -c RembrandtGPUPeer` for `RBTxLog` and `txlog_*`.
+
+## 3bnd-dc — boot 2f23763 with -rbgpuagdcext: external pipes were never created; five kernel calls now record the refusal (2026-12-19, built, not booted)
+
+**Boot result (2f23763 + `-rbgpuagdcext`).** WindowServer logged "Pipe creation failed", "Unable to create
+IOAccelDisplayPipe", "Interface creation error 0x2002" for five external framebuffers. No external transaction ran.
+Earlier agdcext boots created pipes fine. The reason is not known: the 3bnd-cu record gave only the init bool, which
+says "false" and nothing else.
+
+**What 0x2002 is (static, the 2s3 decode; not re-read here).** It is a WindowServer (userspace, IOPresentment)
+code. In the pipe probe it is returned when `IOPresentmentCreateForRegistryID` returns NULL, or when
+`IOPresentmentDisplayPipeCopyCapabilities` returns NULL. 0x2001 = `DisplayPipeSupported` key absent; 0x2005 = a key
+present and <= 0. The kernel does not produce 0x2002 on the pipe path: `IOAcceleratorFamily2` (SystemKernelExtensions.kc,
+extracted with `tools/re/kc_extract.py`) has `0x2002` only as `addl $0x2002, %eax` in `IOAccelSysMemory::withOptions`,
+not checked further (not the pipe path). So the kernel's refusal reaches WindowServer as a NULL create or NULL
+capabilities, through the user client. The routes below record exactly those kernel calls.
+
+**Kernel calls that can refuse external pipe creation, and whether they were recorded before.**
+| kind | symbol (25G342, nm -m, external, __TEXT) | returns | recorded before |
+|---|---|---|---|
+| P | `IOAccelDisplayPipe::init(accel, machine, fb, index)` | bool | yes (3bnd-cu), but only the bool |
+| S | `IOAccelDisplayPipeUserClient2::setPipeIndex(unsigned, unsigned long long*)` | IOReturn | no |
+| U | `IOAccelDisplayPipeUserClient2::init(OSDictionary*, task*)` | bool | no (user client open) |
+| T | `IOAccelDisplayPipeUserClient2::start(IOService*)` | bool | no (user client open) |
+| C | `IOAccelDisplayPipeUserClient2::getCapabilitiesData(uint8_t*, uint64_t*)` | IOReturn | no |
+
+- S is the userspace bind of a pipe index (`s_set_pipe_index` external method). Its body returns 0xe00002c2
+  (kIOReturnBadArgument, verified in the SDK header) and 0xe00002c5 (kIOReturnExclusiveAccess, verified), or 0.
+- C returns, on its failure paths, 0xe00002c7, 0xe00002db, 0xe00002bd (raw codes read from the body; names not checked).
+- Entry bytes, all five (objdump -s, the file): `55 48 89 e5 41` (the rule-2 guard; C, S, P push r15; U pushes r15; T pushes r14).
+- Not routed: `IOAccelDisplayMachine::found_framebuffer` (void; its result is the init bool, kind P);
+  `IOAccelDisplayPipeUserClient2::canUseDisplayPipe` (a tail call to `doesEntitlementExist`, not a per-pipe refusal).
+
+**Plugin (`src/common/rb_pipelog.h` VER 2; `src/plugin/kern_start.cpp`; `tools/hosttest/pipelog_test.c`).**
+- Arm: `-rbgpudalbind` OR `-rbgputxlog`, never with `-rbgpunopipelog`, not stock. (Before: dalbind only.)
+- Routes: all five or none. Each solved by hand (rule 4), prologue checked (rule 2), one RouteRequest each (rule 3).
+  `kinds` in the blob is the mask of routed kinds (0x1f = all five). Refusal is `pipelog_why` 2 (solve or prologue)
+  or 3 (routeMultiple).
+- Each hook calls the original with the same arguments and returns its value unchanged. Init reads pipe+0x284 after the
+  call (kind P, `selfidx`, the framebuffer index as stored), the framebuffer's registry ID and metaclass name. Nothing is
+  locked, allocated or logged under a hook; one `rb_pipelog_offer()` and `rbgpu_pub_request()`.
+- Full return code kept (no masking): a 0xe00002xx code survives into the record.
+- Calls kept: 16 (`RB_PIPELOG_CAP`), later calls counted in `dropped`.
+- **NVRAM `rbgpu-pipelog`** (survives a hang): written by the refresh thread when a call has been recorded since the last
+  note; at most 24 writes per boot (`RB_PIPELOG_NOTE_CAP`). Format, the `b=<seq> ` prefix added by `rbgpu_nvram_note`:
+  `n=<total> P1/1=0 S1=e00002c5 U-=1 T-=1 C-=e00002c2`
+  Token = kind letter (P init, S setPipeIndex, U uc init, T uc start, C caps), index (`-` when none), `/selfidx` for P
+  (the stored framebuffer index; differs from the index = the store did not take), `=` and the return in hex. Tokens that
+  do not fit the 320-byte buffer are left out and counted at the end as ` +N`. `n=` is the total, so a note shows calls
+  even after the blob's 16 are full.
+- Blob `RBPipeLog`: 48-byte header (`ver, armed, routed, why, total, kept, dropped, notes, kinds, noted`) and 16 calls of
+  80 bytes = 1328 bytes.
+- `tools/stuck_grab.sh` now reads `nvram rbgpu-pipelog` into `pipelog.txt` next to the txlog note.
+- Diag: **no new keys.** The existing `pipelog_*` and `pl0..pl3_*` keys are unchanged. The one change in footprint:
+  a boot with `-rbgputxlog` and no `-rbgpudalbind` now arms the recorder (+20 keys, 2 to 22). Worst case
+  `diag_used` ~1460 + 20 = ~1480 of 1536. Read `diag_used` on the boot.
+
+**Hosttest and build.**
+- `make hosttest`: `pipelog: all checks passed` (the rewritten test: arm rule, five-kind prologue, pointer floors,
+  metaclass copy, NULL state, refused kind, full return code, self index, cap and saturation, the note budget (24, and no
+  note after a new call past it), the note text, and the omitted-token count).
+- Break-it, 13 mutations in scratch copies (rule 48), each caught: P1 arm ignores txlog; P2 nopipelog ignored with txlog;
+  P3 prologue checks 4 bytes; P4 pointer floor dropped; P5 kind not range-checked; P6 return masked to low byte; P7 selfidx
+  not recorded; P8 metaclass copy off by one (ASan); P9 note budget not enforced (first version of the test missed it:
+  it marked each note inside the loop; fixed to count writes); P10 note due with no new call; P11 note writes past the
+  buffer (ASan); P12 omitted count not shown; P13 hex drops interior zeros.
+- `make plugin`: exit 0. No warning in the pipelog block (kern_start.cpp 12100-12560).
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: exit 0, no unresolved line.
+- **Plugin UUID `EDB00C5C-F566-333C-9FEB-5E2760D05754`** (replaces `96FCBCD2-C30E-3B72-AFB4-F74B3A850C57`).
+
+**Not verified.**
+- No boot, no load. The reason for the 0x2002 on boot 2f23763 is still not established.
+- Whether the five routes fire in a live boot, and that the hooks leave the external pipe creation unchanged (by
+  construction: they return the original's value; not measured).
+- The note survives a hang only if the refresh thread still runs when the call happens. Not measured.
+- The 0xe00002c7/db/bd names for kind C; the `IOAccelSysMemory::withOptions` 0x2002 site (not the pipe path, not checked).
+
+**Readout on the next armed boot (sudo not needed for these):**
+- `nvram rbgpu-pipelog` (also in `tools/stuck_grab.sh`), and `ioreg -rl -c RembrandtGPUPeer -w0 | grep -o '"pipelog_[a-z]*"=[0-9]*'`.
+- Read in this order: `pipelog_routed` and `pipelog_why` (0 = all five routed); `kinds` (0x1f); then the calls.
+  - `P<ext>=0`: `IOAccelDisplayPipe::init` returned false for the external index. Its cause is still inside the init.
+  - `S<ext>=e00002c5` or `=e00002c2`: the userspace pipe-index bind was refused by the kernel.
+  - `U-=0` or `T-=0`: the user client open was refused (init or start).
+  - `C-=<nonzero>`: the capability fetch was refused, which is the 0x2001/0x2005 path in WindowServer.
+  - All of P, S, U, T, C = 1/0 for the external index, and WindowServer still logged 0x2002: the refusal is in
+    IOPresentment's own dictionary or create, not in the kernel. That is the next read (userspace, not routed).
+
+**Next (user's decision):** one armed boot with `-rbgpudalbind` or `-rbgputxlog` and `-rbgpuagdcext`, then the readout
+above. No restart, no load, no install from Claude.
