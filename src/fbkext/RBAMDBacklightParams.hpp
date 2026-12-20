@@ -27,6 +27,9 @@ public:
     bool doDataSet(const OSSymbol *paramName, OSData *value) APPLE_KEXT_OVERRIDE;
     bool doUpdate(void) APPLE_KEXT_OVERRIDE;
 
+    /* 3bnd-ek: re-publish the current level (see the .cpp). */
+    bool refresh(void);
+
 private:
     bool publish(void);
     bool publishOne(OSDictionary *dict, const OSSymbol *key,

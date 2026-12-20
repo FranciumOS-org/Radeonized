@@ -78399,3 +78399,18 @@ Break-it (each guard removed or changed, restored, cmp clean):
 Build: `make plugin` rc 0, no errors. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 384 symbols, all from BootKernelExtensions.kc (same as 3bnd-ei). Plugin UUID B05D7DE2-06E0-3AE9-B248-D3345BEC8D4E. Framebuffer kext not rebuilt by this change.
 
 Read on the next armed boot: `rng_lifted` (should be the count of 1080p offers at <= 150 MHz that were refused), then `c7` in the mode log. A lift that moves the path past P3 and still ends in c7 points at P1 (interlace) or P2 (down-scale), which the record does not reach. Not loaded; loading needs the user's approval.
+
+## 3bnd-ek: usable-linear-brightness carries the applied level
+
+Boot 759 (3bnd-ei): the slider starts at 100 % and, after brightness-down at the lowest step, fades to about 95 %. Live ioreg showed `brightness` 20480, `linear-brightness` 20480 and `usable-linear-brightness` 65536, so the usable key was the only one not tracking the panel. `RBAMDBacklightParams::publish()` pinned its value at `RB_BL_LEVEL_FULL`. Hypothesis: the UI reads that key for its position.
+
+Change (src/fbkext only):
+- `publish()` sets the value of `usable-linear-brightness` to the same `level` as the other two keys. The range stays `[RB_BL_PUBLISH_MIN, RB_BL_LEVEL_FULL]`. Writes to the key are still declined and counted (`blParmSetsUsable`, `blHistRecord` key 3).
+- `level` is `blCurrentLevel()`, re-read from the chip on every publish, so the first publish carries the real level and later publishes carry the current one. Nothing defaults.
+- `publish()` refuses when `!fb->blReady`, rather than publishing `blCurrentLevel()`'s 0. Counted in `blParmPublishFails`. blParamsSetup requires blReady, so this should not fire.
+- The `'brig'` setter (`setAttributeForConnection`) calls `blParams->refresh()` after a successful `blSetLevel`. Before this, only the `doIntegerSet` path re-published, so a level set through `'brig'` (the blset dial) left the three keys stale until the next `publish()`. `blSetLevel` itself does not publish: publishing allocates, and blSetLevel runs under the gate.
+- Not covered: `blSleepWrite` (sleep and wake) does not re-publish. The next `publish()` picks the level up, so a dark panel reads 0 on the next publish.
+
+Risk for the first boot with this build: if the UI treats `usable-linear-brightness` as a ceiling, not as the position, the slider top will stop at the current level. Expected reading if the hypothesis holds: the three keys agree after a drag, and the slider top is not capped.
+
+Built, hosttested, NOT loaded. `make hosttest`: 620 ok, all passed, 0 FAIL. `make fbkext` clean. RBAMDFramebuffer binary UUID `1FAC6A47-FC00-3835-9FF1-7B043BE30EAA` (build/out).

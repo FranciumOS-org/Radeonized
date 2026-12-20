@@ -109,6 +109,15 @@ bool RBAMDBacklightParams::setDisplay(IODisplay *disp)
     return true;
 }
 
+/* 3bnd-ek: the framebuffer calls this after a write that moved the level
+ * through a path other than doIntegerSet (the 'brig' setter), so the
+ * published values follow the panel. Same publish() as every other entry
+ * point: a copy of the display's dictionary, filled, then set. */
+bool RBAMDBacklightParams::refresh(void)
+{
+    return publish();
+}
+
 /* vtable 0x868. Idempotent by construction - addParameter on a key already
  * present is a no-op in IODisplay and setParameter just overwrites the
  * value - so being called repeatedly costs nothing. */
@@ -177,6 +186,20 @@ bool RBAMDBacklightParams::publish(void)
         return false;
     }
 
+    /* 3bnd-ek: blCurrentLevel() returns 0 when the backlight is not ready, and
+     * 0 would then be published as the panel's level. Refuse instead: the
+     * merged copy keeps the last values that were published, which is the
+     * truthful state (rule 17). Cannot happen while blParamsSetup succeeded,
+     * because it requires blReady; counted so it would show if it did. */
+    if (!fb->blReady) {
+        fb->blParmPublishFails++;
+        next->release();
+        return false;
+    }
+
+    /* 3bnd-ek: the level is re-read off the chip on every publish, so the first
+     * publish carries the panel's real level and each later publish carries
+     * the current one. All three keys take this value. */
     const uint32_t level = fb->blCurrentLevel();
 
     /* The SAME bounds 2xs answers for 'brig', deliberately: two parameters
@@ -214,9 +237,13 @@ bool RBAMDBacklightParams::publish(void)
      * non-monotonic or compressed, the perceptual/linear distinction is the
      * thing to revisit and "brightness" is the one that should carry a curve.
      *
-     * "usable-linear-brightness" reports the usable ceiling, which for this
-     * panel is the full scale; a client that tries to WRITE it is declined
-     * and counted, because a capability being treated as a control is worth
+     * "usable-linear-brightness" carries the SAME applied level as the other
+     * two (3bnd-ek). It was pinned at RB_BL_LEVEL_FULL, and boot 759 showed
+     * the slider starting at 100 % and fading to about 95 % after brightness-
+     * down at the lowest step, while the level in the other two keys was
+     * 20480. The range stays [RB_BL_PUBLISH_MIN, RB_BL_LEVEL_FULL]; the value
+     * is what moves. A client that tries to WRITE it is still declined and
+     * counted, because a capability being treated as a control is worth
      * knowing rather than silently obeying. */
     bool ok = publishOne(next, gIODisplayBrightnessKey,
                          static_cast<SInt32>(RB_BL_PUBLISH_MIN),
@@ -232,7 +259,7 @@ bool RBAMDBacklightParams::publish(void)
         ok = publishOne(next, gIODisplayUsableLinearBrightnessKey,
                         static_cast<SInt32>(RB_BL_PUBLISH_MIN),
                         static_cast<SInt32>(RB_BL_LEVEL_FULL),
-                        static_cast<SInt32>(RB_BL_LEVEL_FULL));
+                        static_cast<SInt32>(level));
     }
     if (ok) {
         display->setProperty(gIODisplayParametersKey, next);

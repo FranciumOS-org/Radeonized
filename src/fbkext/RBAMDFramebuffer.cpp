@@ -3,6 +3,7 @@
 #include "RBAMDFramebuffer.hpp"
 #include "RBCallGate.h"   /* 3bnd-dz: thread-call gate (public KPI only) */
 #include "rb_backlight.h"
+#include "RBAMDBacklightParams.hpp"   /* 3bnd-ek: refresh() after a 'brig' write */
 #include "rb_hubp.h"
 #include <architecture/i386/pio.h>   /* 3bnd-ee: inl/outl for the config scan */
 #include "rb_defaults.h"
@@ -2016,8 +2017,17 @@ IOReturn RBAMDFramebuffer::setAttributeForConnection(IOIndex connectIndex,
             fbslWhileDark++;
             return kIOReturnSuccess;
         }
-        return blSetLevel((uint32_t)value) ? kIOReturnSuccess
-                                           : kIOReturnNotReady;
+        if (!blSetLevel((uint32_t)value)) {
+            return kIOReturnNotReady;
+        }
+        /* 3bnd-ek: the 'brig' path does not go through doIntegerSet, so the
+         * "brightness", "linear-brightness" and "usable-linear-brightness"
+         * values are re-published here to carry the level just applied. Not
+         * called from blSetLevel itself: publishing allocates. */
+        if (blParams) {
+            (void)blParams->refresh();
+        }
+        return kIOReturnSuccess;
     default:
         return IOFramebuffer::setAttributeForConnection(connectIndex, attribute, value);
     }
