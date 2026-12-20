@@ -5,6 +5,7 @@ published by the plugin under -rbgpupipe1.
     ioreg -l -w0 > ioreg.txt
     python3 tools/re/surfres_decode.py ioreg.txt                       # summary, sizes, matches, changes
     python3 tools/re/surfres_decode.py ioreg.txt --find 0x12c8d000     # where that low dword sits
+    python3 tools/re/surfres_decode.py ioreg.txt --sizes               # RBSurfSizes (3bnd-en): distinct sizes
     python3 tools/re/surfres_decode.py --self-test
 
 The external desktop's live address is 0xf4_<lo>: --find searches every valid entry (matches
@@ -146,6 +147,41 @@ def summary(w, out):
     return valid
 
 
+SS_MAGIC = 0x315a5353       # "SSZ1" (3bnd-en, src/common/rb_surfsizes.h)
+SS_HDR = 3
+SS_N = 16
+SS_DW = 5
+L10R = 0x6c313072           # 'l10r'
+
+
+def sizes_text(w, out):
+    """RBSurfSizes (3bnd-en): distinct (w, h, bpr, fmt) tuples at any size, with counts.
+    A 1920x1080 row is the 1080p calls; 'over' counts calls whose tuple was not kept."""
+    if len(w) < SS_HDR or w[0] != SS_MAGIC:
+        out("no RBSurfSizes blob (magic %s)" % (hex(w[0]) if w else "none"))
+        return False
+    n, over = w[1], w[2]
+    out("RBSurfSizes: distinct=%d over=%d (calls whose tuple was not kept)" % (n, over))
+    for i in range(min(n, SS_N)):
+        b = SS_HDR + i * SS_DW
+        tag = "  (l10r)" if w[b + 3] == L10R else ""
+        out("  %5d x %-5d bpr=%-6d fmt=0x%08x count=%d%s"
+            % (w[b], w[b + 1], w[b + 2], w[b + 3], w[b + 4], tag))
+    return True
+
+
+def self_test_sizes():
+    words = [SS_MAGIC, 2, 3] + [0] * (SS_N * SS_DW)
+    words[SS_HDR:SS_HDR + SS_DW] = [1920, 1080, 7680, L10R, 41]
+    words[SS_HDR + SS_DW:SS_HDR + 2 * SS_DW] = [1280, 720, 5120, L10R, 7]
+    lines = []
+    ok = sizes_text(words, lines.append)
+    text = "\n".join(lines)
+    ok = ok and "distinct=2 over=3" in text and "1920 x 1080" in text and "(l10r)" in text and "count=41" in text
+    print(text)
+    return ok
+
+
 def self_test():
     """A synthetic blob: one match, kind 0x82, offset 0x2a000, the live low dword at mem+0x10
     followed by 0xf4 (the pair), so --find reports PAIR and the candidate base 0x12c63000."""
@@ -176,10 +212,23 @@ def self_test():
 
 def main(argv):
     if argv and argv[0] == "--self-test":
-        return self_test()
+        ok_sizes = self_test_sizes()
+        print("self-test sizes: " + ("ok" if ok_sizes else "FAILED"))
+        return self_test() if ok_sizes else 1
     if not argv:
         print(__doc__)
         return 2
+    if "--sizes" in argv:
+        path = [a for a in argv if a != "--sizes"][0]
+        text = open(path, errors="replace").read()
+        w = aux_decode.blob(text, "RBSurfSizes")
+        if w is None:
+            print('no "RBSurfSizes" blob in this dump (is -rbgpupipe1 armed, and did the refresh publish?)')
+            return 1
+        lines = []
+        sizes_text(list(w), lines.append)
+        print("\n".join(lines))
+        return 0
     find_value = None
     if len(argv) >= 3 and argv[1] == "--find":
         find_value = int(argv[2], 0)

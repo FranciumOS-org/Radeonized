@@ -65,6 +65,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_surfres.h"  /* 3bnd-dj: -rbgpupipe1, RBSurfRes (IOSurface resource record) */
 #include "rb_extflip.h" /* 3bnd-dm: -rbgpuextflip, completion for the external pipes */
 #include "rb_follow.h"  /* 3bnd-dr: -rbgpufollow, HUBP1 follows the newest external buffer */
+#include "rb_surfsizes.h"  /* 3bnd-en: 1080p reject classes, RBSurfSizes table (diagnostics only) */
 #include "rb_dpstream.h" /* 3bnd-dt: -rbgpupipe1, the DIG2 stream restart (pipe1_up.sh step 5) */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
@@ -12962,6 +12963,17 @@ static uint64_t g_sr_rec = 0u;        /* 3bnd-el: entries recorded (720p or 1080
 static uint64_t g_sr_seen_720 = 0u;   /* 3bnd-el: calls at 1280x720, any OTG1 size   */
 static uint64_t g_sr_seen_1080 = 0u;  /* 3bnd-el: calls at 1920x1080, any OTG1 size  */
 static uint32_t g_sr_size[RB_SURFRES_N_SIZE][RB_SURFRES_SIZE_DW];
+
+/* 3bnd-en: diagnostics only. Pointer-free facts of the 1080p calls (first, last) and of the
+ * last 'l10r' call at any size; first-failure counts per 1080p call; distinct sizes (RBSurfSizes). */
+struct rb_sr_fact { uint32_t w, h, bpr, fmt, alloc, plane, a5, flags, valid; };
+static struct rb_sr_fact g_sr_first1080, g_sr_last1080, g_sr_l10r;
+static uint64_t g_sr_l10r_n = 0u;                    /* 'l10r' calls at any size          */
+static uint64_t g_fo_rej[RB_SS_REJ_N];              /* 1080p first-failure classes       */
+static uint64_t g_fo_staged_1080 = 0u;              /* 1080p candidates staged           */
+static uint32_t g_ss_tab[RB_SS_N][RB_SS_DW];        /* distinct (w,h,bpr,fmt) at any size */
+static uint32_t g_ss_n = 0u, g_ss_over = 0u;
+static uint32_t g_ss_blob[RB_SS_BLOB_DW];
 static uint32_t g_sr_mring[RB_SURFRES_N_MATCH][RB_SURFRES_ENTRY];
 static uint32_t g_sr_cring[RB_SURFRES_N_CHG][RB_SURFRES_ENTRY];
 static uint32_t g_sr_blob[RB_SURFRES_BLOB_DW];
@@ -13017,6 +13029,32 @@ static uint64_t rbgpu_sr_q(const uint32_t *d, uint32_t off) {
     return static_cast<uint64_t>(d[off / 4u]) | (static_cast<uint64_t>(d[off / 4u + 1u]) << 32);
 }
 
+/* 3bnd-en: copy the pointer-free facts of one call (dwords only; the hook's rule). */
+static inline void rbgpu_sr_fact_set(struct rb_sr_fact *f, uint64_t w, uint64_t h, uint64_t bpr,
+                                     uint32_t fmt, uint64_t alloc, uint32_t plane, uint32_t a5,
+                                     uint32_t flags) {
+    f->w = static_cast<uint32_t>(w);
+    f->h = static_cast<uint32_t>(h);
+    f->bpr = static_cast<uint32_t>(bpr);
+    f->fmt = fmt;
+    f->alloc = static_cast<uint32_t>(alloc);
+    f->plane = plane;
+    f->a5 = a5;
+    f->flags = flags;
+    f->valid = 1u;
+}
+
+/* 3bnd-en: 0xNNNNNNNN for a four-character code, for the diag string (refresh thread). */
+static void rbgpu_sr_hex32(char *buf, uint32_t v) {
+    static const char digits[] = "0123456789abcdef";
+    uint32_t i;
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (i = 0u; i < 8u; i++)
+        buf[2u + i] = digits[(v >> (28u - 4u * i)) & 0xfu];
+    buf[10] = 0;
+}
+
 /* The hook body. Post-call, so the new resource exists. Writes dwords and indices only. */
 __attribute__((noinline))
 static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint32_t a5) {
@@ -13024,7 +13062,7 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     uint32_t act[RB_SURFRES_N_TRACK];
     uint32_t *e, *rd, *md, *od;
     uint64_t n, w, h, bpr, alloc, mem, p88, p80, p40;
-    uint32_t flags = 0u, fmt, sid, ms, tr, sl, i, kind, want;
+    uint32_t flags = 0u, fmt, sid, ms, tr, sl, i, kind, want, shape, cls, slot;
 
     n = g_sr_total;
     g_sr_total = n + 1u;
@@ -13040,6 +13078,13 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     g_sr_size[sl][1] = static_cast<uint32_t>(h);
     g_sr_size[sl][2] = static_cast<uint32_t>(bpr);
     g_sr_size[sl][3] = fmt;
+    /* 3bnd-en: distinct (w, h, bpr, fmt) at any size, and the last 'l10r' call at any size. */
+    rb_ss_note(g_ss_tab, &g_ss_n, &g_ss_over, static_cast<uint32_t>(w), static_cast<uint32_t>(h),
+               static_cast<uint32_t>(bpr), fmt);
+    if (fmt == RB_PIPE1_PIXFMT) {
+        g_sr_l10r_n++;
+        rbgpu_sr_fact_set(&g_sr_l10r, w, h, bpr, fmt, alloc, plane, a5, 0u);
+    }
     /* 3bnd-el: the record gate is the size alone (720p or 1080p), not the OTG1 size, so the
      * candidates staged below exist before the refresh knows the size. */
     kind = rb_surfres_size_kind(w, h);
@@ -13078,11 +13123,27 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
 
     /* 3bnd-el: a 'l10r' 720p or 1080p resource at its own size, with a readable vtable, is a
      * follow candidate whatever the OTG1 size is. The refresh follows only the one of that size. */
-    if (!(flags & RB_SURFRES_F_RESBAD) &&
-        rb_fo_shape(fmt, static_cast<uint32_t>(bpr), static_cast<uint32_t>(w), static_cast<uint32_t>(h),
-                    static_cast<uint32_t>(w), static_cast<uint32_t>(h)) == RB_FO_OK)
-        rb_fo_stage(g_fo_c, RB_FO_N, res, rbgpu_sr_q(rd, 0u), fmt, static_cast<uint32_t>(bpr),
-                    static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+    shape = rb_fo_shape(fmt, static_cast<uint32_t>(bpr), static_cast<uint32_t>(w),
+                        static_cast<uint32_t>(h), static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+    /* 3bnd-en: the first failing reason of each 1080p call (RESBAD first, as the gate below). */
+    if (kind == RB_SURFRES_K_1080) {
+        cls = rb_ss_reject((flags & RB_SURFRES_F_RESBAD) ? 1u : 0u, shape);
+        if (cls != RB_SS_REJ_NONE)
+            g_fo_rej[cls]++;
+    }
+    if (!(flags & RB_SURFRES_F_RESBAD) && shape == RB_FO_OK) {
+        slot = rb_fo_stage(g_fo_c, RB_FO_N, res, rbgpu_sr_q(rd, 0u), fmt, static_cast<uint32_t>(bpr),
+                           static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+        if (kind == RB_SURFRES_K_1080 && slot < RB_FO_N)
+            g_fo_staged_1080++;
+    }
+
+    /* 3bnd-en: the first and the last 1920x1080 call, pointer-free (flags are final here). */
+    if (kind == RB_SURFRES_K_1080) {
+        rbgpu_sr_fact_set(&g_sr_last1080, w, h, bpr, fmt, alloc, plane, a5, flags);
+        if (g_sr_seen_1080 == 1u)
+            rbgpu_sr_fact_set(&g_sr_first1080, w, h, bpr, fmt, alloc, plane, a5, flags);
+    }
 
     /* Track (re-read on the refresh) only the resource of the OTG1 size, unless its vtable
      * could not be read. */
@@ -13132,6 +13193,27 @@ static void rbgpu_surfres_change(uint32_t slot, uint64_t res, uint64_t mem, uint
     g_sr_chg = g_sr_chg + 1u;
 }
 
+/* 3bnd-en: the diag keys of one fact (refresh thread). fmt goes out as a hex string. */
+static const char *const kSrFirstKeys[9] = {
+    "sr_first_w", "sr_first_h", "sr_first_bpr", "sr_first_fmt", "sr_first_alloc",
+    "sr_first_plane", "sr_first_a5", "sr_first_flags", "sr_first_valid" };
+static const char *const kSrLastKeys[9] = {
+    "sr_last_w", "sr_last_h", "sr_last_bpr", "sr_last_fmt", "sr_last_alloc",
+    "sr_last_plane", "sr_last_a5", "sr_last_flags", "sr_last_valid" };
+static void rbgpu_sr_fact_pub(const struct rb_sr_fact *f, const char *const *k) {
+    char hx[12];
+    rbgpu_diag_set_num(k[0], f->w);
+    rbgpu_diag_set_num(k[1], f->h);
+    rbgpu_diag_set_num(k[2], f->bpr);
+    rbgpu_sr_hex32(hx, f->fmt);
+    rbgpu_diag_set_str(k[3], hx);
+    rbgpu_diag_set_num(k[4], f->alloc);
+    rbgpu_diag_set_num(k[5], f->plane);
+    rbgpu_diag_set_num(k[6], f->a5);
+    rbgpu_diag_set_num(k[7], f->flags);
+    rbgpu_diag_set_num(k[8], f->valid);
+}
+
 /* The blob, RBSurfRes: header, the last sizes, the match ring, the change ring. Refresh thread. */
 static void rbgpu_surfres_publish(void) {
     uint32_t i, j, tracked = 0u, off;
@@ -13169,6 +13251,24 @@ static void rbgpu_surfres_publish(void) {
     rbgpu_diag_set_num("sr_rec",       g_sr_rec);        /* 3bnd-el: all 720p and 1080p calls recorded */
     rbgpu_diag_set_num("sr_seen_720",  g_sr_seen_720);
     rbgpu_diag_set_num("sr_seen_1080", g_sr_seen_1080);
+    /* 3bnd-en: diagnostics only. The first-failure counts, the staged count, the facts of the
+     * first and last 1080p call, the last 'l10r' call, and the distinct sizes (no pointers). */
+    rbgpu_diag_set_num("fo_rej_resbad", g_fo_rej[RB_SS_REJ_RESBAD]);
+    rbgpu_diag_set_num("fo_rej_fmt",    g_fo_rej[RB_SS_REJ_FMT]);
+    rbgpu_diag_set_num("fo_rej_size",   g_fo_rej[RB_SS_REJ_SIZE]);
+    rbgpu_diag_set_num("fo_rej_pitch",  g_fo_rej[RB_SS_REJ_PITCH]);
+    rbgpu_diag_set_num("fo_rej_other",  g_fo_rej[RB_SS_REJ_OTHER]);
+    rbgpu_diag_set_num("fo_staged_1080", g_fo_staged_1080);
+    rbgpu_sr_fact_pub(&g_sr_first1080, kSrFirstKeys);
+    rbgpu_sr_fact_pub(&g_sr_last1080, kSrLastKeys);
+    rbgpu_diag_set_num("sr_l10r_n",    g_sr_l10r_n);
+    rbgpu_diag_set_num("sr_l10r_w",    g_sr_l10r.w);
+    rbgpu_diag_set_num("sr_l10r_h",    g_sr_l10r.h);
+    rbgpu_diag_set_num("sr_l10r_bpr",  g_sr_l10r.bpr);
+    rbgpu_diag_set_num("sr_ss_n",      g_ss_n);
+    rbgpu_diag_set_num("sr_ss_over",   g_ss_over);
+    rb_ss_blob(g_ss_blob, g_ss_tab, g_ss_n, g_ss_over);
+    rbgpu_publish_blob("RBSurfSizes", g_ss_blob, RB_SS_BLOB_DW * (uint32_t)sizeof(uint32_t));
 }
 
 /* Refresh thread, every refresh: re-read each tracked resource. A moved address candidate or

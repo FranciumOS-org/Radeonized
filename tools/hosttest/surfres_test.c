@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "../../src/common/rb_surfres.h"
+#include "../../src/common/rb_surfsizes.h"
 
 static int fails;
 static void ck(int cond, const char *what) {
@@ -144,6 +145,54 @@ static void case_kind(void) {
     ck(rb_surfres_gate(1920u, 1080u, 1280u, 720u) == 0u, "kind: 1080p is recorded but does not match 720p OTG1");
 }
 
+/* 3bnd-en: the 1080p reject class (first failure), the distinct-size table and its blob.
+ * Each guard has a case where it is the only failing check (rule 48). */
+static void case_sizes(void) {
+    uint32_t tab[RB_SS_N][RB_SS_DW];
+    uint32_t n = 0u, over = 0u, out[RB_SS_BLOB_DW];
+    uint32_t i;
+    const uint32_t L10R = RB_PIPE1_PIXFMT;
+    memset(tab, 0, sizeof(tab));
+    /* reject class: RESBAD wins over any shape result, then the shape codes in order */
+    ck(rb_ss_reject(1u, RB_FO_OK) == RB_SS_REJ_RESBAD, "sizes reject: RESBAD first, even with a good shape");
+    ck(rb_ss_reject(1u, RB_FO_W_PITCH) == RB_SS_REJ_RESBAD, "sizes reject: RESBAD first, before pitch");
+    ck(rb_ss_reject(0u, RB_FO_OK) == RB_SS_REJ_NONE, "sizes reject: a good shape is no reject");
+    ck(rb_ss_reject(0u, RB_FO_W_FMT) == RB_SS_REJ_FMT, "sizes reject: format class");
+    ck(rb_ss_reject(0u, RB_FO_W_SIZE) == RB_SS_REJ_SIZE, "sizes reject: size class");
+    ck(rb_ss_reject(0u, RB_FO_W_PITCH) == RB_SS_REJ_PITCH, "sizes reject: pitch class");
+    ck(rb_ss_reject(0u, RB_FO_W_NOCAND) == RB_SS_REJ_OTHER, "sizes reject: other codes fall to OTHER");
+    /* the shape the hook computes for a 1080p call: pitch is the only thing padding breaks */
+    ck(rb_fo_shape(L10R, 1920u * 4u, 1920u, 1080u, 1920u, 1080u) == RB_FO_OK, "sizes shape: 1920 linear pitch passes");
+    ck(rb_fo_shape(L10R, 1920u * 4u + 256u, 1920u, 1080u, 1920u, 1080u) == RB_FO_W_PITCH, "sizes shape: padded pitch is PITCH");
+    ck(rb_fo_shape(0x42475241u, 1920u * 4u, 1920u, 1080u, 1920u, 1080u) == RB_FO_W_FMT, "sizes shape: non-l10r is FMT");
+    /* table: a repeat bumps the count, a new tuple takes a row, fmt alone makes a new tuple */
+    ck(rb_ss_note(tab, &n, &over, 1920u, 1080u, 7680u, L10R) == 0u && n == 1u, "sizes note: first tuple is row 0");
+    ck(rb_ss_note(tab, &n, &over, 1920u, 1080u, 7680u, L10R) == 0u && tab[0][4] == 2u, "sizes note: repeat bumps the count");
+    ck(rb_ss_note(tab, &n, &over, 1920u, 1080u, 7680u, 0x42475241u) == 1u && n == 2u, "sizes note: fmt alone is a new tuple");
+    ck(rb_ss_note(tab, &n, &over, 1920u, 1080u, 7936u, L10R) == 2u && n == 3u, "sizes note: bpr alone is a new tuple");
+    ck(tab[1][3] == 0x42475241u && tab[1][4] == 1u, "sizes note: row holds the format it was seen with");
+    /* fill to the limit, then overflow is counted, not kept, and old rows still count */
+    for (i = n; i < RB_SS_N; i++)
+        (void)rb_ss_note(tab, &n, &over, 100u + i, 50u, 400u, L10R);
+    ck(n == RB_SS_N && over == 0u, "sizes note: sixteen tuples kept, none over");
+    ck(rb_ss_note(tab, &n, &over, 9999u, 9999u, 9u, L10R) == RB_SS_N && over == 1u && n == RB_SS_N,
+       "sizes note: a seventeenth tuple is counted as over, not kept");
+    ck(rb_ss_note(tab, &n, &over, 1920u, 1080u, 7680u, L10R) == 0u && tab[0][4] == 3u,
+       "sizes note: a kept tuple still counts when the table is full");
+    /* blob: magic, distinct, over, rows (unused rows zero) */
+    ck(rb_ss_blob(out, tab, n, over) == RB_SS_BLOB_DW, "sizes blob: returns its dword count");
+    ck(out[0] == RB_SS_MAGIC && out[1] == RB_SS_N && out[2] == 1u, "sizes blob: magic, distinct, over");
+    ck(out[RB_SS_BLOB_HDR + 0] == 1920u && out[RB_SS_BLOB_HDR + 1] == 1080u &&
+       out[RB_SS_BLOB_HDR + 2] == 7680u && out[RB_SS_BLOB_HDR + 3] == L10R && out[RB_SS_BLOB_HDR + 4] == 3u,
+       "sizes blob: first row is the first tuple with its count");
+    ck(RB_SS_BLOB_DW == RB_SS_BLOB_HDR + RB_SS_N * RB_SS_DW, "sizes blob: layout");
+    n = 0u; over = 0u;
+    memset(tab, 0, sizeof(tab));
+    (void)rb_ss_note(tab, &n, &over, 1280u, 720u, 5120u, L10R);
+    (void)rb_ss_blob(out, tab, n, over);
+    ck(out[RB_SS_BLOB_HDR + RB_SS_DW] == 0u, "sizes blob: unused rows are zero");
+}
+
 int surfres_tests(void) {
     int before = fails;
     case_kind();
@@ -157,6 +206,7 @@ int surfres_tests(void) {
     case_slot();
     case_layout();
     case_codes();
+    case_sizes();
     if (fails == before) { printf("surfres: ok\n"); }
     return fails - before;
 }
