@@ -53,7 +53,21 @@ def main():
     # Bring the pipe up only now, without the mirror step, so nothing wrong is shown.
     subprocess.run(['sh', 'tools/pipe1_up.sh'], env=dict(env, RB_NOMIRROR='1'),
                    stdout=subprocess.DEVNULL, check=True)
-    a = found[0]
+    # macOS draws into one of two buffers; the other can keep the test pattern.
+    # Read each again now the pattern is gone and take the one with least of it.
+    time.sleep(1)
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, 'c.bin')
+
+        def left(b):
+            off = (b + CHUNK - 1) // CHUNK * CHUNK
+            r = subprocess.run(['sudo', '-n', 'build/out/rbvram', hex(off), hex(CHUNK), f],
+                               capture_output=True)
+            if r.returncode:
+                return CHUNK
+            with open(f, 'rb') as fh:
+                return bases(fh.read(), off)[b]
+        a = min(found, key=left)
     subprocess.run(['sudo', '-n', 'build/out/rbpoke', 'w', '0x42fa', '0xa', '0x3b81', '0xa',
                     '0x3ba3', '0x4ff', '0x3ba7', '0xf4', '0x3ba6', hex(a)], check=True)
     print('monitor now reads', hex(a))
