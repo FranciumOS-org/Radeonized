@@ -77855,3 +77855,9 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 - Confound: the auxiliary collection was rebuilt at 23:36 on 12-19 with com.econized.rapl (another session, kmutil load), and another assistant edited the EFI config. User restored a November-era EFI config from Windows.
 - MEASURED after: that config boots with com.econized.rapl still in the collection and not loaded. `tools/efi.sh restore` put back 20261220-000431-bootarg (no agdcext, no extflip).
 - So -rbgpuextflip is UNTESTED, not proven bad.
+
+## 3bnd-do (2026-12-20): -rbgpuextflip does not fix the agdcext stall
+
+- Second boot with -rbgpuagdcext -rbgpuextflip (850A548B), after Econized was removed from the aux collection: did not come up (user). Args removed from Windows; boot 748 is fine.
+- MEASURED after: no rbgpu-extflip note, rbgpu-txlog still b=735. So the failed boot left nothing about transactions, and the watchdog note never appeared. Where it stopped is NOT known.
+- Do not ask for this boot again until the failing boot can be observed (SSH capture during the stall, or a periodic NVRAM note independent of transaction events).
