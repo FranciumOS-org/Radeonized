@@ -287,7 +287,10 @@ bool RBAMDFramebuffer::drrSetup(void)
 void RBAMDFramebuffer::drrTeardown(void)
 {
     if (!drrCall) { return; }
-    thread_call_cancel(drrCall);
+    /* 3bnd-dz: drrRun re-arms only while drrArmed, so clear it first and then wait for
+     * any run in flight. A plain cancel could return with drrRun still running. */
+    drrArmed = false;
+    thread_call_cancel_wait(drrCall);
 
     /* Rule 37, asked of a half-finished experiment: if step 1 had written the
      * timing and step 2 had not yet put it back, cancelling the callout would
@@ -303,6 +306,8 @@ void RBAMDFramebuffer::drrTeardown(void)
         drrStep = 3u;
     }
 
-    thread_call_free(drrCall);
+    while (!thread_call_free(drrCall)) {     /* 3bnd-dz: refused while pending */
+        thread_call_cancel_wait(drrCall);
+    }
     drrCall = nullptr;
 }

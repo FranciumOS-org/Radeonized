@@ -114,6 +114,9 @@ uint32_t RBAMDFramebuffer::phyFsmExperiment(uint32_t phyid, uint32_t state)
     }
 
     if (phyid == RB_PHYFSM_PANEL_INST) { return fsmRefuse = RB_PHYFSM_E_PANEL; }
+    /* 3bnd-dz: fsmBefore/fsmAfter and phyInst are RB_DPCSPHY_COUNT long; the index below
+     * must be checked here, not inside the builder that runs later. */
+    if (phyid >= RB_DPCSPHY_COUNT) { return fsmRefuse = RB_PHYFSM_E_BAD_PHY; }
 
     /* Snapshot all five instances, all nine registers, BEFORE. */
     for (i = 0; i < RB_DPCSPHY_COUNT; i++) {

@@ -88,6 +88,10 @@ public:
      * refused and counted, so a typo is a reading rather than silence
      * (rule 14). */
     virtual IOReturn setProperties(OSObject *props) APPLE_KEXT_OVERRIDE;
+    IOReturn setPropertiesBody(OSObject *props);  /* 3bnd-dz: the dial body, under dialLock */
+    void *dialLock = nullptr;     /* 3bnd-dz: IOLock *, allocated in start(); never freed (unload panics) */
+    uint64_t dialDenied = 0;      /* 3bnd-dz: setProperties refusals by the administrator gate */
+    bool dbgPtr = false;          /* 3bnd-dz: -rbgpudbgptr; kernel addresses and firmware dumps are published only then */
     void drrRun(void);           /* 2y5: reached from the thread_call thunk */
     /* 2y5: argOn() lives in RBAMDFramebuffer.cpp's anonymous namespace, so it
      * is TU-local on purpose. This forwards to it rather than letting another

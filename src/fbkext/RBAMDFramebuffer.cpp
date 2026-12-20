@@ -392,6 +392,14 @@ bool RBAMDFramebuffer::start(IOService *provider)
     if (!pci) {
         return false;
     }
+    /* 3bnd-dz: the lock that serialises the dial body (setProperties). Allocated here, never
+     * freed: a kext that unloads panics anyway, and a free could race a waiting dial. */
+    dialLock = IOLockAlloc();
+    dialDenied = 0;
+    dbgPtr = argOn("-rbgpudbgptr");
+    if (!dialLock) {
+        return false;
+    }
     bzero(interrupts, sizeof(interrupts));
     vblRunning = false;
     vblFires = 0;
@@ -1065,11 +1073,15 @@ bool RBAMDFramebuffer::start(IOService *provider)
     IODeviceMemory *bar0 = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
     if (!bar0) {
         LOG("no BAR0 device memory; refusing to start");
+        drrTeardown();     /* 3bnd-dz: a failed start leaves no timer on a dead object */
+        blParamsTeardown();
         return false;
     }
     aperture = IODeviceMemory::withSubRange(bar0, 0, geoAper);
     if (!aperture) {
         LOG("could not make the %u-byte aperture sub-range of BAR0", geoAper);
+        drrTeardown();     /* 3bnd-dz: a failed start leaves no timer on a dead object */
+        blParamsTeardown();
         return false;
     }
     LOG("aperture: BAR0 phys %#llx + 0, %u bytes, %ux%u stride %u",
@@ -1116,6 +1128,8 @@ bool RBAMDFramebuffer::start(IOService *provider)
     if (!IOFramebuffer::start(provider)) {
         LOG("IOFramebuffer::start refused");
         crumb(5);   /* ...and it refused */
+        drrTeardown();     /* 3bnd-dz: a failed start leaves no timer on a dead object */
+        blParamsTeardown();
         return false;
     }
     crumb(6);   /* IOFramebuffer::start accepted */
@@ -1414,35 +1428,47 @@ void RBAMDFramebuffer::crumb(uint32_t stage)
     }
 }
 
+/* 3bnd-dz: a callout is cancelled and WAITED for before its memory goes. thread_call_cancel
+ * alone can return while the callout is still running on another CPU. The callers
+ * clear their re-arm flag first, so a free cannot be refused for a fresh enter. */
+static void rbCallDown(thread_call_t *c)
+{
+    if (!*c) { return; }
+    thread_call_cancel_wait(*c);
+    while (!thread_call_free(*c)) {
+        thread_call_cancel_wait(*c);
+    }
+    *c = nullptr;
+}
+
 void RBAMDFramebuffer::stop(IOService *provider)
 {
-    if (vblCall) {
-        thread_call_cancel(vblCall);
-        thread_call_free(vblCall);
-        vblCall = nullptr;
-    }
-    if (vblKickCall) {
-        thread_call_cancel(vblKickCall);
-        thread_call_free(vblKickCall);
-        vblKickCall = nullptr;
-    }
-    vblRunning = false;
+    vblRunning = false;             /* before the waits: vblFired re-arms only while set */
+    rbCallDown(&vblCall);
+    rbCallDown(&vblKickCall);
     crumb(8);   /* stop() entered - a clean teardown, not a crash */
     crumbOn = false;            /* no writes once the object is going away */
     OSSafeReleaseNULL(nvram);
     OSSafeReleaseNULL(aperture);
     hubpTeardown();
     /* 2y6: both of these put OTG timing back and both need blSetup's BAR5
-     * map, so they run BEFORE blTeardown() unmaps it. drrTeardown() was
-     * written in 2y5 and never called from here at all - it only mattered on
-     * an unload, and this kext panics on `kmutil unload` (2sq) so stop() has
-     * effectively never run. It is wired up now because "never reached" and
-     * "correct" are different claims, and the mode table makes the same
-     * teardown genuinely load-bearing: a kext that stopped while the panel
-     * was at 60 Hz would leave the raster at a refresh nothing advertises. */
+     * map, so they run BEFORE blTeardown() unmaps it. drrTeardown() cancels its
+     * callout with a wait (3bnd-dz), so the revert it does cannot race drrRun.
+     * 3bnd-dz: blParamsTeardown() was never called here, which left the child
+     * RBAMDBacklightParams attached to this object after it went away. */
     modeTeardown();
     drrTeardown();
+    blParamsTeardown();
     blTeardown();
+    if (vblRetPeer) {               /* 3bnd-dz: the retained peer from vblRetSetup */
+        vblRetArmed = 0;
+        vblRetPeer->release();
+        vblRetPeer = nullptr;
+    }
+    if (vblRetSym) {
+        const_cast<OSSymbol *>(vblRetSym)->release();
+        vblRetSym = nullptr;
+    }
     IOFramebuffer::stop(provider);
 }
 

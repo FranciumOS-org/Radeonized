@@ -16041,6 +16041,14 @@ static uint32_t rbgpu_vram_dump_body(uint64_t arg, uint64_t *off_o, uint32_t *le
             return RB_VRAMDUMP_RD_BASE + rd;
         done += ndw * 4u;
     }
+    /* 3bnd-dz: the bytes are screen contents and other apps' buffers. The IORegistry is
+     * readable by every local user, so they are published only under -rbgpudbgptr.
+     * The read itself still happened (vram_rc is OK); vram_withheld says it was not
+     * published. tools/rbvram needs the boot-arg to read the blob. */
+    if (!checkKernelArgument("-rbgpudbgptr")) {
+        rbgpu_diag_set_num("vram_withheld", len);
+        return RB_VRAMDUMP_OK;
+    }
     if (!rbgpu_publish_blob("RBVramBlob", g_vram_buf, len))
         return RB_VRAMDUMP_PUB;
     return RB_VRAMDUMP_OK;

@@ -84,6 +84,7 @@ int tps3_tests(void);         /* 3bnd-aa */
 int digfe_tests(void);        /* 3bnd-ae */
 int physnap_tests(void);      /* 3bnd-ac */
 int pend_tests(void);         /* 3bnd-af */
+int authz_tests(void);        /* 3bnd-dz */
 int dallink_tests(void);      /* 3dlc */
 int dplinkset_tests(void);   /* 3dls */
 int poke_tests(void);         /* 3dpk */
@@ -992,6 +993,7 @@ int main(int argc, char **argv)
     failures += digfe_tests();        /* 3bnd-ae */
     failures += physnap_tests();      /* 3bnd-ac */
     failures += pend_tests();         /* 3bnd-af */
+    failures += authz_tests();        /* 3bnd-dz */
     failures += dallink_tests();      /* 3dlc */
     failures += dplinkset_tests();    /* 3dls */
     failures += poke_tests();         /* 3dpk */

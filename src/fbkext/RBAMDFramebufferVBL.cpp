@@ -179,6 +179,7 @@ void RBAMDFramebuffer::publishVBLState(void)
      * counts are published whether or not they moved, so zero is a reading
      * and not an absence, and the refusal path has its own key (rule 19). */
     setProperty("RBFBAmtrArmed", amtrArmed);
+    setProperty("RBFBDialDenied", dialDenied, 64);   /* 3bnd-dz */
     setProperty("RBFBAmtrGets", amtrGets, 64);
     setProperty("RBFBAmtrSets", amtrSets, 64);
     setProperty("RBFBAmtrPeak", amtrPeak, 64);
@@ -186,7 +187,7 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBAmtrBucket", amtrBucket, 64);
     setProperty("RBFBAmtrNoFlip", amtrNoFlip, 64);
     setProperty("RBFBAmtrSnapped", amtrSnapped);
-    setProperty("RBFBAmtrPtr", amtrPtr, 64);
+    if (dbgPtr) { setProperty("RBFBAmtrPtr", amtrPtr, 64); }   /* 3bnd-dz: kernel address */
     setProperty("RBFBAmtrRefused", amtrRefused, 64);
     /* 2wh: the HUBP write. RBFBHubpArmed is published UNCONDITIONALLY, so it
      * is the rule-15 identity key for this build whatever the boot-args say.
@@ -884,10 +885,10 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBHubpRejectWhy", (uint64_t)hubpRejectWhy, 32);
 
     setProperty("RBFBAmtrFlipSnapped", amtrFlipSnapped);
-    setProperty("RBFBAmtrFlipPtr", amtrFlipPtr, 64);
+    if (dbgPtr) { setProperty("RBFBAmtrFlipPtr", amtrFlipPtr, 64); }   /* 3bnd-dz */
     setProperty("RBFBAmtrFlipRefused", amtrFlipRefused, 64);
     if (amtrFlipSnapped) {
-        setProperty("RBFBAmtrFlipSnap", amtrFlipSnap,
+        if (dbgPtr) setProperty("RBFBAmtrFlipSnap", amtrFlipSnap,
                     (unsigned int)sizeof(amtrFlipSnap));
         /* 2wf: the three fields the static read PREDICTS, published on their
          * own so the boot tests that read instead of assuming it. +0x00 is the
@@ -902,11 +903,11 @@ void RBAMDFramebuffer::publishVBLState(void)
                     *(const uint32_t *)(amtrFlipSnap + 0x00), 32);
         setProperty("RBFBAmtrFlipRot",
                     (uint64_t)amtrFlipSnap[0x04], 32);
-        setProperty("RBFBAmtrFlipA58",
+        if (dbgPtr) setProperty("RBFBAmtrFlipA58",
                     *(const uint64_t *)(amtrFlipSnap + 0x58), 64);
     }
     if (amtrSnapped) {
-        setProperty("RBFBAmtrSnap", amtrSnap, (unsigned int)sizeof(amtrSnap));
+        if (dbgPtr) setProperty("RBFBAmtrSnap", amtrSnap, (unsigned int)sizeof(amtrSnap));   /* 3bnd-dz */
     }
 }
 
@@ -1037,9 +1038,11 @@ void RBAMDFramebuffer::publishFrameTime(void)
     setProperty("RBFBFtLatchWaitNs", rb_ft_mean_ns(&ftLatchWait), 64);
     setProperty("RBFBFtLatchWaitN",  ftLatchWait.n, 64);
     setProperty("RBFBFtLatchWaitMax", ftLatchWait.max_ns, 64);
+    /* 3bnd-dz: the divisor is read once; a reset on the setProperties thread between
+     * the test and the divide must not make it zero. */
+    const uint64_t holdN = ftHoldRunAsks.n;
     setProperty("RBFBFtHoldAsksPm",
-                ftHoldRunAsks.n ? (ftHoldRunAsks.sum_ns * 1000ull)
-                                  / ftHoldRunAsks.n : 0ull, 64);
+                holdN ? (ftHoldRunAsks.sum_ns * 1000ull) / holdN : 0ull, 64);
     setProperty("RBFBFtHoldRunsN", ftHoldRunAsks.n, 64);
 
     /* 2A9: the pending run, and its SHAPE. Published with the vblank period
@@ -1055,9 +1058,9 @@ void RBAMDFramebuffer::publishFrameTime(void)
     setProperty("RBFBFtPendWaitN",  ftPendWait.n, 64);
     setProperty("RBFBFtPendWaitMax", ftPendWait.max_ns, 64);
     setProperty("RBFBFtPendDropped", ftPendWait.dropped, 64);
+    const uint64_t pendN = ftPendRunAsks.n;     /* 3bnd-dz: read once, as above */
     setProperty("RBFBFtPendAsksPm",
-                ftPendRunAsks.n ? (ftPendRunAsks.sum_ns * 1000ull)
-                                  / ftPendRunAsks.n : 0ull, 64);
+                pendN ? (ftPendRunAsks.sum_ns * 1000ull) / pendN : 0ull, 64);
     for (unsigned i = 0; i < RB_FT_HIST_BUCKETS; i++) {
         char key[24];
         snprintf(key, sizeof(key), "RBFBFtPendQ%u", i);
@@ -1113,7 +1116,8 @@ void RBAMDFramebuffer::publishFrameTime(void)
      * transaction. Scaled by the counts actually observed in this window
      * instead of by an assumed ratio - if the ratio changes, this follows it.
      */
-    const uint64_t perTxn = ftWork.n ? ftWork.n : 1;
+    const uint64_t workN = ftWork.n;            /* 3bnd-dz: read once */
+    const uint64_t perTxn = workN ? workN : 1;
     const uint64_t oursNs = work
                           + (get * ftGet.n) / perTxn
                           + (vbl * ftVbl.n) / perTxn;
@@ -1468,7 +1472,57 @@ void RBAMDFramebuffer::vblRetune(uint64_t periodNs)
  * A new interval that first had to expire would put a window of the OLD
  * behaviour at the start of the new arm - which is exactly the kind of seam
  * that makes an A/B measure the transition instead of the two states. */
+/* 3bnd-dz: the dial gate. Every key this kext takes is RB-prefixed (rb_authz.h). A
+ * dictionary holding one is refused for a caller without the administrator
+ * privilege, and the refusal is counted (RBFBDialDenied). A dictionary of keys that
+ * are not ours never reaches the gate or the lock: it goes to the body exactly as
+ * before. The privilege test is on the calling task, which is kernel_task for an
+ * in-kernel caller and so passes. Fails closed if the key scan cannot allocate. */
+#include <IOKit/IOUserClient.h>
+#include <IOKit/IOLocks.h>
+#include <libkern/c++/OSCollection.h>
+#include <kern/task.h>
+#include "rb_authz.h"
+
+static bool rbDictHasDial(OSDictionary *d)
+{
+    /* An OSDictionary's iterator yields its keys. */
+    OSCollectionIterator *it = OSCollectionIterator::withCollection(d);
+    if (!it) { return true; }
+    bool found = false;
+    while (OSObject *o = it->getNextObject()) {
+        const OSString *s = OSDynamicCast(OSString, o);
+        if (s && rb_dial_key_owned(s->getCStringNoCopy())) { found = true; break; }
+    }
+    it->release();
+    return found;
+}
+
+static bool rbCallerAdmin(void)
+{
+    return IOUserClient::clientHasPrivilege(current_task(),
+                                            kIOClientPrivilegeAdministrator) == kIOReturnSuccess;
+}
+
 IOReturn RBAMDFramebuffer::setProperties(OSObject *props)
+{
+    OSDictionary *dict = OSDynamicCast(OSDictionary, props);
+    if (!dict) { return kIOReturnBadArgument; }
+    if (!rbDictHasDial(dict)) { return setPropertiesBody(props); }
+    if (!rbCallerAdmin()) {
+        dialDenied++;
+        return kIOReturnNotPrivileged;
+    }
+    IOLock *lk = static_cast<IOLock *>(dialLock);
+    if (!lk) { return kIOReturnNotReady; }
+    IOLockLock(lk);
+    const IOReturn rc = setPropertiesBody(props);
+    IOLockUnlock(lk);
+    return rc;
+}
+
+/* The dial body. Runs only from setProperties, under dialLock (3bnd-dz). */
+IOReturn RBAMDFramebuffer::setPropertiesBody(OSObject *props)
 {
     OSDictionary *dict = OSDynamicCast(OSDictionary, props);
     if (!dict) { return kIOReturnBadArgument; }

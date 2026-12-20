@@ -115,7 +115,9 @@ uint32_t RBAMDFramebuffer::dptxTrain(uint32_t inst, uint32_t tps,
     dptxTps = tps;
     dptxLanes = lanes;
 
-    const int haveRegs = (dptxArmed && hubpRegs != nullptr) ? 1 : 0;
+    /* 3bnd-dz: blRegs is written below (the training pattern and the link words), so a
+     * null BAR5 backlight map must count as no registers, not as a null store. */
+    const int haveRegs = (dptxArmed && hubpRegs != nullptr && blRegs != nullptr) ? 1 : 0;
     if (haveRegs) { dptxSample(); }   /* target and reference, one sample */
 
     const uint32_t safe = (inst < RB_DPTX_COUNT) ? inst : 0u;

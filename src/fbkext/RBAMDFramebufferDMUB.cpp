@@ -235,7 +235,10 @@ uint32_t RBAMDFramebuffer::dmubMapWin(uint64_t pa, uint64_t fbOff,
 
     if (pci) {
         IODeviceMemory *bar0 = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
-        if (bar0 && fbOff + span <= bar0->getLength()) {
+        /* 3bnd-dz: written as a subtraction, not fbOff + span, which wraps for a fbOff
+         * that is already past the end (ring_pa - fb_offset can underflow). */
+        if (bar0 && fbOff <= bar0->getLength() &&
+            span <= bar0->getLength() - fbOff) {
             IODeviceMemory *sub = IODeviceMemory::withSubRange(bar0, fbOff, span);
             if (sub) {
                 IOMemoryMap *m = sub->map(kIOMapInhibitCache);
@@ -270,7 +273,8 @@ void RBAMDFramebuffer::dmubScanRun(volatile uint8_t *mem, uint32_t span,
 
     *run = 0; *bad = 0; *abm = 0;
 
-    for (off = 0; off + RB_DMUB_CMD_SIZE <= span; off += RB_DMUB_CMD_SIZE) {
+    /* 3bnd-dz: off + 64 <= span wraps for a span near UINT32_MAX; written as a subtraction. */
+    for (off = 0; off <= span && span - off >= RB_DMUB_CMD_SIZE; off += RB_DMUB_CMD_SIZE) {
         for (uint32_t i = 0; i < 4u; i++) { slot[i] = mem[off + i]; }
         const uint32_t h = rb_dmub_get32(slot, 0);
 
@@ -1104,6 +1108,7 @@ void RBAMDFramebuffer::dmubScan(void)
 {
     if (!dmubRing || dmubCap == 0u) { return; }
 
+    if (!dbgPtr) { return; }   /* 3bnd-dz: the window is firmware memory; published only under -rbgpudbgptr */
     const uint32_t bytes = dmubCap;
     uint8_t *buf = (uint8_t *)IOMalloc(bytes);
     if (!buf) { return; }

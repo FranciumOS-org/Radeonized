@@ -101,8 +101,13 @@ static inline void rb_ft_add(struct rb_ft_acc *a, uint64_t ns, uint64_t bound_ns
 
 static inline uint64_t rb_ft_mean_ns(const struct rb_ft_acc *a)
 {
-    if (!a || a->n == 0) { return 0; }
-    return a->sum_ns / a->n;
+    /* 3bnd-dz: read the divisor once. A reset on another thread between the test
+     * and the divide would otherwise turn it into a zero divisor. */
+    uint64_t n;
+    if (!a) { return 0; }
+    n = a->n;
+    if (n == 0) { return 0; }
+    return a->sum_ns / n;
 }
 
 /* The self-check: mean(work) + mean(gap) is the mean interval between

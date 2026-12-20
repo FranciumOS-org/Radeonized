@@ -19,6 +19,10 @@
 #include "rb_dplinkset.h" /* 3dls: the dial ops and the accepted verdicts */
 #include "rb_gpuname.h"  /* 2CA: RB_GPUNAME_MAX for the handover buffer */
 #include "rb_pend.h"     /* 3bnd-af: hook-safe diag and log staging */
+#include "rb_authz.h"    /* 3bnd-dz: dial key test, kernel-address scrub */
+#include <IOKit/IOUserClient.h>
+#include <libkern/c++/OSCollection.h>
+#include <kern/task.h>
 #include <libkern/OSAtomic.h>   /* 3bnd-af: OSBitOrAtomic, OSBitAndAtomic */
 extern void rbgpu_pub_run(void);   /* 3bnd-af: kern_start.cpp, refresh thread */
 extern void rbgpu_pipe1_refresh(void);   /* 3bnd-dh: kern_start.cpp, -rbgpupipe1, refresh thread */
@@ -402,6 +406,11 @@ static void rbgpu_process_multiline_locked(const char *tag, char *buffer, uint64
 /* ---- producers: hook-safe ------------------------------------------------- */
 
 // Called once, from pluginStart() and RembrandtGPUPeer::init(), never from a hook.
+/* 3bnd-dz: kernel addresses are scrubbed from every staged number and line unless the
+ * debug boot-arg -rbgpudbgptr is present (set in RembrandtGPUPeer::init). The
+ * kernel console copy (orig_fn) is never scrubbed. */
+static volatile int g_rbgpu_ptr_redact = 1;
+
 void rbgpu_pend_init(void) {
     initDiagLock();
     if (!g_pendLock) {
@@ -445,6 +454,9 @@ static void rbgpu_pend_num(const char *key, uint64_t val, bool inc) {
         return;
     }
     IOSimpleLockLock(g_pendLock);
+    if (!inc && g_rbgpu_ptr_redact && rb_kptr_num(val)) {   /* 3bnd-dz */
+        val = 0;
+    }
     if (inc) {
         rb_numtab_inc(&g_numTab, key ? key : "");
     } else {
@@ -481,6 +493,7 @@ static void rbgpu_pend_text(uint8_t kind, const char *key, const char *text, boo
         op->when = when;
         strncpy(op->text, src, sizeof(op->text) - 1);
         op->text[sizeof(op->text) - 1] = '\0';
+        if (g_rbgpu_ptr_redact) { rb_kptr_text_scrub(op->text); }   /* 3bnd-dz */
         if (cut || strnlen(src, sizeof(op->text)) >= sizeof(op->text)) {
             rb_pend_note_trunc(&g_pendQ);
         }
@@ -504,6 +517,7 @@ static void rbgpu_pend_logv(uint8_t kind, const char *tag, const char *fmt, va_l
         } else if (n >= (int)sizeof(op->text)) {
             rb_pend_note_trunc(&g_pendQ);
         }
+        if (g_rbgpu_ptr_redact) { rb_kptr_text_scrub(op->text); }   /* 3bnd-dz */
     }
     IOSimpleLockUnlock(g_pendLock);
 }
@@ -525,6 +539,7 @@ void rbgpu_log(const char *fmt, ...) {
 void rbgpu_log_captured_va(const char *tag, const char *fmt, va_list va, void (*orig_fn)(const char *, ...)) {
     char line[512];
     const int n = vsnprintf(line, sizeof(line), fmt, va);
+    if (n < 0) { line[0] = '\0'; }   /* 3bnd-dz: a failed format leaves line undefined */
     rbgpu_pend_text(PEND_LOGTAG, tag, line, n >= (int)sizeof(line));
 
     if (orig_fn) {
@@ -679,8 +694,13 @@ bool RembrandtGPUPeer::init(OSDictionary *dictionary) {
         return false;
     }
 
+    g_rbgpu_ptr_redact = checkKernelArgument("-rbgpudbgptr") ? 0 : 1;   /* 3bnd-dz */
     postRegisterCall = thread_call_allocate(postRegisterAction, this);
-    refreshDiagCall  = thread_call_allocate(refreshDiagAction, this);
+    /* 3bnd-dz: ONCE, so the refresh never runs on two threads at once. Without it a
+     * re-enter while a run is in flight starts a second worker over the static snapshot. */
+    refreshDiagCall  = thread_call_allocate_with_options(refreshDiagAction, this,
+                                                         THREAD_CALL_PRIORITY_HIGH,
+                                                         THREAD_CALL_OPTIONS_ONCE);
 
     return postRegisterCall != nullptr && refreshDiagCall != nullptr;
 }
@@ -689,14 +709,17 @@ void RembrandtGPUPeer::free() {
     if (g_peer == this) {
         g_peer = nullptr;
     }
+    /* 3bnd-dz: cancel AND wait, then free. A callout can still be running on another CPU
+     * after a plain cancel, and it would then use freed memory. The wait is here, not
+     * in stop(): free() runs with no framework lock held. */
     if (postRegisterCall) {
-        thread_call_cancel(postRegisterCall);
-        thread_call_free(postRegisterCall);
+        thread_call_cancel_wait(postRegisterCall);
+        while (!thread_call_free(postRegisterCall)) { thread_call_cancel_wait(postRegisterCall); }
         postRegisterCall = nullptr;
     }
     if (refreshDiagCall) {
-        thread_call_cancel(refreshDiagCall);
-        thread_call_free(refreshDiagCall);
+        thread_call_cancel_wait(refreshDiagCall);
+        while (!thread_call_free(refreshDiagCall)) { thread_call_cancel_wait(refreshDiagCall); }
         refreshDiagCall = nullptr;
     }
     OSSafeReleaseNULL(symSpecialAMDKey);
@@ -1502,7 +1525,11 @@ bool RembrandtGPUPeer::start(IOService *provider) {
     return true;
 }
 
+/* 3bnd-dz: set by stop(); the refresh producers then stop re-arming the callout. */
+static volatile int g_refreshStopping = 0;
+
 void RembrandtGPUPeer::stop(IOService *provider) {
+    g_refreshStopping = 1;
     if (g_peer == this) {
         g_peer = nullptr;
     }
@@ -1541,13 +1568,13 @@ void RembrandtGPUPeer::stop(IOService *provider) {
 static uint64_t g_lastRefreshAt = 0;
 
 void RembrandtGPUPeer::scheduleRefreshDiag() {
-    if (!refreshDiagCall) {
+    if (!refreshDiagCall || g_refreshStopping) {
         return;
     }
     uint64_t now = mach_absolute_time();
     uint64_t interval = 0;
     nanoseconds_to_absolutetime(250ull * 1000ull * 1000ull, &interval);
-    if (g_lastRefreshAt && (now - g_lastRefreshAt) < interval) {
+    if (g_lastRefreshAt && now < g_lastRefreshAt + interval)   /* 3bnd-dz: no unsigned underflow */ {
         return;
     }
     g_lastRefreshAt = now;
@@ -1559,7 +1586,7 @@ void RembrandtGPUPeer::scheduleRefreshDiag() {
  * would leave the values unpublished until an unrelated log line. This enters
  * the refresh call directly; it is only ever driven at the tick rate. */
 void RembrandtGPUPeer::kickRefreshDiag() {
-    if (!refreshDiagCall) {
+    if (!refreshDiagCall || g_refreshStopping) {
         return;
     }
     g_lastRefreshAt = mach_absolute_time();
@@ -1629,13 +1656,13 @@ bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len) {
  * means re-running that A/B on a build with this fix, not reasoning further.
  */
 void RembrandtGPUPeer::refreshDiagSoon() {
-    if (!refreshDiagCall) {
+    if (!refreshDiagCall || g_refreshStopping) {
         return;
     }
     uint64_t now = mach_absolute_time();
     uint64_t interval = 0;
     nanoseconds_to_absolutetime(250ull * 1000ull * 1000ull, &interval);
-    if (g_lastRefreshAt && (now - g_lastRefreshAt) < interval) {
+    if (g_lastRefreshAt && now < g_lastRefreshAt + interval)   /* 3bnd-dz: no unsigned underflow */ {
         g_lastRefreshAt += interval;        /* claim the next slot */
         thread_call_enter_delayed(refreshDiagCall, g_lastRefreshAt);
         return;
@@ -4298,6 +4325,28 @@ void RembrandtGPUPeer::handlePostRegister() {
     }
 }
 
+/* 3bnd-dz: the dial gate. Every key this setter takes is RB-prefixed (src/common/rb_authz.h).
+ * A dictionary holding one is refused for a caller without the administrator
+ * privilege. The test is on the calling task: kernel_task, for an in-kernel caller,
+ * passes. A dictionary of keys that are not ours is never refused here. Fails closed
+ * when the key scan cannot allocate. */
+static bool rbgpu_dict_has_dial(OSDictionary *d) {
+    OSCollectionIterator *it = OSCollectionIterator::withCollection(d);   /* yields keys */
+    if (!it) { return true; }
+    bool found = false;
+    while (OSObject *o = it->getNextObject()) {
+        const OSString *s = OSDynamicCast(OSString, o);
+        if (s && rb_dial_key_owned(s->getCStringNoCopy())) { found = true; break; }
+    }
+    it->release();
+    return found;
+}
+
+static bool rbgpu_caller_admin(void) {
+    return IOUserClient::clientHasPrivilege(current_task(),
+                                            kIOClientPrivilegeAdministrator) == kIOReturnSuccess;
+}
+
 /* 2C2: the one runtime dial this peer takes. Boot 409 measured each Metal
  * command queue's first buffer starting exactly one vblank after the
  * previous one, because `checkTimestamps()` is polled once per vblank and
@@ -4313,6 +4362,10 @@ void RembrandtGPUPeer::handlePostRegister() {
 IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
     if (!dict) { return kIOReturnBadArgument; }
+    if (rbgpu_dict_has_dial(dict) && !rbgpu_caller_admin()) {   /* 3bnd-dz */
+        rbgpu_diag_inc("dial_denied");
+        return kIOReturnNotPrivileged;
+    }
 
     /* 2C4: more than one dial now, so an unrecognised dictionary must still
      * be distinguishable from a recognised one that refused. Each key is
@@ -4726,7 +4779,7 @@ IOReturn RembrandtGPUPeer::callPlatformFunction(const OSSymbol *functionName,
 #define RB_DP_DEFER_OFF     0x282u   // wsaa defer
 #define RB_DP_280_OFF       0x280u
 #define RB_DP_299_OFF       0x299u
-#define RB_DP_MIN_SIZE      0x2a0u
+#define RB_DP_MIN_SIZE      0x388u   /* 3bnd-dz: was 0x2a0; the reads go to 0x384 */
 
 static thread_call_t g_rbgpuAxCalls[3];
 static const uint32_t kRbgpuAxDelaysMs[3] = { 25000, 45000, 75000 };
@@ -4765,6 +4818,7 @@ static void rbgpu_ax_action(thread_call_param_t p0, thread_call_param_t) {
         }
         accel = OSDynamicCast(IOService, it->getNextObject());
         if (accel) {
+            accel->retain();   /* 3bnd-dz: held until the probe returns, past it->release() */
             n = 1;
             while (it->getNextObject()) n++;
             via = c + 1;
@@ -4773,6 +4827,7 @@ static void rbgpu_ax_action(thread_call_param_t p0, thread_call_param_t) {
     }
     rbgpu_diag_set_num(RB_AXKEY("n"), n);
     rbgpu_diag_set_num(RB_AXKEY("via"), via);
+    struct RbAxRef { IOService *p; ~RbAxRef() { if (p) p->release(); } } axRef{accel};   /* 3bnd-dz */
     if (!accel) {
         // Rule 14: a silent return and an absent key look identical.
         rbgpu_diag_set_str(RB_AXKEY("say"), "no IOGraphicsAccelerator2 yet");

@@ -136,6 +136,8 @@ public:
     // 2wc: the 'amtr' counters publishVBLState also reports.
     static const unsigned kAmtrSnapBytes=0x80;
     bool amtrArmed=false;
+    uint64_t dialDenied=0;      /* 3bnd-dz: mirrors RBAMDFramebuffer.hpp */
+    bool dbgPtr=false;          /* 3bnd-dz: mirrors RBAMDFramebuffer.hpp */
     bool amtrSnapped=false;
     uint64_t amtrGets=0;
     uint64_t amtrSets=0;

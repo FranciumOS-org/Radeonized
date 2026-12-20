@@ -49,6 +49,9 @@ int k_fb_read(void *ctx, uint64_t off, uint8_t *dst, uint32_t size)
     IODeviceMemory *bar0 = c->pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
     if (!bar0 || (off & 3) || (size & 3))
         return -1;
+    /* 3bnd-dz: checked before round_page_64(off + size), which wraps for an off near 2^64. */
+    if (off > bar0->getLength() || size > bar0->getLength() - off)
+        return -1;
     uint64_t start = trunc_page_64(off), end = round_page_64(off + size);
     if (end > bar0->getLength())
         return -1;
