@@ -74,11 +74,17 @@ struct rb_fo_cand {
     uint32_t ncomp;    /* complete calls seen for this candidate                  */
 };
 
-/* The candidate shape (the IOSurface facts the hook read): 1280x720, 'l10r', bytes per row
- * 1280 * 4. Returns RB_FO_OK, or the refusal. */
-static inline uint32_t rb_fo_shape(uint32_t fmt, uint32_t bpr, uint32_t w, uint32_t h) {
+/* The candidate shape (the IOSurface facts the hook read): 'l10r', the OTG1 size (1280x720 or
+ * 1920x1080 under -rbgpu1080), bytes per row w * 4. Returns RB_FO_OK, or the refusal. */
+static inline uint32_t rb_fo_shape(uint32_t fmt, uint32_t bpr, uint32_t w, uint32_t h,
+                                   uint32_t want_w, uint32_t want_h) {
+    const int is720  = (w == RB_PIPE1_MEAS_W && h == RB_PIPE1_MEAS_H);
+    const int is1080 = (w == RB_PIPE1_BIG_W && h == RB_PIPE1_BIG_H);
     if (fmt != RB_FO_PIXFMT) return RB_FO_W_FMT;
-    if (w != RB_PIPE1_MEAS_W || h != RB_PIPE1_MEAS_H) return RB_FO_W_SIZE;
+    /* 3bnd-dy: the candidate must be the OTG1 size (want), and that size must be one of the two
+     * supported ones. The pitch is the surface's own bytes per row, checked against the width. */
+    if (w != want_w || h != want_h) return RB_FO_W_SIZE;
+    if (!is720 && !is1080) return RB_FO_W_SIZE;
     if (bpr != w * RB_PIPE1_BPP) return RB_FO_W_PITCH;
     return RB_FO_OK;
 }
@@ -152,9 +158,9 @@ static inline uint32_t rb_fo_newest(const struct rb_fo_cand *c, uint32_t n) {
 
 /* 1 when the candidate is no longer the frame it was staged as: its vtable changed (freed or
  * reused as another class) or its allocation size is not the frame. The caller drops it. */
-static inline uint32_t rb_fo_stale(uint64_t vt_then, uint64_t vt_now, uint64_t alloc) {
+static inline uint32_t rb_fo_stale(uint64_t vt_then, uint64_t vt_now, uint64_t alloc, uint64_t frame) {
     if (vt_then != vt_now) return 1u;
-    return alloc != RB_FO_FRAME_BYTES ? 1u : 0u;
+    return alloc != frame ? 1u : 0u;
 }
 
 /* The chain verdict for one candidate, given the values the kernel read. carve_hi is pipe 0's
@@ -165,9 +171,9 @@ static inline uint32_t rb_fo_chain(uint64_t size, uint64_t mask, uint64_t seg, u
     uint32_t why;
     *lo = 0u; *hi = 0u;
     if (!g->measured) return RB_FO_W_NOPIPE;
-    why = rb_fo_shape(fmt, bpr, w, h);
+    why = rb_fo_shape(fmt, bpr, w, h, g->hact, g->vact);
     if (why != RB_FO_OK) return why;
-    if (size != RB_FO_FRAME_BYTES) return RB_FO_W_SIZE;
+    if (size != (uint64_t)w * h * RB_PIPE1_BPP) return RB_FO_W_SIZE;
     if (mask != RB_FO_MASK_OK) return RB_FO_W_SEG;
     if (seg == 0u || carve_hi == 0u || (seg >> 32) != (uint64_t)carve_hi) return RB_FO_W_SEG;
     *lo = (uint32_t)seg;

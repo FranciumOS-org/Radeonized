@@ -12901,6 +12901,10 @@ static struct rb_sr_track g_sr_tr[RB_SURFRES_N_TRACK];
  * (routed from processX6000) only stamps a sequence number on a held candidate. The refresh
  * thread reads the chain and writes HUBP1. Armed by -rbgpufollow with -rbgpupipe1; not stock. */
 static struct rb_fo_cand g_fo_c[RB_FO_N];
+/* 3bnd-dy: the OTG1 size the follow works at (1280x720, or 1920x1080 under -rbgpu1080).
+ * The refresh sets it; the hooks and the chain read it. 720p is the default. */
+static uint32_t g_fo_want_w = RB_PIPE1_MEAS_W, g_fo_want_h = RB_PIPE1_MEAS_H;
+
 static uint64_t g_fo_gseq   = 0u;                  /* the complete sequence (hook)         */
 static uint64_t g_fo_hits   = 0u;                  /* complete calls on a candidate (diag) */
 static uint32_t g_fo_want   = 0u;                  /* boot arm: -rbgpufollow and pipe 1    */
@@ -12986,7 +12990,8 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
 
     /* 3bnd-dr: a 1280x720 'l10r' resource with a readable vtable is a follow candidate. */
     if (!(flags & RB_SURFRES_F_RESBAD) &&
-        rb_fo_shape(fmt, static_cast<uint32_t>(bpr), static_cast<uint32_t>(w), static_cast<uint32_t>(h)) == RB_FO_OK)
+        rb_fo_shape(fmt, static_cast<uint32_t>(bpr), static_cast<uint32_t>(w), static_cast<uint32_t>(h),
+                  g_fo_want_w, g_fo_want_h) == RB_FO_OK)
         rb_fo_stage(g_fo_c, RB_FO_N, res, rbgpu_sr_q(rd, 0u), fmt, static_cast<uint32_t>(bpr),
                     static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 
@@ -16103,7 +16108,8 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
         p1 = rbgpu_sr_q(resd, RB_FO_R_P1);
         if (!rbgpu_sr_read(p1, p1d, RB_FO_P1_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
         size = rbgpu_sr_q(p1d, RB_FO_P1_SIZE);
-        if (rb_fo_stale(c->vt, vt, size)) { c->used = 0u; g_fo_stale++; continue; }
+        const uint64_t frame = (uint64_t)g_fo_want_w * g_fo_want_h * RB_PIPE1_BPP;
+        if (rb_fo_stale(c->vt, vt, size, frame)) { c->used = 0u; g_fo_stale++; continue; }
         p2 = rbgpu_sr_q(p1d, RB_FO_P1_P2);
         if (!rbgpu_sr_read(p2, p2d, RB_FO_P2_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
         seg = rbgpu_sr_q(p2d, RB_FO_P2_SEG);
@@ -16244,6 +16250,9 @@ uint32_t rbgpu_dps_dial(uint32_t v) {
     return r;
 }
 
+/* 3bnd-dy: -rbgpu1080 armed (set by rbgpu_sws_apply, which needs -rbgpupipe1). */
+static uint32_t g_cfg1080 = 0u;
+
 void rbgpu_pipe1_refresh(void) {
     struct rb_pipe1_in in;
     struct rb_pipe1_geom g;
@@ -16257,6 +16266,8 @@ void rbgpu_pipe1_refresh(void) {
     in.otg_ctrl = 0u; in.htot = 0u; in.hblank = 0u; in.hsync = 0u;
     in.vtot = 0u; in.vblank = 0u; in.vsync = 0u;
     in.hubp1_vp = 0u; in.hubp1_pitch = 0u; in.det1 = 0u;
+    in.cfg1080 = g_cfg1080;
+    uint32_t hubp1_cntl = 0u;
     if (in.live && in.enc_ok) {
         in.otg_ctrl = rbgpu_p1_rd(RB_P1_OTG_CTRL);
         in.htot   = rbgpu_p1_rd(RB_P1_OTG_HTOT);
@@ -16268,9 +16279,12 @@ void rbgpu_pipe1_refresh(void) {
         in.hubp1_vp    = rbgpu_p1_rd(RB_P1_HUBP1_VP);
         in.hubp1_pitch = rbgpu_p1_rd(RB_P1_HUBP1_PITCH);
         in.det1   = rbgpu_p1_rd(RB_P1_DET1);
+        hubp1_cntl = rbgpu_p1_rd(RB_P1_HUBP1_CNTL);   /* 3bnd-dy: read only */
     }
     g.hact = 0u; g.vact = 0u; g.viewport = 0u; g.pitch_m1 = 0u; g.measured = 0u;
     why = rb_pipe1_preflight(&in, &g, g_pipe1_up);
+    g_fo_want_w = g.measured ? g.hact : RB_PIPE1_MEAS_W;   /* 3bnd-dy: the follow size */
+    g_fo_want_h = g.measured ? g.vact : RB_PIPE1_MEAS_H;
     /* 3bnd-dj: the OTG1 active size is RBSurfRes's gate (0 without timing: nothing matches). */
     g_sr_want_w = g.hact;
     g_sr_want_h = g.vact;
@@ -16299,6 +16313,8 @@ void rbgpu_pipe1_refresh(void) {
     rbgpu_diag_set_num("p1_vp",     in.hubp1_vp);
     rbgpu_diag_set_num("p1_pitch",  in.hubp1_pitch);
     rbgpu_diag_set_num("p1_det1",   in.det1);
+    rbgpu_diag_set_num("p1_uflow",  (hubp1_cntl >> 28) & 7u);   /* 3bnd-dy: HUBP1 underflow status */
+    rbgpu_diag_set_num("p1_hcntl",  hubp1_cntl);
     rbgpu_diag_set_num("p1_hact",   g.hact);
     rbgpu_diag_set_num("p1_vact",   g.vact);
     rbgpu_diag_set_num("p1_stage",  g_pipe1_stage);
@@ -16906,6 +16922,7 @@ static void rbgpu_sws_apply(KernelPatcher &patcher, size_t id,
         "__ZNK35AMDRadeonX6000_AmdRadeonFramebuffer22isSoftwareScalerTimingERK28AmdDetailedTimingInformation";
     g_sws_armed = (g_dal_on && checkKernelArgument("-rbgpu1080") &&
                    checkKernelArgument("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
+    g_cfg1080 = g_sws_armed;   /* 3bnd-dy: the pipe-1 1080p stage reads this */
     rbgpu_diag_set_num("sws_armed",  g_sws_armed);
     rbgpu_diag_set_num("sws_routed", 0u);
     if (!g_sws_armed) {

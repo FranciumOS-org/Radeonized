@@ -62,10 +62,10 @@ static void case_ring_full(void) {
 }
 
 static void case_shape(void) {
-    ck(rb_fo_shape(RB_FO_PIXFMT, 5120u, 1280u, 720u) == RB_FO_OK, "shape: l10r 1280x720 pitch 5120 passes");
-    ck(rb_fo_shape(0x42475241u, 5120u, 1280u, 720u) == RB_FO_W_FMT, "shape: ARGB8 is refused (format)");
-    ck(rb_fo_shape(RB_FO_PIXFMT, 7680u, 1920u, 1080u) == RB_FO_W_SIZE, "shape: laptop size refused");
-    ck(rb_fo_shape(RB_FO_PIXFMT, 5376u, 1280u, 720u) == RB_FO_W_PITCH, "shape: padded pitch refused");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 5120u, 1280u, 720u, 1280u, 720u) == RB_FO_OK, "shape: l10r 1280x720 pitch 5120 passes");
+    ck(rb_fo_shape(0x42475241u, 5120u, 1280u, 720u, 1280u, 720u) == RB_FO_W_FMT, "shape: ARGB8 is refused (format)");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 7680u, 1920u, 1080u, 1280u, 720u) == RB_FO_W_SIZE, "shape: laptop size refused");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 5376u, 1280u, 720u, 1280u, 720u) == RB_FO_W_PITCH, "shape: padded pitch refused");
 }
 
 static void case_chain(void) {
@@ -100,9 +100,9 @@ static void case_chain(void) {
 }
 
 static void case_stale(void) {
-    ck(rb_fo_stale(1u, 2u, 0x384000ull) == 1u, "stale: a changed vtable drops the candidate");
-    ck(rb_fo_stale(1u, 1u, 0x380000ull) == 1u, "stale: a reused allocation drops the candidate");
-    ck(rb_fo_stale(1u, 1u, 0x384000ull) == 0u, "stale: the same class and frame size is kept");
+    ck(rb_fo_stale(1u, 2u, 0x384000ull, 0x384000ull) == 1u, "stale: a changed vtable drops the candidate");
+    ck(rb_fo_stale(1u, 1u, 0x380000ull, 0x384000ull) == 1u, "stale: a reused allocation drops the candidate");
+    ck(rb_fo_stale(1u, 1u, 0x384000ull, 0x384000ull) == 0u, "stale: the same class and frame size is kept");
 }
 
 static void case_plan(void) {
@@ -169,7 +169,37 @@ static void case_newest_empty(void) {
     ck(rb_fo_newest(c, RB_FO_N) == RB_FO_N, "newest: no candidate gives none");
 }
 
+
+/* 3bnd-dy: the 1920x1080 follow. Want = OTG1 size; the candidate must match it, and a size
+ * outside {1280x720, 1920x1080} is refused whatever the want. */
+static void case_big(void) {
+    const uint64_t f1080 = 1920ull * 1080ull * 4ull;   /* 0x7e9000 */
+    struct rb_pipe1_geom g;
+    ck(rb_fo_shape(RB_FO_PIXFMT, 7680u, 1920u, 1080u, 1920u, 1080u) == RB_FO_OK,
+       "big shape: l10r 1920x1080 pitch 7680 passes when OTG1 is 1920x1080");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 7680u, 1920u, 1080u, 1280u, 720u) == RB_FO_W_SIZE,
+       "big shape: 1920x1080 candidate refused when OTG1 is 1280x720");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 5120u, 1280u, 720u, 1920u, 1080u) == RB_FO_W_SIZE,
+       "big shape: 1280x720 candidate refused when OTG1 is 1920x1080");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 5376u, 1920u, 1080u, 1920u, 1080u) == RB_FO_W_PITCH,
+       "big shape: padded pitch refused at 1920");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 4096u, 1024u, 768u, 1024u, 768u) == RB_FO_W_SIZE,
+       "big shape: 1024x768 is not a supported size");
+    ck(rb_fo_stale(1u, 1u, f1080, f1080) == 0u, "big stale: 1920x1080 frame kept");
+    ck(rb_fo_stale(1u, 1u, 0x384000ull, f1080) == 1u, "big stale: 720p allocation dropped at 1080");
+    /* chain: a 1920x1080 candidate against a 1920x1080 geometry (measured via the big gate) */
+    memset(&g, 0, sizeof g);
+    g.hact = 1920u; g.vact = 1080u; g.measured = 1u;
+    ck(rb_fo_chain(f1080, 0xfffull, 0xf400100000ull, 0xf4u, &g, RB_FO_PIXFMT, 7680u, 1920u, 1080u,
+                   &(uint32_t){0}, &(uint32_t){0}) == RB_FO_OK,
+       "big chain: 1920x1080 candidate with the frame size passes");
+    ck(rb_fo_chain(0x384000ull, 0xfffull, 0xf400100000ull, 0xf4u, &g, RB_FO_PIXFMT, 5120u, 1280u, 720u,
+                   &(uint32_t){0}, &(uint32_t){0}) == RB_FO_W_SIZE,
+       "big chain: 720p candidate refused against a 1080p OTG1");
+}
+
 int follow_tests(void) {
+    case_big();
     const int before = fails;
     case_stage_note_newest();
     case_ring_full();

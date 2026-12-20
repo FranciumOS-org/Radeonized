@@ -18,6 +18,7 @@ static void ck(int cond, const char *what) {
 /* 1280x720 at 60 Hz, synthetic: htot 1650, blank 110..1390, sync 0..40;
  * vtot 750, blank 30..750, sync 0..5. */
 static void in_1280(struct rb_pipe1_in *in) {
+    in->cfg1080 = 0u;
     in->armed = 1; in->live = 1; in->enc_ok = 1;
     in->otg_ctrl = 0x00011201u;
     in->htot = 1650u;  in->hblank = (1390u << 16) | 110u;  in->hsync = (40u << 16) | 0u;
@@ -309,8 +310,46 @@ static void case_derive_otg(void) {
     ck(o.vtg_ctrl != 0x02e90000u, "derive: ENABLE bit is set, not dropped");
 }
 
+
+/* 3bnd-dy: -rbgpu1080. 1920x1080 is supported only when armed; any other size refuses; the
+ * 1080p plan uses the OTG1 blank words and keeps the measured DET1 and request-size words. */
+static void case_big(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    struct rb_pipe1_w w[RB_PIPE1_MAX];
+    uint32_t n, i, saw_dsh = 0u, saw_vtg = 0u, saw_det = 0u, saw_req = 0u, saw_vp = 0u, saw_pitch = 0u;
+    uint32_t vtg_want;
+    in_1920(&in); in.cfg1080 = 1u;
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_OK, "big gate: 1920x1080 runs when armed");
+    ck(g.measured == 1u, "big gate: preflight marks the armed 1080p size as supported");
+    n = rb_pipe1_plan_stage1(&g, w, RB_PIPE1_MAX);
+    ck(n >= 20u && n <= RB_PIPE1_MAX, "big plan: stage 1 has writes at 1080p");
+    vtg_want = RB_P1_VTG_ENABLE | ((rb_otg_hi(in.vblank) & 0x1fffu) << 16);
+    for (i = 0u; i < n; i++) {
+        if (w[i].dw == 0x433au && w[i].val == in.hblank) saw_dsh++;
+        if (w[i].dw == 0x39eeu && w[i].val == vtg_want) saw_vtg++;
+        if (w[i].dw == RB_P1_DET1 && w[i].val == 3u) saw_det++;
+        if (w[i].dw == 0x3b8du && w[i].val == 0x055d0300u) saw_req++;
+        if (w[i].dw == RB_P1_HUBP1_VP && w[i].val == 0x04380780u) saw_vp++;
+        if (w[i].dw == RB_P1_HUBP1_PITCH && w[i].val == 0x77fu) saw_pitch++;
+        if (!rb_pipe1_dw_ok(w[i].dw)) saw_det += 1000u;
+    }
+    ck(saw_dsh == 1u, "big plan: DSCL1 H blank is the OTG1 word");
+    ck(saw_vtg == 1u, "big plan: VTG1 is ENABLE | V blank start");
+    ck(saw_det == 1u, "big plan: DET1 is the measured 3 (INFERRED width-independent)");
+    ck(saw_req == 1u, "big plan: request size is the measured word (INFERRED width-independent)");
+    ck(saw_vp == 1u, "big plan: viewport is 1920x1080 from OTG1");
+    ck(saw_pitch == 1u, "big plan: pitch is 1919 from OTG1");
+    in_1920(&in); in.cfg1080 = 0u;
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMEASURED, "big gate: unarmed 1920x1080 refuses");
+    in_1280(&in); in.cfg1080 = 1u;
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_OK, "big gate: 1280x720 still runs when armed");
+    in_1280(&in); in.cfg1080 = 1u; in.hblank = (1476u << 16) | 110u;
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMEASURED, "big gate: 1366x720 refuses when armed");
+}
+
 int pipe1_tests(void) {
     int before = fails;
+    case_big();
     case_owned();
     case_lost();
     case_geom_measured();

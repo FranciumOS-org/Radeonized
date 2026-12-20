@@ -38,6 +38,8 @@
 
 #define RB_PIPE1_MEAS_W    1280u
 #define RB_PIPE1_MEAS_H    720u
+#define RB_PIPE1_BIG_W     1920u      /* 3bnd-dy: the 1080p experiment, -rbgpu1080 only */
+#define RB_PIPE1_BIG_H     1080u
 #define RB_PIPE1_BPP       4u          /* ARGB2101010, linear, 4 bytes */
 #define RB_PIPE1_ALIGN     0x1000u     /* surface base is page aligned */
 #define RB_PIPE1_VRAM_END  0x20000000u /* 512 MB UMA carve-out (uma-framebuffer-512mb) */
@@ -55,6 +57,7 @@
 #define RB_P1_DET1         0x398du     /* DCHUBBUB_DET1_CTRL */
 #define RB_P1_HUBP1_PITCH  0x3ba3u     /* HUBPREQ1 surface pitch, pixels - 1 */
 #define RB_P1_HUBP1_VP     0x3b86u     /* HUBPREQ1 viewport, height << 16 | width */
+#define RB_P1_HUBP1_CNTL   0x3b8fu     /* HUBP1_DCHUBP_CNTL: UNDERFLOW_STATUS bits 30:28 (read only) */
 #define RB_P1_HUBP1_LO     0x3ba6u     /* HUBPREQ1 DCSURF_PRIMARY_SURFACE_ADDRESS */
 #define RB_P1_HUBP1_HI     0x3ba7u     /* ... _HIGH, the carve-out high dword */
 #define RB_P1_HUBP0_HI     0x3acbu     /* pipe 0's address high: READ ONLY, the carve-out */
@@ -93,10 +96,12 @@ struct rb_pipe1_in {
     uint32_t hubp1_vp;
     uint32_t hubp1_pitch;   /* HUBPREQ1 pitch word; sleep and modeset reset it (3bnd-dh) */
     uint32_t det1;
+    uint32_t cfg1080;       /* 3bnd-dy: -rbgpu1080 armed: 1920x1080 is supported */
 };
 
 struct rb_pipe1_geom {
     uint32_t hact, vact;
+    uint32_t hblank, vblank;   /* 3bnd-dy: raw OTG1 blank words (the DSCL1 and VTG1 source) */
     uint32_t viewport;
     uint32_t pitch_m1;
     uint32_t measured;
@@ -146,6 +151,7 @@ static inline uint32_t rb_pipe1_geom(const struct rb_pipe1_in *in, struct rb_pip
     const uint32_t vact = rb_otg_hi(in->vblank) - rb_otg_lo(in->vblank);
 
     g->hact = 0u; g->vact = 0u; g->viewport = 0u; g->pitch_m1 = 0u; g->measured = 0u;
+    g->hblank = in->hblank; g->vblank = in->vblank;
     if (!htot || !vtot) return RB_P1_W_NOTIMING;
     if (!hact || !vact || hact >= htot || vact >= vtot) return RB_P1_W_NOTIMING;
     if (hact > 0x3fffu || vact > 0x3fffu) return RB_P1_W_NOTIMING;
@@ -170,7 +176,11 @@ static inline uint32_t rb_pipe1_preflight(const struct rb_pipe1_in *in, struct r
     if (!rb_pipe1_otg_on(in->otg_ctrl)) return RB_P1_W_NOMONITOR;
     why = rb_pipe1_geom(in, g);
     if (why != RB_P1_OK) return why;
-    if (!g->measured) return RB_P1_W_NOMEASURED;
+    /* 3bnd-dy: 720p is always supported; 1920x1080 only under -rbgpu1080. Any other size refuses. */
+    if (!g->measured) {
+        if (!(in->cfg1080 && g->hact == RB_PIPE1_BIG_W && g->vact == RB_PIPE1_BIG_H)) return RB_P1_W_NOMEASURED;
+        g->measured = 1u;
+    }
     /* A pipe we brought up (owned) may have been reset by sleep or a modeset: its viewport
      * is then re-applied, not treated as someone else's. */
     if (!owned && in->hubp1_vp != 0u && in->hubp1_vp != g->viewport) return RB_P1_W_BUSY;
@@ -235,6 +245,24 @@ static inline uint32_t rb_pipe1_part_action(uint32_t mask, uint32_t done) {
 #define RB_P1_PUT(d, v) do { if (n >= cap) return 0u; \
                              o[n].dw = (d); o[n].val = (v); n++; } while (0)
 
+/* 3bnd-dx: the DSCL1 and VTG1 words that follow OTG1 directly. Measured on boot 751 (the
+ * live readback at 1280x720 50 Hz, htot 1980, vtot 750): OTG1 H blank 0x01040604, V blank
+ * 0x001902e9; DSCL1_OTG_H_BLANK = 0x01040604, DSCL1_OTG_V_BLANK = 0x001902e9 and VTG1_CONTROL
+ * = 0x82e90000 (ENABLE bit 31, VCOUNT_INIT = the V blank start, rb_otg_hi = 745). The
+ * measured stage-1 writes carry the same three values, so this derivation is the control.
+ * Not wired into rb_pipe1_plan_stage1: the 1080p stage stays refused (DET1 and request size
+ * are not derivable from the headers, journal 3bnd-dx). */
+#define RB_P1_VTG_ENABLE  0x80000000u
+struct rb_pipe1_otgw {
+    uint32_t dscl_hblank, dscl_vblank, vtg_ctrl;
+};
+static inline void rb_pipe1_derive_otg(uint32_t hblank, uint32_t vblank,
+                                       struct rb_pipe1_otgw *o) {
+    o->dscl_hblank = hblank;
+    o->dscl_vblank = vblank;
+    o->vtg_ctrl    = RB_P1_VTG_ENABLE | ((rb_otg_hi(vblank) & 0x1fffu) << 16);
+}
+
 /* The bring-up writes, in order (pipe1_up.sh steps 1..4, plane2.sh for the rest).
  * Returns the count; 0 when the mode is not the measured one (refused, not scaled).
  * The HUBP1_CNTL pair is written twice on purpose: the second value is the final one
@@ -244,11 +272,19 @@ static inline uint32_t rb_pipe1_plan_stage1(const struct rb_pipe1_geom *g,
                                             struct rb_pipe1_w *o, uint32_t cap) {
     uint32_t n = 0u;
     if (!g->measured) return 0u;
+    /* 3bnd-dy: the 1920x1080 blank words come from OTG1 (the derivation above); 720p keeps the
+     * measured constants, which the same derivation reproduces for 720p50 (rb_pipe1_derive_otg). */
+    struct rb_pipe1_otgw ot;
+    uint32_t dsh = 0x01040604u, dsv = 0x001902e9u, vtg = 0x82e90000u;
+    if (g->hact == RB_PIPE1_BIG_W) {
+        rb_pipe1_derive_otg(g->hblank, g->vblank, &ot);
+        dsh = ot.dscl_hblank; dsv = ot.dscl_vblank; vtg = ot.vtg_ctrl;
+    }
     RB_P1_PUT(RB_P1_DET1, 3u);
     RB_P1_PUT(0x4326u, 1u);          RB_P1_PUT(0x4328u, 1u);
     RB_P1_PUT(0x4329u, 0x01110111u); RB_P1_PUT(0x432bu, 0x01000000u);
     RB_P1_PUT(0x432fu, 0x01000000u); RB_P1_PUT(0x4337u, 0x100u);
-    RB_P1_PUT(0x433au, 0x01040604u); RB_P1_PUT(0x433bu, 0x001902e9u);
+    RB_P1_PUT(0x433au, dsh); RB_P1_PUT(0x433bu, dsv);
     RB_P1_PUT(0x3b90u, 0x700001u);   RB_P1_PUT(0x42f0u, 0x70000010u);
     RB_P1_PUT(0x3bd1u, 0x3d0000u);   RB_P1_PUT(0x3bd2u, 0x3d07ffu);
     RB_P1_PUT(RB_P1_HUBP1_PITCH, g->pitch_m1);
@@ -257,7 +293,7 @@ static inline uint32_t rb_pipe1_plan_stage1(const struct rb_pipe1_geom *g,
     RB_P1_PUT(0x3b8du, 0x055d0300u); RB_P1_PUT(0x42fbu, 0x24000000u);
     RB_P1_PUT(0x3b8fu, 0x84001011u); RB_P1_PUT(0x3b8fu, 0x1010u);
     RB_P1_PUT(0x9023u, 0xffff0461u); RB_P1_PUT(0x9584u, 0x4001u);
-    RB_P1_PUT(0x39eeu, 0x82e90000u); RB_P1_PUT(0x4d6eu, 0x40u);
+    RB_P1_PUT(0x39eeu, vtg); RB_P1_PUT(0x4d6eu, 0x40u);
     RB_P1_PUT(0x9022u, 1u);          RB_P1_PUT(RB_P1_MPCC1_TOP, 1u);
     return n;
 }
@@ -342,23 +378,5 @@ static inline int rb_pipe1_exact(uint32_t dw) {
            dw == RB_P1_HUBP1_LO || dw == RB_P1_HUBP1_HI;
 }
 
-
-/* 3bnd-dx: the DSCL1 and VTG1 words that follow OTG1 directly. Measured on boot 751 (the
- * live readback at 1280x720 50 Hz, htot 1980, vtot 750): OTG1 H blank 0x01040604, V blank
- * 0x001902e9; DSCL1_OTG_H_BLANK = 0x01040604, DSCL1_OTG_V_BLANK = 0x001902e9 and VTG1_CONTROL
- * = 0x82e90000 (ENABLE bit 31, VCOUNT_INIT = the V blank start, rb_otg_hi = 745). The
- * measured stage-1 writes carry the same three values, so this derivation is the control.
- * Not wired into rb_pipe1_plan_stage1: the 1080p stage stays refused (DET1 and request size
- * are not derivable from the headers, journal 3bnd-dx). */
-#define RB_P1_VTG_ENABLE  0x80000000u
-struct rb_pipe1_otgw {
-    uint32_t dscl_hblank, dscl_vblank, vtg_ctrl;
-};
-static inline void rb_pipe1_derive_otg(uint32_t hblank, uint32_t vblank,
-                                       struct rb_pipe1_otgw *o) {
-    o->dscl_hblank = hblank;
-    o->dscl_vblank = vblank;
-    o->vtg_ctrl    = RB_P1_VTG_ENABLE | ((rb_otg_hi(vblank) & 0x1fffu) << 16);
-}
 
 #endif /* RB_PIPE1_H */
