@@ -16424,9 +16424,27 @@ bool rbgpu_poke_dial(uint64_t arg) {
 static uint64_t g_vram_calls = 0;
 static uint32_t g_vram_buf[RB_VRAMDUMP_REQ_MAX / 4u];
 
+/* 3bnd-et: the RBVramFloor dial, the read floor in bytes (src/common/rb_vramdump.h,
+ * rb_vramdump_floor). 0 is the default, 16 MB. RAM only: a boot starts at 0 again.
+ * Written from setProperties; read by the plan on the same thread and by the refresh
+ * thread's RBVramFloorEff publish. A dword-aligned uint64 store is not torn on this
+ * arch, and a stale read only delays the publish by one refresh. */
+static volatile uint64_t g_vram_floor_dial = 0;
+
+void rbgpu_vram_floor_set(uint64_t dial) {
+    g_vram_floor_dial = dial;
+    /* Staged, not published here: the refresh thread publishes RBVramFloorEff. */
+    rbgpu_diag_set_num("vram_floor_eff", rb_vramdump_floor(dial));
+}
+
+uint64_t rbgpu_vram_floor_eff(void) {
+    return rb_vramdump_floor(g_vram_floor_dial);
+}
+
 static uint32_t rbgpu_vram_dump_body(uint64_t arg, uint64_t *off_o, uint32_t *len_o) {
     const uint32_t v = rb_vramdump_plan(arg, g_poke_armed ? 1 : 0,
-                                        g_mmidx_lock != nullptr ? 1 : 0, off_o, len_o);
+                                        g_mmidx_lock != nullptr ? 1 : 0,
+                                        rbgpu_vram_floor_eff(), off_o, len_o);
     if (!rb_vramdump_accepted(v))
         return v;
     const uint64_t off = *off_o;

@@ -22,7 +22,7 @@
  *   V1 not armed                         -> DISARMED   (-rbgpudalpoke, pipe live)
  *   V2 no MM_INDEX lock                  -> NOLOCK
  *   V3 offset not dword aligned          -> OFF_ALIGN
- *   V4 offset below 16 MB                -> OFF_LOW
+ *   V4 offset below the floor            -> OFF_LOW   (floor: RBVramFloor dial, default 16 MB)
  *   V5 length zero                       -> LEN_ZERO
  *   V6 length not a dword multiple       -> LEN_ALIGN
  *   V7 length above 64 KB                -> LEN_MAX
@@ -39,7 +39,8 @@
 
 #define RB_VRAMDUMP_OFF_BITS    40u
 #define RB_VRAMDUMP_OFF_MASK    ((1ull << RB_VRAMDUMP_OFF_BITS) - 1ull)
-#define RB_VRAMDUMP_OFF_MIN     0x01000000ull     /* 16 MB, the floor (V4)            */
+#define RB_VRAMDUMP_OFF_MIN     0x01000000ull     /* 16 MB, the default floor (V4)    */
+#define RB_VRAMDUMP_FLOOR_LO    0x00400000ull     /* 4 MB, the lowest floor the dial can set */
 #define RB_VRAMDUMP_VRAM_END    0x20000000ull     /* 512 MB UMA carve-out (CLAUDE.md) */
 #define RB_VRAMDUMP_REQ_MAX     0x10000u          /* 64 KB per request (V7)           */
 #define RB_VRAMDUMP_CHUNK_DW    16u               /* rb_dmubwsub_vram_read's ndw limit */
@@ -56,6 +57,22 @@
 #define RB_VRAMDUMP_PUB         9u   /* the RBVramBlob publish did not land     */
 #define RB_VRAMDUMP_RD_BASE     16u   /* 16 + rb_dmubwsub_vram_read code (0 is never sent) */
 
+/* 3bnd-et: the effective VRAM read floor for a RBVramFloor dial value (bytes).
+ * Unset (0) or garbage (not dword aligned) is the default, 16 MB. Anything else is
+ * clamped to [4 MB, 16 MB]: the dial can lower the floor to 4 MB and no further, and
+ * can never raise it above the default. RAM only; the plugin does not keep it across
+ * boots. */
+static inline uint64_t rb_vramdump_floor(uint64_t dial)
+{
+    if (dial == 0ull || (dial & 3ull) != 0ull)
+        return RB_VRAMDUMP_OFF_MIN;
+    if (dial < RB_VRAMDUMP_FLOOR_LO)
+        return RB_VRAMDUMP_FLOOR_LO;
+    if (dial > RB_VRAMDUMP_OFF_MIN)
+        return RB_VRAMDUMP_OFF_MIN;
+    return dial;
+}
+
 static inline uint64_t rb_vramdump_pack(uint64_t off, uint32_t len)
 {
     return (off & RB_VRAMDUMP_OFF_MASK) | ((uint64_t)len << RB_VRAMDUMP_OFF_BITS);
@@ -67,10 +84,12 @@ static inline void rb_vramdump_unpack(uint64_t arg, uint64_t *off, uint32_t *len
     if (len) { *len = (uint32_t)(arg >> RB_VRAMDUMP_OFF_BITS); }
 }
 
-/* The decision. armed and have_lock are the plugin's state. The unpacked fields
- * are always written to *off_o and *len_o when given, accepted or not. */
+/* The decision. armed and have_lock are the plugin's state. floor is the RBVramFloor
+ * dial value (0 = default); it is clamped by rb_vramdump_floor here as well, so no
+ * caller can pass a floor below 4 MB. The unpacked fields are always written to
+ * *off_o and *len_o when given, accepted or not. */
 static inline uint32_t rb_vramdump_plan(uint64_t arg, int armed, int have_lock,
-                                        uint64_t *off_o, uint32_t *len_o)
+                                        uint64_t floor, uint64_t *off_o, uint32_t *len_o)
 {
     uint64_t off = 0;
     uint32_t len = 0;
@@ -85,7 +104,7 @@ static inline uint32_t rb_vramdump_plan(uint64_t arg, int armed, int have_lock,
         return RB_VRAMDUMP_NOLOCK;
     if ((off & 3ull) != 0ull)
         return RB_VRAMDUMP_OFF_ALIGN;
-    if (off < RB_VRAMDUMP_OFF_MIN)
+    if (off < rb_vramdump_floor(floor))
         return RB_VRAMDUMP_OFF_LOW;
     if (len == 0u)
         return RB_VRAMDUMP_LEN_ZERO;

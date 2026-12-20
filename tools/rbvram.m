@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 /* 3bnd-bz: rbvram, a read-only VRAM dump through RembrandtGPUPeer (-rbgpudalpoke).
  *
- *   rbvram 0xOFFSET 0xLENGTH outfile
+ *   rbvram [--floor 0xBYTES] 0xOFFSET 0xLENGTH outfile
  *
  * OFFSET is a VRAM byte offset, LENGTH a byte count. Both are dword multiples (the
- * offset is also at least 16 MB, and offset + length stays inside the 512 MB carve-out).
+ * offset is also at least the read floor, and offset + length stays inside the 512 MB
+ * carve-out). The read floor defaults to 16 MB. --floor 0xBYTES first sets the plugin's
+ * RBVramFloor dial (3bnd-et; RAM only, clamped to 4..16 MB, reset by a reboot) and waits
+ * until RBVramFloorEff shows the effective floor. Without --floor the tool assumes 16 MB
+ * and refuses anything below it, whatever the plugin's dial holds. Example, one-off read
+ * of the MSI buffer: rbvram --floor 0x700000 0x700000 0x1000 out.bin
  * The range is read in 64 KB requests. Each request is sent as RBVramRead, the tool waits
  * for the plugin's vram_seq to advance, checks vram_rc, vram_off and vram_len echo the
  * request, reads RBVramBlob, and checks its length before writing a byte. Any failure
@@ -36,7 +41,7 @@ static const char *rcName(uint32_t rc)
     static const char *names[] = {
         "OK", "DISARMED (boot without -rbgpudalpoke, or -rbgpudalpipe not live)",
         "NOLOCK (no MM_INDEX lock: plugin predates 3bnd-bz)",
-        "OFF_ALIGN (offset not dword aligned)", "OFF_LOW (offset below 16 MB)",
+        "OFF_ALIGN (offset not dword aligned)", "OFF_LOW (offset below the RBVramFloor)",
         "LEN_ZERO", "LEN_ALIGN (length not a dword multiple)",
         "LEN_MAX (above 64 KB)", "RANGE (past the 512 MB carve-out)",
         "PUB (RBVramBlob did not publish)" };
@@ -61,6 +66,34 @@ static unsigned long long keyValue(NSDictionary *dg, NSString *key, BOOL *presen
     NSNumber *v = dg[key];
     *present = (v != nil);
     return v ? [v unsignedLongLongValue] : 0ull;
+}
+
+/* Set the RBVramFloor dial, then poll RBVramFloorEff (published on the plugin's refresh
+ * thread, so it can lag) until it shows the floor the dial clamps to. 0 = not set. */
+static BOOL setFloor(io_service_t peer, unsigned long long dial, unsigned long long want)
+{
+    NSDictionary *set = @{ @"RBVramFloor": @(dial) };
+    kern_return_t kr = IORegistryEntrySetCFProperties(peer, (__bridge CFTypeRef)set);
+    if (kr != KERN_SUCCESS) {
+        fprintf(stderr, "rbvram: RBVramFloor set returned %#x (root needed?)\n", kr);
+        return NO;
+    }
+    for (unsigned waited = 0; waited < POLL_MAX; waited += POLL_US) {
+        CFTypeRef e = IORegistryEntryCreateCFProperty(peer, CFSTR("RBVramFloorEff"),
+                                                      kCFAllocatorDefault, 0);
+        if (e && CFGetTypeID(e) == CFNumberGetTypeID()) {
+            unsigned long long got = 0;
+            CFNumberGetValue((CFNumberRef)e, kCFNumberSInt64Type, &got);
+            CFRelease(e);
+            if (got == want)
+                return YES;
+        } else if (e) {
+            CFRelease(e);
+        }
+        usleep(POLL_US);
+    }
+    fprintf(stderr, "rbvram: RBVramFloorEff did not reach %#llx within 10 s\n", want);
+    return NO;
 }
 
 /* Send one RBVramRead, then poll until vram_seq advances. Returns the diag, or nil. */
@@ -116,19 +149,49 @@ static int fail(FILE *f, const char *path, const char *why)
 
 int main(int argc, char **argv)
 {
-    if (argc != 4) {
-        fprintf(stderr, "usage: rbvram 0xOFFSET 0xLENGTH outfile\n");
+    const char *usage = "usage: rbvram [--floor 0xBYTES] 0xOFFSET 0xLENGTH outfile\n";
+    int a = 1;
+    int haveFloor = 0;
+    unsigned long long floorDial = 0;
+    if (a < argc && strcmp(argv[a], "--floor") == 0) {
+        char *ef = NULL;
+        if (a + 1 >= argc || !argv[a + 1][0]) {
+            fprintf(stderr, "%s", usage);
+            return 2;
+        }
+        floorDial = strtoull(argv[a + 1], &ef, 0);
+        if (*ef != '\0') {
+            fprintf(stderr, "rbvram: --floor takes a number of bytes\n");
+            return 2;
+        }
+        haveFloor = 1;
+        a += 2;
+    }
+    if (argc - a != 3) {
+        fprintf(stderr, "%s", usage);
         return 2;
     }
+    /* The floor the plugin will use: the dial clamped to 4..16 MB (0 or garbage = 16 MB).
+     * Without --floor this is the default, so the tool never assumes a lower floor. */
+    const uint64_t floorEff = rb_vramdump_floor((uint64_t)floorDial);
+    if (haveFloor && floorEff != floorDial)
+        fprintf(stderr, "rbvram: --floor %#llx is clamped to %#llx\n", floorDial,
+                (unsigned long long)floorEff);
     char *e1 = NULL, *e2 = NULL;
-    unsigned long long off = strtoull(argv[1], &e1, 0);
-    unsigned long long len = strtoull(argv[2], &e2, 0);
-    if (!argv[1][0] || *e1 != '\0' || !argv[2][0] || *e2 != '\0') {
+    unsigned long long off = strtoull(argv[a], &e1, 0);
+    unsigned long long len = strtoull(argv[a + 1], &e2, 0);
+    if (!argv[a][0] || *e1 != '\0' || !argv[a + 1][0] || *e2 != '\0') {
         fprintf(stderr, "rbvram: offset and length must be numbers\n");
         return 2;
     }
+    if (off < floorEff) {
+        fprintf(stderr, "rbvram: refused here: offset %#llx is below the read floor %#llx "
+                        "(16 MB unless --floor lowers it; 4 MB at the least)\n",
+                off, (unsigned long long)floorEff);
+        return 2;
+    }
     if (len > 0xffffffffULL) {
-        fprintf(stderr, "rbvram: refused here: length %s is past 32 bits\n", argv[2]);
+        fprintf(stderr, "rbvram: refused here: length %s is past 32 bits\n", argv[a + 1]);
         return 2;
     }
     /* Written so it cannot wrap: off is checked against the end first. */
@@ -140,12 +203,14 @@ int main(int argc, char **argv)
      * plugin still decides). Shape errors are caught before anything is sent. */
     {
         uint32_t first = (len > RB_VRAMDUMP_REQ_MAX) ? RB_VRAMDUMP_REQ_MAX : (uint32_t)len;
-        uint32_t v = rb_vramdump_plan(rb_vramdump_pack((uint64_t)off, first), 1, 1, NULL, NULL);
+        uint32_t v = rb_vramdump_plan(rb_vramdump_pack((uint64_t)off, first), 1, 1,
+                                      floorEff, NULL, NULL);
         if (v != RB_VRAMDUMP_OK) {
             fprintf(stderr, "rbvram: refused here: %s\n", rcName(v));
             return 2;
         }
     }
+    const char *outPath = argv[a + 2];
 
     io_service_t peer = IOServiceGetMatchingService(
         kIOMainPortDefault, IOServiceMatching("RembrandtGPUPeer"));
@@ -153,10 +218,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "no RembrandtGPUPeer - is the accelerator armed?\n");
         return 1;
     }
-    FILE *f = fopen(argv[3], "wb");
+    if (haveFloor && !setFloor(peer, floorDial, floorEff)) {
+        IOObjectRelease(peer);
+        return 1;
+    }
+    FILE *f = fopen(outPath, "wb");
     if (!f) {
         IOObjectRelease(peer);
-        fprintf(stderr, "rbvram: cannot open %s for writing\n", argv[3]);
+        fprintf(stderr, "rbvram: cannot open %s for writing\n", outPath);
         return 1;
     }
 
@@ -169,19 +238,19 @@ int main(int argc, char **argv)
         NSDictionary *dg = sendAndWait(peer, rb_vramdump_pack(reqOff, reqLen));
         if (!dg) {
             IOObjectRelease(peer);
-            return fail(f, argv[3], "the plugin did not answer");
+            return fail(f, outPath, "the plugin did not answer");
         }
         BOOL p = NO;
         uint32_t rc = (uint32_t)keyValue(dg, @"vram_rc", &p);
         if (!p) {
             IOObjectRelease(peer);
-            return fail(f, argv[3], "vram_rc absent (rule 14)");
+            return fail(f, outPath, "vram_rc absent (rule 14)");
         }
         if (rc != RB_VRAMDUMP_OK) {
             IOObjectRelease(peer);
             fprintf(stderr, "rbvram: request at %#llx (%u bytes) refused: %s (rc %u)\n",
                     (unsigned long long)reqOff, reqLen, rcName(rc), rc);
-            return fail(f, argv[3], "the plugin refused a request");
+            return fail(f, outPath, "the plugin refused a request");
         }
         unsigned long long echoOff = keyValue(dg, @"vram_off", &p);
         unsigned long long echoLen = keyValue(dg, @"vram_len", &p);
@@ -189,27 +258,27 @@ int main(int argc, char **argv)
             IOObjectRelease(peer);
             fprintf(stderr, "rbvram: plugin echoed %#llx/%llu for request %#llx/%u\n",
                     echoOff, echoLen, (unsigned long long)reqOff, reqLen);
-            return fail(f, argv[3], "echo mismatch");
+            return fail(f, outPath, "echo mismatch");
         }
         NSData *blob = readBlob(peer, reqLen);
         if (!blob) {
             IOObjectRelease(peer);
-            return fail(f, argv[3], "bad blob");
+            return fail(f, outPath, "bad blob");
         }
         if (fwrite([blob bytes], 1, reqLen, f) != reqLen) {
             IOObjectRelease(peer);
-            return fail(f, argv[3], "short write to the output file");
+            return fail(f, outPath, "short write to the output file");
         }
         done += reqLen;
         requests++;
     }
     IOObjectRelease(peer);
     if (fclose(f) != 0) {
-        unlink(argv[3]);
+        unlink(outPath);
         fprintf(stderr, "rbvram: close failed; partial file removed\n");
         return 1;
     }
     printf("rbvram: %llu bytes from VRAM %#llx to %s in %u requests\n",
-           done, off, argv[3], requests);
+           done, off, outPath, requests);
     return 0;
 }

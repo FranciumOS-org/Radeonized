@@ -175,6 +175,8 @@ extern uint32_t rbgpu_dps_dial(uint32_t v);       /* 3bnd-dt: RBGPUDpStream */
 extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
 extern bool rbgpu_poke_dial(uint64_t arg);                  /* 3dpk */
 extern bool rbgpu_vram_dial(uint64_t arg);                 /* 3bnd-bz */
+extern void rbgpu_vram_floor_set(uint64_t dial);           /* 3bnd-et */
+extern uint64_t rbgpu_vram_floor_eff(void);                /* 3bnd-et */
 /* 2CA: the chip's own name and carve-out size, read from the shader-array
  * config and RCC_CONFIG_MEMSIZE in kern_start.cpp (which owns the aperture).
  * The framebuffer cannot do these reads - it runs no discovery and its
@@ -4206,6 +4208,21 @@ void RembrandtGPUPeer::performRefreshDiag() {
     /* 3bnd-af: apply the queued diag and log ops (takes g_diagLock itself). */
     rbgpu_pend_drain();
 
+    /* 3bnd-et: RBVramFloorEff, the effective VRAM read floor. A top-level property, so it
+     * is set here on the refresh thread (setProperty allocates), and only when it changes. */
+    {
+        static uint64_t s_floorPub = ~0ull;
+        const uint64_t floorEff = rbgpu_vram_floor_eff();
+        if (floorEff != s_floorPub) {
+            OSNumber *fn = OSNumber::withNumber(floorEff, 64);
+            if (fn) {
+                setProperty("RBVramFloorEff", fn);
+                fn->release();
+                s_floorPub = floorEff;
+            }
+        }
+    }
+
     IOLockLock(g_diagLock);
     rbgpu_diag_set_num_locked("guard_calls", g_guard_calls);
 
@@ -4748,6 +4765,13 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (vrd) {
         handled++;
         if (!rbgpu_vram_dial(vrd->unsigned64BitValue())) rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-et: RBVramFloor, the read floor in bytes for RBVramRead (clamped 4..16 MB, 0 =
+     * default 16 MB; RAM only, not kept across boots). Effective value: RBVramFloorEff. */
+    OSNumber *vfl = OSDynamicCast(OSNumber, dict->getObject("RBVramFloor"));
+    if (vfl) {
+        handled++;
+        rbgpu_vram_floor_set(vfl->unsigned64BitValue());
     }
     OSNumber *dvr = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWVram"));
     if (dvr) {
