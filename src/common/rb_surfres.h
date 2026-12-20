@@ -22,12 +22,12 @@
  *     proven, so the recorder never calls it: it records the raw dwords of both objects
  *     and the decoder searches them for the live MC address (journal 3bnd-dj).
  *
- * WHAT IS RECORDED. Only resources whose IOSurface width and height equal the external
- * OTG1 active size read from the registers by the refresh (rb_pipe1_geom): none while the
- * external is off, so the ring cannot be flooded by WindowServer's other surfaces. A fixed
- * ring of the last 16 sizes (w, h, bpr, format) is kept for every call, so a boot shows what
- * sizes do arrive (rule 14). Tracked resources (up to 8) are re-read on each refresh; a
- * change in an address candidate, or a change of vtable (freed or reused), is recorded.
+ * WHAT IS RECORDED. 3bnd-el: every resource whose IOSurface size is 1280x720 or 1920x1080
+ * (rb_surfres_size_kind), whatever the OTG1 active size is. F_MATCH marks the ones that equal
+ * the OTG1 size at that call (rb_surfres_gate). Those are the only ones tracked (up to 8,
+ * re-read on each refresh). A fixed ring of the last 16 sizes (w, h, bpr, format) is kept for
+ * every call, so a boot shows what sizes do arrive (rule 14). A change in an address candidate,
+ * or a change of vtable (freed or reused), of a tracked resource is recorded.
  *
  * HOOK RULES. The hook copies dwords and bumps indices. No allocation, no log, no lock.
  * A torn ring entry has seq 0 (the decoder skips it). The publisher is requested with
@@ -37,8 +37,11 @@
 #define RB_SURFRES_H
 
 #include <stdint.h>
+#include "rb_pipe1.h"
 
 #define RB_SURFRES_MAGIC      0x31535253u   /* "SRS1" */
+#define RB_SURFRES_K_720      1u            /* size kind: 1280x720                  */
+#define RB_SURFRES_K_1080     2u            /* size kind: 1920x1080                 */
 #define RB_SURFRES_PUB_BIT    12u           /* rbgpu_pub_run mask bit (11 SURFREC) */
 #define RB_SURFRES_N_MATCH    16u           /* size-matched calls kept                 */
 #define RB_SURFRES_N_CHG      8u            /* change records kept                     */
@@ -126,6 +129,14 @@ static inline int rb_surfres_ptr_ok(uint64_t p) {
 static inline uint32_t rb_surfres_gate(uint64_t w, uint64_t h, uint32_t want_w, uint32_t want_h) {
     if (want_w == 0u || want_h == 0u) return 0u;
     return (w == (uint64_t)want_w && h == (uint64_t)want_h) ? 1u : 0u;
+}
+
+/* 3bnd-el: the record gate, independent of the OTG1 size. 1 = 1280x720, 2 = 1920x1080,
+ * 0 = any other size (not recorded). */
+static inline uint32_t rb_surfres_size_kind(uint64_t w, uint64_t h) {
+    if (w == RB_PIPE1_MEAS_W && h == RB_PIPE1_MEAS_H) return RB_SURFRES_K_720;
+    if (w == RB_PIPE1_BIG_W && h == RB_PIPE1_BIG_H) return RB_SURFRES_K_1080;
+    return 0u;
 }
 
 /* bytes per row == width * 4 (ARGB2101010 linear, 1280 wide reads 5120). */

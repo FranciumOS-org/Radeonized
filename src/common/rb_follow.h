@@ -163,6 +163,34 @@ static inline uint32_t rb_fo_stale(uint64_t vt_then, uint64_t vt_now, uint64_t a
     return alloc != frame ? 1u : 0u;
 }
 
+/* 3bnd-el: stale against the candidate's own frame (its staged size), not the OTG1 size. A
+ * 1920x1080 candidate is kept while the OTG1 size is 1280x720 (it waits for its size). */
+static inline uint32_t rb_fo_stale_cand(const struct rb_fo_cand *c, uint64_t vt_now, uint64_t alloc) {
+    return rb_fo_stale(c->vt, vt_now, alloc, (uint64_t)c->w * c->h * RB_PIPE1_BPP);
+}
+
+/* 3bnd-el: the newest held candidate of the OTG1 size (want_w x want_h). Candidates of another
+ * size stay held and are not followed. Returns n when none has the want size. */
+static inline uint32_t rb_fo_newest_want(const struct rb_fo_cand *c, uint32_t n,
+                                         uint32_t want_w, uint32_t want_h) {
+    uint32_t i, best = n;
+    for (i = 0u; i < n; i++) {
+        if (!c[i].used || c[i].w != want_w || c[i].h != want_h) continue;
+        if (best == n || c[i].seq > c[best].seq) best = i;
+    }
+    return best;
+}
+
+/* 3bnd-el: held candidates of one size (diag fo_cand_1080 counts 1920x1080). */
+static inline uint32_t rb_fo_count_size(const struct rb_fo_cand *c, uint32_t n,
+                                        uint32_t w, uint32_t h) {
+    uint32_t i, k = 0u;
+    for (i = 0u; i < n; i++) {
+        if (c[i].used && c[i].w == w && c[i].h == h) k++;
+    }
+    return k;
+}
+
 /* The chain verdict for one candidate, given the values the kernel read. carve_hi is pipe 0's
  * address high dword (read live). On RB_FO_OK, *lo and *hi hold the segment address. */
 static inline uint32_t rb_fo_chain(uint64_t size, uint64_t mask, uint64_t seg, uint32_t carve_hi,

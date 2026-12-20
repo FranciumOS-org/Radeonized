@@ -198,9 +198,53 @@ static void case_big(void) {
        "big chain: 720p candidate refused against a 1080p OTG1");
 }
 
+/* 3bnd-el: a 1920x1080 candidate is staged while the OTG1 size is 720p, is kept (not dropped as
+ * stale) and is followed only when the OTG1 size is 1920x1080. */
+static void case_el(void) {
+    const uint64_t f1080 = 1920ull * 1080ull * 4ull;
+    const uint64_t f720 = 1280ull * 720ull * 4ull;
+    struct rb_fo_cand c[RB_FO_N];
+    uint64_t gseq = 0;
+    uint32_t s1080, s720, best;
+    memset(c, 0, sizeof c);
+    /* staged without any want: the shape is judged against the candidate's own size */
+    ck(rb_fo_shape(RB_FO_PIXFMT, 7680u, 1920u, 1080u, 1920u, 1080u) == RB_FO_OK,
+       "el shape: 1920x1080 l10r pitch 7680 is a candidate at its own size");
+    s1080 = rb_fo_stage(c, RB_FO_N, 0xffffff9043b40000ull, 0xffffff7fa9213618ull, RB_FO_PIXFMT, 7680u, 1920u, 1080u);
+    s720 = rb_fo_stage(c, RB_FO_N, 0xffffff9043b3f500ull, 0xffffff7fa9213618ull, RB_FO_PIXFMT, 5120u, 1280u, 720u);
+    ck(s1080 < RB_FO_N && s720 < RB_FO_N && s1080 != s720, "el stage: both sizes take slots");
+    rb_fo_note(c, RB_FO_N, &gseq, 0xffffff9043b40000ull);   /* 1080p completes first */
+    rb_fo_note(c, RB_FO_N, &gseq, 0xffffff9043b3f500ull);   /* then 720p, so 720p is newest */
+    ck(rb_fo_count_size(c, RB_FO_N, 1920u, 1080u) == 1u, "el count: one held 1920x1080 candidate");
+    ck(rb_fo_count_size(c, RB_FO_N, 1280u, 720u) == 1u, "el count: one held 1280x720 candidate");
+    /* at OTG1 720p the newest 720p candidate is followed; the newer 1080p one is not */
+    best = rb_fo_newest_want(c, RB_FO_N, 1280u, 720u);
+    ck(best == s720, "el newest: at 720p the 720p candidate is followed");
+    ck(rb_fo_newest(c, RB_FO_N) == s720, "el newest: the unfiltered newest is the 720p one here");
+    /* make the 1080p candidate the newest: at OTG1 720p it must still not be followed */
+    rb_fo_note(c, RB_FO_N, &gseq, 0xffffff9043b40000ull);
+    ck(rb_fo_newest(c, RB_FO_N) == s1080, "el newest: 1080p is now the unfiltered newest");
+    ck(rb_fo_newest_want(c, RB_FO_N, 1280u, 720u) == s720,
+       "el newest: at OTG1 720p a newer 1080p candidate is not followed");
+    ck(rb_fo_newest_want(c, RB_FO_N, 1920u, 1080u) == s1080,
+       "el newest: at OTG1 1080p the 1080p candidate is followed");
+    ck(rb_fo_newest_want(c, RB_FO_N, 2560u, 1440u) == RB_FO_N,
+       "el newest: no candidate of an unheld size gives none");
+    /* stale is against the candidate's own frame: the 1080p one is kept at any OTG1 size */
+    ck(rb_fo_stale_cand(&c[s1080], c[s1080].vt, f1080) == 0u,
+       "el stale: a 1080p candidate with its own frame is kept while OTG1 is 720p");
+    ck(rb_fo_stale_cand(&c[s720], c[s720].vt, f720) == 0u,
+       "el stale: a 720p candidate with its own frame is kept");
+    ck(rb_fo_stale_cand(&c[s1080], c[s1080].vt, f720) == 1u,
+       "el stale: a 1080p candidate whose allocation is 720p is dropped");
+    ck(rb_fo_stale_cand(&c[s1080], c[s1080].vt + 1u, f1080) == 1u,
+       "el stale: a changed vtable drops a 1080p candidate");
+}
+
 int follow_tests(void) {
-    case_big();
     const int before = fails;
+    case_big();
+    case_el();
     case_stage_note_newest();
     case_ring_full();
     case_newest_empty();

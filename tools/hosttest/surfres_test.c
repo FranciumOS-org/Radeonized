@@ -132,8 +132,21 @@ static void case_codes(void) {
        "codes: flag bits distinct");
 }
 
+/* 3bnd-el: the record gate is the size alone (720p or 1080p), whatever the OTG1 size is. */
+static void case_kind(void) {
+    ck(rb_surfres_size_kind(1280u, 720u) == RB_SURFRES_K_720, "kind: 1280x720 is recorded as 720p");
+    ck(rb_surfres_size_kind(1920u, 1080u) == RB_SURFRES_K_1080, "kind: 1920x1080 is recorded as 1080p");
+    ck(rb_surfres_size_kind(1920u, 1200u) == 0u, "kind: 1920x1200 is not recorded");
+    ck(rb_surfres_size_kind(1280u, 1080u) == 0u, "kind: 1280x1080 is not recorded");
+    ck(rb_surfres_size_kind(0x100000000ull | 1920u, 1080u) == 0u, "kind: a 64-bit width never truncates into 1080p");
+    ck(rb_surfres_size_kind(0u, 0u) == 0u, "kind: zero size is not recorded");
+    /* the gate is still the OTG1 size: a 1080p surface does not match a 720p OTG1 */
+    ck(rb_surfres_gate(1920u, 1080u, 1280u, 720u) == 0u, "kind: 1080p is recorded but does not match 720p OTG1");
+}
+
 int surfres_tests(void) {
     int before = fails;
+    case_kind();
     case_ptr();
     case_gate();
     case_pitch();

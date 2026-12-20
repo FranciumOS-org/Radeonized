@@ -78414,3 +78414,21 @@ Change (src/fbkext only):
 Risk for the first boot with this build: if the UI treats `usable-linear-brightness` as a ceiling, not as the position, the slider top will stop at the current level. Expected reading if the hypothesis holds: the three keys agree after a drag, and the slider top is not capped.
 
 Built, hosttested, NOT loaded. `make hosttest`: 620 ok, all passed, 0 FAIL. `make fbkext` clean. RBAMDFramebuffer binary UUID `1FAC6A47-FC00-3835-9FF1-7B043BE30EAA` (build/out).
+
+## 3bnd-el (2026-12-20, built and hosttested, NOT loaded, no install, no reboot, no sudo, no MMIO; no display write added): the 1080p candidates exist before the OTG1 size is known
+
+**Why.** Boot 760 (`-rbgpu1080`, monitor at 1920x1080, pclk 148.5 MHz): pipe 1 stage 1 is programmed (`p1_hact` 1920, `p1_vact` 1080, `p1_uflow` 0) but the screen is white. `fo_why` 5 (NOCAND), `fo_cands` 0, `fo_hits` 7, `fo_stale` 2. The old hook returned before staging unless the IOSurface matched `g_sr_want` (the OTG1 size), and `g_sr_want` is set on the refresh thread. The 1080p l10r resources WindowServer made at modeset were created while want was 0 or 720, so they were never staged.
+
+**Changes (`src/plugin/kern_start.cpp`, pure parts in `src/common/`).**
+1. The IOSurface hook (3bnd-dj) stages a follow candidate before any want gate: any `l10r` resource at its own size 1280x720 or 1920x1080 with pitch = w*4 (`rb_fo_shape(..., w, h)`), readable vtable. `rb_surfres_size_kind()` is the gate.
+2. The RBSurfRes match ring records every 720p and 1080p call. `F_MATCH` (0x1) is the existing bit and now means "matched the OTG1 size at this call" (the requested per-entry record; no new bit was needed). Header `matched` and the `sr_match` diag keep their meaning (want-matched count). New: `sr_rec` (entries recorded, ring index), `sr_seen_720`, `sr_seen_1080` (every call at that size, any want). Only want-matched resources are tracked (8 slots, as before). Ring bounds unchanged (16).
+3. Refresh: the stale check is against each candidate's own frame (`rb_fo_stale_cand`), so a 1080p candidate is kept at 720p (the old check dropped it forever). The follow picks the newest held candidate of the OTG1 size only (`rb_fo_newest_want`); other sizes stay held and are not followed. NOCAND when none has the OTG1 size.
+4. Diag `fo_cand_1080` = held 1920x1080 candidates (`rb_fo_count_size`).
+
+**Checks.** `env -u DYLD_INSERT_LIBRARIES make hosttest`: rc 0, `surfres: ok`, `follow: ok` (new cases `kind:*`, `el *`). Break-it: `rb_fo_newest_want` without the size filter (scratch copy) gives 2 FAIL lines (`el newest: at OTG1 720p a newer 1080p candidate is not followed`, `el newest: no candidate of an unheld size gives none`). Note: `follow_tests` now runs its own cases after `before`, so their failures count in the return value. `make plugin` rc 0, no warnings on the edited lines. `kmutil libraries -p` rc 0, 0 unresolved. UUID `810B26CD-0A97-3885-9530-C2C79CFB79C6` (dev build, never hand out).
+
+**Not checked.** Any load. Whether the 1080p candidates now complete and follow on a boot.
+
+**Risk, not solved.** At 1920x1080 the internal panel is also 1920x1080. If its l10r surfaces are the same shape, the candidate table holds both, and the follow picks the newest completion, which may be the internal panel's buffer. The 8-slot table also evicts the least recent (never-completed first). The recorded fields do not separate the two: `sid`, `plane`, `a5`, `slot` are per call, and the buffer address is only in the `mem`/`obj` dwords. The separator to try is the pipe-0 live scanout address (HUBP0 surface, read with `rbpoke`) searched in the recorded dwords (`tools/re/surfres_decode.py --find 0x<lo>`). Unproven: that the address appears in those dwords.
+
+**Read on the next `-rbgpu1080 -rbgpudal -rbgpupipe1 -rbgpufollow` boot.** `fo_why`, `fo_cands`, `fo_cand_1080`, `fo_newest`, `fo_seq`, `sr_seen_1080`, `sr_seen_720`, `sr_rec`, `sr_match`, `p1_uflow`. If the screen is still white with `fo_why` 0, read `fo_src_lo` against `HUBP0` before anything else.

@@ -12958,6 +12958,9 @@ static uint64_t g_sr_mtotal = 0u;     /* size-matched calls                   */
 static uint64_t g_sr_chg = 0u;        /* change records written               */
 static uint64_t g_sr_chg_over = 0u;   /* change records refused (per-slot cap) */
 static uint64_t g_sr_gone = 0u;       /* tracked resources that went away     */
+static uint64_t g_sr_rec = 0u;        /* 3bnd-el: entries recorded (720p or 1080p), ring index */
+static uint64_t g_sr_seen_720 = 0u;   /* 3bnd-el: calls at 1280x720, any OTG1 size   */
+static uint64_t g_sr_seen_1080 = 0u;  /* 3bnd-el: calls at 1920x1080, any OTG1 size  */
 static uint32_t g_sr_size[RB_SURFRES_N_SIZE][RB_SURFRES_SIZE_DW];
 static uint32_t g_sr_mring[RB_SURFRES_N_MATCH][RB_SURFRES_ENTRY];
 static uint32_t g_sr_cring[RB_SURFRES_N_CHG][RB_SURFRES_ENTRY];
@@ -13021,7 +13024,7 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     uint32_t act[RB_SURFRES_N_TRACK];
     uint32_t *e, *rd, *md, *od;
     uint64_t n, w, h, bpr, alloc, mem, p88, p80, p40;
-    uint32_t flags = 0u, fmt, sid, ms, tr, sl, i;
+    uint32_t flags = 0u, fmt, sid, ms, tr, sl, i, kind, want;
 
     n = g_sr_total;
     g_sr_total = n + 1u;
@@ -13037,12 +13040,21 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     g_sr_size[sl][1] = static_cast<uint32_t>(h);
     g_sr_size[sl][2] = static_cast<uint32_t>(bpr);
     g_sr_size[sl][3] = fmt;
-    if (!rb_surfres_gate(w, h, g_sr_want_w, g_sr_want_h))
+    /* 3bnd-el: the record gate is the size alone (720p or 1080p), not the OTG1 size, so the
+     * candidates staged below exist before the refresh knows the size. */
+    kind = rb_surfres_size_kind(w, h);
+    if (kind == RB_SURFRES_K_720)
+        g_sr_seen_720++;
+    else if (kind == RB_SURFRES_K_1080)
+        g_sr_seen_1080++;
+    if (kind == 0u)
         return;
 
-    /* Size matched: the one write of a full entry, into the match ring. seq is 0 until the end. */
-    flags = RB_SURFRES_F_MATCH | (rb_surfres_pitch_ok(w, bpr) ? RB_SURFRES_F_PITCH : 0u);
-    ms = rb_surfres_slot(g_sr_mtotal, RB_SURFRES_N_MATCH);
+    /* One write of a full entry, into the match ring. F_MATCH says whether the size equals the
+     * OTG1 size at this call. seq is 0 until the end. */
+    want = rb_surfres_gate(w, h, g_sr_want_w, g_sr_want_h);
+    flags = (want ? RB_SURFRES_F_MATCH : 0u) | (rb_surfres_pitch_ok(w, bpr) ? RB_SURFRES_F_PITCH : 0u);
+    ms = rb_surfres_slot(g_sr_rec, RB_SURFRES_N_MATCH);
     e = g_sr_mring[ms];
     e[RB_SURFRES_E_SEQ] = 0u;
     rd = e + RB_SURFRES_HDR;
@@ -13058,19 +13070,23 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
         flags |= RB_SURFRES_F_MEMBAD;
     if (!rbgpu_sr_read(p40, od, RB_SURFRES_OBJ_DW * 4u))
         flags |= RB_SURFRES_F_OBJBAD;
-    rb_surfres_entry_hdr(e, static_cast<uint32_t>(g_sr_mtotal + 1u), flags, w, h, bpr, fmt, sid,
+    rb_surfres_entry_hdr(e, static_cast<uint32_t>(g_sr_rec + 1u), flags, w, h, bpr, fmt, sid,
                          alloc, plane, a5, ms, res, mem);
-    g_sr_mtotal = g_sr_mtotal + 1u;
+    g_sr_rec = g_sr_rec + 1u;
+    if (want)
+        g_sr_mtotal = g_sr_mtotal + 1u;
 
-    /* 3bnd-dr: a 1280x720 'l10r' resource with a readable vtable is a follow candidate. */
+    /* 3bnd-el: a 'l10r' 720p or 1080p resource at its own size, with a readable vtable, is a
+     * follow candidate whatever the OTG1 size is. The refresh follows only the one of that size. */
     if (!(flags & RB_SURFRES_F_RESBAD) &&
         rb_fo_shape(fmt, static_cast<uint32_t>(bpr), static_cast<uint32_t>(w), static_cast<uint32_t>(h),
-                  g_fo_want_w, g_fo_want_h) == RB_FO_OK)
+                    static_cast<uint32_t>(w), static_cast<uint32_t>(h)) == RB_FO_OK)
         rb_fo_stage(g_fo_c, RB_FO_N, res, rbgpu_sr_q(rd, 0u), fmt, static_cast<uint32_t>(bpr),
                     static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 
-    /* Follow it on the refresh, unless its vtable could not be read. */
-    if (!(flags & RB_SURFRES_F_RESBAD)) {
+    /* Track (re-read on the refresh) only the resource of the OTG1 size, unless its vtable
+     * could not be read. */
+    if (want && !(flags & RB_SURFRES_F_RESBAD)) {
         for (i = 0u; i < RB_SURFRES_N_TRACK; i++)
             act[i] = g_sr_tr[i].active;
         tr = rb_surfres_free_slot(act, RB_SURFRES_N_TRACK);
@@ -13150,6 +13166,9 @@ static void rbgpu_surfres_publish(void) {
     rbgpu_diag_set_num("sr_chg",     g_sr_chg);
     rbgpu_diag_set_num("sr_chg_over", g_sr_chg_over);
     rbgpu_diag_set_num("sr_gone",    g_sr_gone);
+    rbgpu_diag_set_num("sr_rec",       g_sr_rec);        /* 3bnd-el: all 720p and 1080p calls recorded */
+    rbgpu_diag_set_num("sr_seen_720",  g_sr_seen_720);
+    rbgpu_diag_set_num("sr_seen_1080", g_sr_seen_1080);
 }
 
 /* Refresh thread, every refresh: re-read each tracked resource. A moved address candidate or
@@ -16192,15 +16211,16 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
         p1 = rbgpu_sr_q(resd, RB_FO_R_P1);
         if (!rbgpu_sr_read(p1, p1d, RB_FO_P1_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
         size = rbgpu_sr_q(p1d, RB_FO_P1_SIZE);
-        const uint64_t frame = (uint64_t)g_fo_want_w * g_fo_want_h * RB_PIPE1_BPP;
-        if (rb_fo_stale(c->vt, vt, size, frame)) { c->used = 0u; g_fo_stale++; continue; }
+        /* 3bnd-el: against the candidate's own size, so a 1920x1080 one is kept at 720p. */
+        if (rb_fo_stale_cand(c, vt, size)) { c->used = 0u; g_fo_stale++; continue; }
         p2 = rbgpu_sr_q(p1d, RB_FO_P1_P2);
         if (!rbgpu_sr_read(p2, p2d, RB_FO_P2_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
         seg = rbgpu_sr_q(p2d, RB_FO_P2_SEG);
         mask = rbgpu_sr_q(p2d, RB_FO_P2_MASK);
         vc[i] = rb_fo_chain(size, mask, seg, carve_hi, g, c->fmt, c->bpr, c->w, c->h, &vlo[i], &vhi[i]);
     }
-    best = rb_fo_newest(g_fo_c, RB_FO_N);
+    /* 3bnd-el: only the OTG1 size is followed; other sizes wait, held (NOCAND when none). */
+    best = rb_fo_newest_want(g_fo_c, RB_FO_N, g_fo_want_w, g_fo_want_h);
     g_fo_best = best;
     if (best == RB_FO_N) { g_fo_why = RB_FO_W_NOCAND; return 0; }
     if (g_fo_c[best].seq == 0u) { g_fo_why = RB_FO_W_NOSEQ; return 0; }
@@ -16225,6 +16245,7 @@ static void rbgpu_follow_diag(void) {
     rbgpu_diag_set_num("fo_flips",   g_fo_flips);
     rbgpu_diag_set_num("fo_stale",   g_fo_stale);
     rbgpu_diag_set_num("fo_cands",   held);
+    rbgpu_diag_set_num("fo_cand_1080", rb_fo_count_size(g_fo_c, RB_FO_N, RB_PIPE1_BIG_W, RB_PIPE1_BIG_H));   /* 3bnd-el */
     rbgpu_diag_set_num("fo_hits",    g_fo_hits);
     rbgpu_diag_set_num("fo_newest",  g_fo_best);
     rbgpu_diag_set_num("fo_seq",     g_fo_best < RB_FO_N ? g_fo_c[g_fo_best].seq : 0u);
