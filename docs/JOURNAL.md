@@ -78690,3 +78690,11 @@ Labels: CODE = read from disassembly (25G342 AMDRadeonX6000 UUID 1540D089, AMDRa
 
 ### Next (one boot; no load from Claude)
 1. The user's armed boot as in F. 2. If the panel slot's addr60 matches its live HUBP0 address, the plane offsets are right; then read the MSI slot's ring. 3. If the MSI shows no slot, the next question is which caller skips updateSurfaceInfo for pipe 1 (the presenter's 0xd8 and the DAL helper's 0x2cc byte, 3bnd-er).
+
+## 3bnd-eu — where the MSI's own desktop is NOT (boot 769, 2026-12-20, static+live, no kext change beyond 3bnd-et)
+
+- MSI is a real extended display in System Settings (1080p, 60 Hz); a screenshot has the MSI desktop as its own image.
+- DTrace (positive control: pipe-0 flips match HUBP0): accelerator `writeFlipParameters` fires only for pipe 0, even while content moves on the MSI. Framebuffer kext shows only cursor/HDCP calls. Differential idle vs MSI-busy over all accelerator entry counts: no display function rises.
+- `ATY,fb_offset` of Belknap@0 = 0x700000, size 0x7e9000, linebytes 7680. Scanned by HUBP1 (linear, tiling regs `SW_MODE` bits 0-4; the 0x80 in 0x3b83 is DIM_TYPE, not a mode: earlier "tiling sweeps" with m<<5 set the wrong bits, ignore them). Showed MSI-like fragments, but a read of the 8 MB with the 3bnd-et floor dial (`rbvram --floor 0x700000`) while the MSI showed a full-screen x/y gradient (logs/xygrad.png) contains NO gradient: it is stale/other memory, not the MSI's live scanout.
+- The follower (fo_writes 8, HUBP1 0x19908000) did show the full-screen gradient on the MSI in the user's photo, so a full-screen window surface is picked right; a later dump at 0x19908000 no longer holds it (recycled). Composite desktop surface for the MSI still unidentified.
+- Next: capture the follower's candidate list at the moment the gradient is up (fo_* publishers) and dump the surface it picked.
