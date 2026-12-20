@@ -77768,3 +77768,9 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 **Verification.** `make hosttest`: `surfrec: ok` (tools/hosttest/surfrec_test.c, 6 case groups). Break-it (copies of rb_surfrec.h, one guard each): prologue byte 1 (fails), prologue NULL (SIGSEGV, not a FAIL line: the guard is load-bearing), pointer floor 2, pointer align 1, match needs both 2, match NULL args (SIGSEGV), slot wrap 2, header magic 1. `tools/re/surfrec_decode.py --self-test`: ok. `make plugin`: rc 0. `kmutil libraries -p`: rc 0.
 
 **One-boot procedure (armed boot, -rbgpupipe1, cable in at boot).** 1. Read `srec_why` (must be 0) and `srec_routed` (must be 1). 2. Run `build/out/msipattern` on the MSI and `build/out/rbvram` on the candidate; note the live HUBP1 address (`rbpoke r 0x3ba6 0x3ba7`). 3. `ioreg -l -w0 > ioreg.txt`; `python3 tools/re/surfrec_decode.py ioreg.txt --find 0x<lo>`. A hit in args names the field; a hit in ret names the return field. No hit = the address is not in these structs: the object read is the next step.
+
+## 3bnd-di (2026-12-19, boot 741, plugin 9583F18C, -rbgpupipe1): bring-up works, RBSurfRec misses
+
+- MEASURED: plugin pipe-1 bring-up ran (p1_stage=1, p1_writes=27, p1_refuse=0, p1_why=0); boot came up armed.
+- MEASURED: srec_routed=1, 12813 new_resource calls, 0 with a 1280/720 dword pair; live surface 0x12c8d000 (second 0x13011000) not in the 48-entry ring.
+- GUESS: the surface is IOSurface-backed, so size and address are not in the call structs. Next: record at newResourceWithIOSurface and read the IOSurface size and the resulting resource GPU address; keep only size matches, so the ring cannot be flooded.
