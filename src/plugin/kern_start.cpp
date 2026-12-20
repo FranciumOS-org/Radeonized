@@ -9246,8 +9246,14 @@ static void rbgpu_arm_flip_probe_2pe(KernelPatcher &patcher, size_t id,
 // and REFUSE if it is not `IONDRVFramebuffer` (rule 19's spirit: a NULL check
 // is not a pointer check, and neither is a comment).
 static bool     g_vram_on   = false;        // -rbgpufbvram
-static uint32_t g_vram_mb   = 4096;         // rbgpufbvrammb=<N>
+// 3bnd-dq: 0 = no size. The 4096 default was this board's carve-out published
+// for every board; a 0 publishes no VRAM key rather than a wrong one.
+// rbgpufbvrammb=<N> still sets it by hand.
+static uint32_t g_vram_mb   = 0;            // rbgpufbvrammb=<N>
 static bool     g_vram_done = false;
+// 3bnd-dq: the chip-derived name (2CA), defined further down this file.
+int rbgpu_gpuname_get_2CA(char *name, uint32_t namelen, uint32_t *mb,
+                          uint32_t *cu, uint32_t *why);
 
 static void rbgpu_vram_publish(void *fb) {
     if (!g_vram_on || g_vram_done)
@@ -9265,6 +9271,12 @@ static void rbgpu_vram_publish(void *fb) {
                   cls ? cls : "(null)");
         rbgpu_diag_set_str("fbvram_class", cls ? cls : "null");
         rbgpu_diag_set_num("fbvram", 2);
+        return;
+    }
+    if (g_vram_mb == 0) {
+        // 3bnd-dq: no measured or user-given size, so publish no size at all.
+        rbgpu_log("2pa: no VRAM size (rbgpufbvrammb unset) - publishing none");
+        rbgpu_diag_set_num("fbvram", 4);
         return;
     }
     g_vram_done = true;
@@ -9294,8 +9306,17 @@ static void rbgpu_vram_publish(void *fb) {
     // The missing "Chipset Model" line. Cosmetic, and deliberately on the
     // provider only, where System Profiler looks for it.
     if (IOService *prov = svc->getProvider()) {
-        static const char kModel[] = "AMD Radeon 680M";
-        if (auto *d = OSData::withBytes(kModel, sizeof(kModel))) {
+        // 3bnd-dq: the chip's own name (2CA's CU count), or the generic
+        // name when nothing was derived. Never a specific name by default.
+        static char kModel[RB_GPUNAME_MAX];
+        if (rbgpu_gpuname_get_2CA(kModel, sizeof(kModel), nullptr, nullptr,
+                                  nullptr) == 0 || kModel[0] == '\0') {
+            static const char kGeneric[] = "AMD Radeon Graphics";
+            for (unsigned k = 0; k < sizeof(kGeneric); k++) {
+                kModel[k] = kGeneric[k];
+            }
+        }
+        if (auto *d = OSData::withBytes(kModel, (unsigned int)strlen(kModel) + 1)) {
             if (prov->setProperty("model", d)) placed++;
             d->release();
         }

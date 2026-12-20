@@ -777,7 +777,12 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBModeNativeRate", (uint64_t)(modeArmed && modeCount
                                                  ? modeList[0].rate1616 : 0u),
                 32);
-    setProperty("RBFBModeRateConst", (uint64_t)kRefreshRate1616, 32);
+    /* 3bnd-dq: the rate IOFramebuffer is told and the reason it is what it is.
+     * RBFBModeRateConst (the 143.83 Hz constant) is gone; RBFBNativeWhy 0 is a
+     * derived rate, anything else is a refusal code (rb_vblsrc.h). */
+    setProperty("RBFBNativeRate1616", (uint64_t)nativeRate1616, 32);
+    setProperty("RBFBNativeWhy", (uint64_t)nativeWhy, 32);
+    setProperty("RBFBNativeDtoHz", (uint64_t)nativeDtoHz, 32);
     /* #8: the frame clock's initial period and WHERE it came from. The
      * source is published beside the period because the two are
      * indistinguishable from the number alone - a boot that fell back to the
@@ -942,7 +947,7 @@ void RBAMDFramebuffer::ftFile(struct rb_ft_acc *acc, uint64_t t0, uint64_t t1,
     absolutetime_to_nanoseconds(t1 - t0, &ns);
     rb_ft_add(acc, ns,
               bound ? rb_ft_gap_bound_ns(vblPeriodNs ? vblPeriodNs
-                                                     : kVBLPeriodNsFast)
+                                                     : kVBLPeriodNsSafe)
                     : 0ull);
 }
 
@@ -963,7 +968,7 @@ void RBAMDFramebuffer::ftFileHist(struct rb_ft_acc *acc,
     if (t1 <= t0) { acc->dropped++; return; }
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(t1 - t0, &ns);
-    const uint64_t period = vblPeriodNs ? vblPeriodNs : kVBLPeriodNsFast;
+    const uint64_t period = vblPeriodNs ? vblPeriodNs : kVBLPeriodNsSafe;
     if (ns > rb_ft_gap_bound_ns(period)) { acc->dropped++; return; }
     rb_ft_add(acc, ns, 0);
     rb_ft_hist_add(hist, ns, period);
@@ -1161,7 +1166,7 @@ void RBAMDFramebuffer::armVBL(void)
      * tick is absorbed by the next interval instead of shifting all of them.
      */
     uint64_t period = 0;
-    nanoseconds_to_absolutetime(vblPeriodNs ? vblPeriodNs : kVBLPeriodNsFast, &period);
+    nanoseconds_to_absolutetime(vblPeriodNs ? vblPeriodNs : kVBLPeriodNsSafe, &period);
     uint64_t now = 0;
     clock_get_uptime(&now);
 
@@ -1331,7 +1336,7 @@ IOReturn RBAMDFramebuffer::registerForInterruptType(IOSelect interruptType,
         }
         publishVBLState();
         LOG("registered 'vbl ' handler %u (period %llu ns)", i,
-            vblPeriodNs ? vblPeriodNs : kVBLPeriodNsFast);
+            vblPeriodNs ? vblPeriodNs : kVBLPeriodNsSafe);
         return kIOReturnSuccess;
     }
     LOG("no free interrupt slot for 'vbl ' (%u in use)", kMaxInterrupts);

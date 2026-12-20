@@ -41,5 +41,5 @@ carve-out directly.
 
 ## Bugs from testers (2026-12-19), fix later
 
-- **Refresh rate hardcoded.** A tester's non-144 Hz screen shows 144 Hz. `RBAMDFramebuffer.hpp` `kRefreshRate1616` = this board's measured 143.83 Hz. Derive from the live OTG totals and pixel clock.
-- **Name and memory hardcoded.** 660M owners see "680M" and 4 GB. Literals: `kern_start.cpp` ~9295 (`kModel` "AMD Radeon 680M"), `RBAMDFramebuffer.cpp` ~1081 (4096 MB, 680M). Detection by CU count already exists (`rb_gpuname.h`, fbkext 2CA override); the plugin should use it, and the literals should not be what shows when it fails. Ask testers for `RBFBModelWhy/Cu/Mb` and `system_profiler SPDisplaysDataType`.
+- **Refresh rate hardcoded.** FIXED in 3bnd-dq (fix in code, not yet on a tester's panel). The native rate is derived at start() from the FRAME_COUNT sampler and live OTG0 totals, with DP DTO PHASE as the cross-check under `-rbgpufbdto`; a refusal publishes `RBFBNativeWhy` and falls back to a safe 60 Hz. Residual: the plugin's opt-in VBL pump still defaults to 6953 us unless `rbgpuvblhz` is set.
+- **Name and memory hardcoded.** FIXED in 3bnd-dq. The start-time fallback is now "AMD Radeon Graphics" with no VRAM key; the CU-derived name and measured carve-out replace it only when the chip answers. Residual: the CU derivation reads one shader array under a symmetric-harvest assumption, so an asymmetric 660M can still read 12 CU and be named 680M. Testers: `ioreg -l -w0 | grep -E "RBFBModel|RBFBNative|VRAM,totalMB"` and `system_profiler SPDisplaysDataType`.

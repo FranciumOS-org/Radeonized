@@ -180,9 +180,15 @@ private:
         uint64_t fires;
     };
     static const unsigned kMaxInterrupts = 4;
-    static constexpr UInt32 kRefreshRate1616 = 0x008fd53f; /* measured 143.83 Hz */
-    static constexpr uint64_t kVBLPeriodNsFast =
-        1000000000ULL * 65536ULL / kRefreshRate1616;
+    /* 3bnd-dq: NOT THIS BOARD'S RATE ANY MORE. Was 0x008fd53f (143.83 Hz, this
+     * chassis' panel), which every tester panel at another rate was advertised
+     * and paced at. These two are the SAFE FALLBACK only, used when the live
+     * raster refuses (rb_vblsrc.h RB_REFRESH_*): 60 Hz, the rate every DP
+     * panel accepts, and a clock slower than the panel cannot overdrive it.
+     * The rate in force is nativeRate1616 / nativePeriodNs, derived at start(). */
+    static constexpr UInt32 kRefreshRateSafe1616 = 0x003c0000; /* 60 Hz */
+    static constexpr uint64_t kVBLPeriodNsSafe =
+        1000000000ULL * 65536ULL / kRefreshRateSafe1616;
 
 public:
     /* 2y6: CLASS constants, not file-scope ones. kModeID used to live in an
@@ -920,17 +926,18 @@ private:
      * this is not a default: the derived tier is the nominal size halved, and
      * on the reference 1080p panel that is 960x540. */
     bool               hidpiArmed;        /* -rbgpufbhidpi (#9) */
-    /* #8: -rbgpufbnative. The frame clock's INITIAL period came from
-     * kVBLPeriodNsFast, this board's measured 143.83 Hz, on every machine -
-     * so on a 90 Hz panel the clock ticked at 144 Hz from boot until the user
-     * switched mode, because modeApply is vblRetune's only caller. Deriving
-     * it costs one measureMhz spin (16 frames, ~111 ms at 144 Hz, ~178 ms at
-     * 90 Hz, bounded at 1.2 s of IODelay), which is why it is opt-in rather
-     * than default: nobody who does not need it should pay a busy-wait in
-     * start(). Sources are published, not assumed (rule 14). */
-    bool               nativeArmed;       /* -rbgpufbnative (#8) */
-    uint32_t           nativeMhz;         /* measured, 0 = not measured   */
-    uint64_t           nativePeriodNs;    /* what it set, 0 = unchanged   */
+    /* #8: -rbgpufbnative, DEFAULT ON since 3bnd-dq (-rbgpunofbnative disarms).
+     * The native rate is derived at start() from the live OTG0 totals and the
+     * DP DTO pixel clock (rb_vblsrc.h rb_refresh_decide). It used to be opt-in
+     * with the 143.83 Hz constant as the default, so every panel that was not
+     * this chassis' advertised and paced at 144 Hz. The one measureMhz spin
+     * (~111 ms at 144 Hz, bounded at 1.2 s) is now paid on every boot. */
+    bool               nativeArmed;       /* -rbgpufbnative (#8, default on) */
+    uint32_t           nativeMhz;         /* sampler reading, 0 = none    */
+    uint32_t           nativeDtoHz;       /* DTO PHASE[0] confirmed, 0 = no */
+    uint32_t           nativeRate1616;    /* the rate IOFramebuffer is told */
+    uint32_t           nativeWhy;         /* RB_REFRESH_*: why, 0 = derived */
+    uint64_t           nativePeriodNs;    /* the VBL period in force      */
     uint32_t           nativeSrc;         /* RB_VBLSRC_*                  */
     uint64_t           hidpiModeAsks;     /* mode-info queries answered   */
     uint64_t           hidpiFlagsGiven;   /* ... of those, with the bit   */

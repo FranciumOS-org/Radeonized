@@ -77893,3 +77893,31 @@ NOT established:
 For the plugin (no code changed, src/ not touched): the follow is `res` (from the match ring, checked: size 1280x720, fmt l10r, `res` vtable 0xffffff7fa9213618, GONE not set) -> `res+0x70` -> check `p1+0x40 == 0x384000` -> `p1+0x118` -> `p2+0x20`. Each refresh re-reads the chain (pointers move with resource life; treat a failed read or a size mismatch as "no source"). The pipe-1 source can then use the low dword of `p2+0x20` with high 0xf4, the same form `rb_pipe1_src_verdict` expects. These are kernel-object reads from the plugin: they need a nofault copy (as in `rbgpu_surfres_*`) and no allocation or lock under a hook.
 
 Next (no reboot): (1) read the chain for both res every 1-2 s while the screen changes (the clock minute is enough: at 00:40 the other buffer should update); (2) confirm `p2+0x20` follows HUBP1 when the swap happens; (3) only then wire `rb_pipe1` (user's call on the source change).
+
+## 3bnd-dq (2026-12-20): tester bugs, refresh and name derived (built, hosttest, NOT loaded)
+
+Fixes the two "Bugs from testers" in `docs/PLAN.md`. No load, install, reboot, sudo or MMIO. Code, not yet on a tester's panel.
+
+**Refresh rate.** `RBAMDFramebuffer.hpp` `kRefreshRate1616` (143.83 Hz) is removed. Its two remaining uses are now `kRefreshRateSafe1616` = 60 Hz and `kVBLPeriodNsSafe` = 16666666 ns, which are the fallback only.
+- `rb_vblsrc.h` `rb_refresh_decide(htotal, vtotal, sampler_mhz, dto_phase_hz, &mhz)`: the OTG0 totals are live, and the rate is PHASE / (H*V) when the DTO is confirmed, else the FRAME_COUNT sampler. Both present and disagreeing by more than 1 % refuses. The plausibility window is 24..240 Hz. Refusal codes 50..54 are `DISARMED`, `NO_RASTER`, `NO_SOURCE`, `DISAGREE`, `IMPLAUSIBLE`.
+- `start()` (RBAMDFramebuffer.cpp, the native block) derives the rate on every boot. `-rbgpufbnative` is now default-on (`rb_defaults.h`); `-rbgpunofbnative` disarms it.
+- The DTO PHASE is read only under `-rbgpufbdto`, and only when this boot's own base check confirms it against the measurement. The default path is the sampler plus live totals.
+- Published: `RBFBNativeRate1616`, `RBFBNativeWhy`, `RBFBNativeDtoHz` (new); `RBFBNativeSrc` (5 = FALLBACK, 6 = DTO, 2 = MEASURED); `RBFBModeRateConst` removed.
+- Mode list (`-rbgpufbmodes`) and `modeRate1616` already read the derived native rate.
+
+**Name and memory.** `start()` publishes `model` = "AMD Radeon Graphics" and no `VRAM,totalMB`. The literals "AMD Radeon 680M" and 4096 are gone. `gpuNameSetup()` (default-on `-rbgpufbgpuname`) replaces them only when the plugin answers with a CU count or a measured carve-out. `RBFBModelSrc` reads `derived`, `derived-generic` or `fallback`. Plugin `rbgpu_vram_publish` (dead on this OS, but still a literal): `g_vram_mb` default 4096 becomes 0 (no size unless `rbgpufbvrammb`), and `kModel` comes from `rbgpu_gpuname_get_2CA` or the generic name.
+
+**Verified here.** `make hosttest` passed (vblsrc, gpuname, defaults, fb_vbl). The vblsrc cases cover 60/120/144/165 Hz panels from their own totals and clock, plus this board's raster. Break-it, each in a scratch copy, each FIRED: no DISAGREE guard (2 FAIL), no plausibility guard (2), no raster guard (1), no NO_SOURCE refusal (1), 10x tolerance (2), and gpuname 0 CU not refused (1). `make fbkext` rc 0; `make plugin` rc 0, no warnings in the edited lines; `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, 0 references to SystemKernelExtensions.kc.
+
+**Behaviour changes to expect on the reference board.** (a) Every boot now pays one `measureMhz` busy-wait in `start()` (~111 ms at 144 Hz, bounded 1.2 s). (b) A refusal now advertises 60 Hz, where it used to advertise 143.83. (c) `-rbgpunofbnative` gives 60 Hz, not 143.83. (d) An absent plugin leaves no `VRAM,totalMB`, where it used to be 4096. Whether anything in the stack reads that key is NOT established.
+
+**Residual, not fixed.**
+1. The CU derivation reads one shader array (SE0/SA0) under a symmetric-harvest assumption (2CC). An asymmetric 660M can read 12 CU and be named 680M. Reading the other arrays needs GRBM_GFX_INDEX writes, which this project refuses. The 6-CU row is reachable only through a 1x1x3 geometry, which the code does not read live.
+2. The plugin's VBL pump (`g_vblp_us`, default 6953 us) is opt-in (`-rbgpuvblpump`, `rbgpuvblhz`). Its default is still the 143.83 Hz value.
+3. The DTO cross-check is opt-in (`-rbgpufbdto`), so the default boot has no pixel-clock reading to compare with.
+
+**What a tester runs to confirm (no reboot needed for the readout).**
+- `ioreg -l -w0 | grep -E "RBFBNative|RBFBModel|VRAM,totalMB"`
+- `system_profiler SPDisplaysDataType`
+- Expected: `RBFBNativeRate1616` / 65536 is the panel's own rate (exactly 60 Hz = 0x3c0000 only for a true 60.000 Hz panel; 59.94 Hz panels read a little under), `RBFBNativeWhy` 0, and the Displays pane agrees. A refusal shows `RBFBNativeWhy` 50..54 and `RBFBNativeRate1616` 3932160.
+- Ask for both outputs, plus the panel's rate in Displays settings, from one boot, and whether `RBFBNativeSrc` is 2 (MEASURED) or 5 (FALLBACK).

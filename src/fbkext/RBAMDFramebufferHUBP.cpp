@@ -683,7 +683,7 @@ void RBAMDFramebuffer::hubpProgram(uint64_t mc)
      * which rb_hubp_hold_notready() treats as already expired (asserted). */
     {
         uint64_t two = 0;
-        nanoseconds_to_absolutetime((vblPeriodNs ? vblPeriodNs : kVBLPeriodNsFast) * 2, &two);
+        nanoseconds_to_absolutetime((vblPeriodNs ? vblPeriodNs : kVBLPeriodNsSafe) * 2, &two);
         hubpFlipDeadline = mach_absolute_time() + two;
     }
 
@@ -1403,7 +1403,7 @@ void RBAMDFramebuffer::dtoSample(void)
     dtoVTotal = hubpRegs[kRbDmuSeg2 + RB_DPDTO_DW_OTG0_V_TOTAL] &
                 RB_DPDTO_TOTAL_MASK;
     dtoRefreshMhz = rb_dpdto_mhz_from_period_ns(
-        vblPeriodNs ? vblPeriodNs : kVBLPeriodNsFast);
+        vblPeriodNs ? vblPeriodNs : kVBLPeriodNsSafe);
     if (modeClkHz) {
         dtoExpectedHz = modeClkHz;
         dtoRefSrc = RB_DPDTO_REF_SRC_MEASURED;

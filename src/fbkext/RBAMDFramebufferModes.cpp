@@ -288,6 +288,8 @@ int RBAMDFramebuffer::modeIndexOf(IODisplayModeID id) const
 UInt32 RBAMDFramebuffer::modeRate1616(IODisplayModeID id) const
 {
     const int i = modeIndexOf(id);
-    if (i < 0 || !modeArmed) { return kRefreshRate1616; }
-    return modeList[i].rate1616 ? modeList[i].rate1616 : kRefreshRate1616;
+    /* 3bnd-dq: the rate in force is the one start() derived (or the safe 60 Hz
+     * on a refusal), never a constant. */
+    if (i < 0 || !modeArmed) { return nativeRate1616; }
+    return modeList[i].rate1616 ? modeList[i].rate1616 : nativeRate1616;
 }

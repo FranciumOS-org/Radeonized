@@ -371,6 +371,49 @@ int gpuname_tests(void)
         bad++;
     }
 
+    /* 3bnd-dq: THE GENERIC FALLBACK. When nothing was derived the kext and
+     * the plugin publish "AMD Radeon Graphics" and never a specific name. The
+     * derivation must refuse (-1, empty) at 0 CU, and no count may be named
+     * 660M or 680M except its own. */
+    {
+        char g[RB_GPUNAME_MAX];
+        if (rb_gpu_name(0u, g, sizeof(g)) != -1 || g[0] != '\0') {
+            printf("FAIL gpuname: 0 CU must refuse with an empty name, got "
+                   "'%s'\n", g);
+            bad++;
+        }
+        if (rb_gpu_name(8u, g, sizeof(g)) != 0 ||
+            strcmp(g, "AMD Radeon Graphics (Rembrandt, 8 CU)") != 0) {
+            printf("FAIL gpuname: an unlisted count must name itself, got "
+                   "'%s'\n", g);
+            bad++;
+        }
+        if (rb_gpu_name(12u, g, sizeof(g)) == 1 &&
+            strcmp(g, "AMD Radeon 660M") == 0) {
+            printf("FAIL gpuname: 12 CU named as the 660M\n");
+            bad++;
+        }
+        if (rb_gpu_name(6u, g, sizeof(g)) == 1 &&
+            strcmp(g, "AMD Radeon 680M") == 0) {
+            printf("FAIL gpuname: 6 CU named as the 680M\n");
+            bad++;
+        }
+        /* The published fallback itself must split and rejoin to exactly
+         * itself, or Metal and the model property would disagree. */
+        {
+            char fam[16], dev[RB_GPUNAME_MAX], back[RB_GPUNAME_MAX];
+            if (!rb_gpu_aty_split("AMD Radeon Graphics", fam, sizeof(fam),
+                                  dev, sizeof(dev)) ||
+                strcmp(fam, "Radeon") != 0 || strcmp(dev, "Graphics") != 0 ||
+                !rb_gpu_aty_join(fam, dev, back, sizeof(back)) ||
+                strcmp(back, "AMD Radeon Graphics") != 0) {
+                printf("FAIL gpuname: the generic fallback must round-trip "
+                       "through the ATY split/join, got '%s'\n", back);
+                bad++;
+            }
+        }
+    }
+
     printf("gpuname: 12 CU -> 680M, 6 CU -> 660M by geometry (never by a "
            "harvest mask), the mask is per-array and names the array it came "
            "from, an "

@@ -101,6 +101,12 @@ static const char *const rb_default_on_tokens[] = {
      * the failure mode is the behaviour of every boot before it. Read-only
      * registers; no new write surface. */
     "-rbgpufbgpuname",
+    /* 3bnd-dq: the native refresh is derived from the live raster, not the
+     * 143.83 Hz constant, on every boot. Default-on because the constant was
+     * the bug on every panel that is not this chassis'. Disarm:
+     * `-rbgpunofbnative`, which falls back to the SAFE 60 Hz (RBFBNativeWhy =
+     * 50), never to 143.83. One measureMhz spin in start() (~111 ms at 144 Hz). */
+    "-rbgpufbnative",
     /* 2CE: the Metal name. `ATY,FamilyName`/`ATY,DeviceName` on IGPU@0, which
      * Apple's `AMDRadeonX6000MTLDriver` reassembles into `[MTLDevice name]`
      * and `SPDisplaysReporter` then pairs by that name - so this one token is

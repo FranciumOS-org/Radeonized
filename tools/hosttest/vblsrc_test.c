@@ -9,6 +9,16 @@
  */
 #include <stdio.h>
 #include "rb_vblsrc.h"
+#include "rb_drr.h"
+
+/* 3bnd-dq: THE CONTROL IS ARITHMETIC NOW, NOT A RATE TO RECOVER.
+ * The old pins asserted that every panel's clock was this board's 143.83 Hz.
+ * The decision below takes the panel's OWN totals and clock, so the cases here
+ * are panels at 60, 120, 144 and 165 Hz, each built from its own H/V/clock,
+ * and the result must return that panel's rate - never 143.83. */
+static uint32_t panel_clk(uint32_t mhz, uint32_t h, uint32_t v) {
+    return (uint32_t)(((uint64_t)mhz * h * v + 500u) / 1000u);
+}
 
 static int fails;
 #define ck(c, msg) do { if (!(c)) { printf("FAIL vblsrc: %s\n", (msg)); fails++; } } while (0)
@@ -19,19 +29,113 @@ int vblsrc_tests(void)
     /* The fbkext's own constants, repeated so a change to either is a failing
      * test here rather than a silent divergence. */
     const uint32_t kThisBoardMhz = 143833u;
-    const uint64_t kRefreshRate1616 = 0x008fd53fu;
-    const uint64_t kVBLPeriodNsFast = 1000000000ULL * 65536ULL / kRefreshRate1616;
+    /* 3bnd-dq: the fallback the kext uses on a refusal (60 Hz, RBAMDFramebuffer
+     * .hpp kRefreshRateSafe1616 / kVBLPeriodNsSafe). Repeated, pinned. */
+    const uint64_t kRefreshRateSafe1616 = 0x003c0000u;
+    const uint64_t kVBLPeriodNsSafe = 1000000000ULL * 65536ULL / kRefreshRateSafe1616;
+    uint32_t mhz = 0;
 
     fails = 0;
 
-    /* THE CONTROL. This board, from the measured refresh, against the period
-     * the kext has actually been running on. */
-    ck(rb_vblsrc_period_ns(kThisBoardMhz) == kVBLPeriodNsFast,
-       "143833 mHz reproduces kVBLPeriodNsFast EXACTLY - the reference board "
-       "is the control for every other panel's answer");
-    ck(kVBLPeriodNsFast == 6952507ull,
-       "kVBLPeriodNsFast is 6952507 ns - pinned, so a change to the constant "
-       "is a failing test and not a silent divergence");
+    /* THE ARITHMETIC CONTROL. 143833 mHz still maps to the period the old
+     * constant ticked at, so the conversion itself did not change. */
+    ck(rb_vblsrc_period_ns(kThisBoardMhz) == 6952507ull,
+       "143833 mHz -> 6952507 ns: the conversion is unchanged");
+    ck(kVBLPeriodNsSafe == 16666666ull && rb_drr_rate1616(60000u) == 0x003c0000u,
+       "the SAFE fallback is 60 Hz: 0x003c0000 and 16666666 ns, pinned");
+    ck(RB_VBLSRC_SAFE_MHZ == 60000u && rb_refresh_plausible(RB_VBLSRC_SAFE_MHZ),
+       "the safe rate is inside the plausibility window");
+
+    /* 3bnd-dq: PANELS. Each is built from its own totals and clock, the way
+     * the register file would show it. A 60 Hz panel must come back 60 Hz. */
+    {
+        static const struct { uint32_t mhz, h, v; } P[] = {
+            {  60000u, 2200u, 1125u },   /* 1080p60 timing           */
+            { 120000u, 2200u, 1125u },   /* 1080p120 timing          */
+            { 144000u, 2200u, 1125u },   /* 1080p144 timing          */
+            { 165000u, 2200u, 1125u },   /* 1080p165 timing          */
+            { 143836u, 2106u, 1129u },   /* this board's own raster  */
+        };
+        unsigned p;
+        for (p = 0; p < sizeof(P) / sizeof(P[0]); p++) {
+            const uint32_t clk = panel_clk(P[p].mhz, P[p].h, P[p].v);
+            char msg[160];
+            int r;
+
+            /* The pixel clock alone (DTO confirmed, no sampler). */
+            mhz = 0;
+            r = rb_refresh_decide(P[p].h, P[p].v, 0u, clk, &mhz);
+            snprintf(msg, sizeof(msg), "%u mHz panel: clock alone -> %u mHz",
+                     P[p].mhz, mhz);
+            ck(r == RB_REFRESH_OK && mhz + 1u >= P[p].mhz && mhz <= P[p].mhz + 1u, msg);
+
+            /* The sampler alone (no DTO). */
+            mhz = 0;
+            r = rb_refresh_decide(P[p].h, P[p].v, P[p].mhz, 0u, &mhz);
+            snprintf(msg, sizeof(msg), "%u mHz panel: sampler alone -> %u mHz",
+                     P[p].mhz, mhz);
+            ck(r == RB_REFRESH_OK && mhz == P[p].mhz, msg);
+
+            /* Both agree: the register is the authority and must be the answer. */
+            mhz = 0;
+            r = rb_refresh_decide(P[p].h, P[p].v, P[p].mhz, clk, &mhz);
+            snprintf(msg, sizeof(msg), "%u mHz panel: both agree -> %u mHz",
+                     P[p].mhz, mhz);
+            ck(r == RB_REFRESH_OK && mhz + 1u >= P[p].mhz && mhz <= P[p].mhz + 1u, msg);
+
+            /* The sampler is 0.5 % low (DP spread-spectrum): still agrees. */
+            mhz = 0;
+            r = rb_refresh_decide(P[p].h, P[p].v, P[p].mhz - P[p].mhz / 200u,
+                                  clk, &mhz);
+            snprintf(msg, sizeof(msg), "%u mHz panel: 0.5 %% sampler spread ok",
+                     P[p].mhz);
+            ck(r == RB_REFRESH_OK, msg);
+
+            /* A rate the period is derived from, end to end: 16.16 and period
+             * come from the SAME mHz, and no panel gets 143.83 by accident. */
+            if (P[p].mhz != 143836u) {
+                ck(rb_drr_rate1616(P[p].mhz) != 0x008fd53fu,
+                   "a non-143.83 panel never gets the old constant's 16.16");
+            }
+        }
+    }
+
+    /* BREAK-IT. Each refusal must be a code with NO rate, never a guess. */
+    {
+        int r;
+        /* The sampler says 60 Hz, the register says 144 Hz: a different
+         * register, not drift - must refuse. */
+        mhz = 99u;
+        r = rb_refresh_decide(2200u, 1125u, 60000u, panel_clk(144000u, 2200u, 1125u), &mhz);
+        ck(r == RB_REFRESH_DISAGREE && mhz == 0u,
+           "sampler 60 vs clock 144 -> DISAGREE, and no rate is returned");
+        /* 2 % off is a different register too. */
+        r = rb_refresh_decide(2200u, 1125u, 117600u, panel_clk(120000u, 2200u, 1125u), &mhz);
+        ck(r == RB_REFRESH_DISAGREE && mhz == 0u,
+           "2 % apart is DISAGREE, not averaged");
+        /* Raster totals that are not a panel. */
+        ck(rb_refresh_decide(0u, 1125u, 60000u, 0u, &mhz) == RB_REFRESH_NO_RASTER && mhz == 0u,
+           "H_TOTAL 0 -> NO_RASTER");
+        ck(rb_refresh_decide(2200u, 0u, 60000u, 0u, &mhz) == RB_REFRESH_NO_RASTER && mhz == 0u,
+           "V_TOTAL 0 -> NO_RASTER");
+        ck(rb_refresh_decide(2200u, 63u, 60000u, 0u, &mhz) == RB_REFRESH_NO_RASTER,
+           "V_TOTAL 63 is below the floor -> NO_RASTER");
+        ck(rb_refresh_decide(0x8000u, 1125u, 60000u, 0u, &mhz) == RB_REFRESH_NO_RASTER,
+           "H_TOTAL 0x8000 is past the 15-bit field -> NO_RASTER");
+        /* Nothing usable at all: no number, no default. */
+        ck(rb_refresh_decide(2200u, 1125u, 0u, 0u, &mhz) == RB_REFRESH_NO_SOURCE && mhz == 0u,
+           "no sampler and no clock -> NO_SOURCE, never 143.83");
+        /* Implausible rates are refused even when only one reading exists. */
+        ck(rb_refresh_decide(2200u, 1125u, 10000u, 0u, &mhz) == RB_REFRESH_IMPLAUSIBLE && mhz == 0u,
+           "10 Hz sampler -> IMPLAUSIBLE");
+        ck(rb_refresh_decide(2200u, 1125u, 300000u, 0u, &mhz) == RB_REFRESH_IMPLAUSIBLE && mhz == 0u,
+           "300 Hz sampler -> IMPLAUSIBLE");
+        ck(rb_refresh_decide(2200u, 1125u, 0u, panel_clk(300000u, 2200u, 1125u), &mhz) == RB_REFRESH_IMPLAUSIBLE,
+           "a clock that implies 300 Hz -> IMPLAUSIBLE");
+        /* A null out-pointer must not fault. */
+        ck(rb_refresh_decide(2200u, 1125u, 60000u, 0u, (uint32_t *)0) == RB_REFRESH_OK,
+           "a null out-pointer is tolerated");
+    }
 
     /* #8's panel. Not a measurement from that machine - the figure is their
      * reported 89871 mHz - so this exercises the arithmetic only, and is
@@ -86,8 +190,8 @@ int vblsrc_tests(void)
     ck(rb_vblsrc_mhz_from_ns(1ull) == 0u,
        "an absurdly short period reads back as 0, not as a huge refresh");
     ck(rb_vblsrc_mhz_from_ns(~0ull) == 0u, "an all-ones period reads back as 0");
-    ck(rb_vblsrc_mhz_from_ns(kVBLPeriodNsFast) == kThisBoardMhz,
-       "this board's period reads back as this board's refresh");
+    ck(rb_vblsrc_mhz_from_ns(kVBLPeriodNsSafe) == RB_VBLSRC_SAFE_MHZ,
+       "the safe fallback's period reads back as the safe 60 Hz");
 
     /* THE SOURCE CODES. 0 must be the pre-existing behaviour, so a boot that
      * published 0 is a boot where nothing changed. */
@@ -115,12 +219,31 @@ int vblsrc_tests(void)
     {
         const uint32_t all[] = { RB_VBLSRC_CONST, RB_VBLSRC_MODELIST,
                                  RB_VBLSRC_MEASURED, RB_VBLSRC_MEAS_FAILED,
-                                 RB_VBLSRC_NO_MAP };
+                                 RB_VBLSRC_NO_MAP, RB_VBLSRC_FALLBACK,
+                                 RB_VBLSRC_DTO };
         unsigned dup = 0, i, j;
-        for (i = 0; i < 5; i++) {
-            for (j = i + 1; j < 5; j++) { if (all[i] == all[j]) { dup++; } }
+        for (i = 0; i < 7; i++) {
+            for (j = i + 1; j < 7; j++) { if (all[i] == all[j]) { dup++; } }
         }
-        ck(dup == 0u, "the five source codes are pairwise distinct");
+        ck(dup == 0u, "the seven source codes are pairwise distinct");
+    }
+    /* 3bnd-dq: the new sources. DTO is a derivation; FALLBACK never is. */
+    ck(rb_vblsrc_derived(RB_VBLSRC_DTO, 16666666ull),
+       "DTO with a period is derived");
+    ck(!rb_vblsrc_derived(RB_VBLSRC_FALLBACK, 16666666ull),
+       "FALLBACK is never derived, even with the safe period in force");
+    /* 3bnd-dq: the refusal codes are distinct from each other and in 50..54. */
+    {
+        const uint32_t rc[] = { RB_REFRESH_DISARMED, RB_REFRESH_NO_RASTER,
+                                RB_REFRESH_NO_SOURCE, RB_REFRESH_DISAGREE,
+                                RB_REFRESH_IMPLAUSIBLE };
+        unsigned i, j, dup = 0, range = 0;
+        for (i = 0; i < 5; i++) {
+            if (rc[i] < 50u || rc[i] > 54u) { range++; }
+            for (j = i + 1; j < 5; j++) { if (rc[i] == rc[j]) { dup++; } }
+        }
+        ck(dup == 0u && range == 0u,
+           "refusal codes are 50..54 and pairwise distinct");
     }
 
     if (fails == 0) { printf("vblsrc: ok\n"); }

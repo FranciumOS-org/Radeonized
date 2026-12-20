@@ -6,6 +6,7 @@
 #include "rb_defaults.h"
 #include "rb_hidpi.h"   /* #9: the HiRes-flag policy */
 #include "rb_vblsrc.h"  /* #8: the frame clock's initial period */
+#include "rb_dpdto.h" /* 3bnd-dq: DTO PHASE, the pixel clock, for the native rate */
 #include "rb_aux.h"     /* #13: RB_AUX_COUNT */
 #include "rb_osver.h"
 #include <libkern/version.h>
@@ -481,8 +482,13 @@ bool RBAMDFramebuffer::start(IOService *provider)
 
     /* #8: rule 30 - -rbgpufbnative's neighbours are -rbgpufbnocrumb and
      * -rbgpufbnotready, neither a prefix of it nor prefixed by it. */
+    /* 3bnd-dq: default on. Until start() derives a rate, the safe 60 Hz
+     * stands, so nothing ever advertises a number nobody measured. */
     nativeArmed = false;
     nativeMhz = 0;
+    nativeDtoHz = 0;
+    nativeRate1616 = kRefreshRateSafe1616;
+    nativeWhy = RB_REFRESH_DISARMED;
     nativePeriodNs = 0;
     nativeSrc = RB_VBLSRC_CONST;
     {
@@ -880,7 +886,7 @@ bool RBAMDFramebuffer::start(IOService *provider)
     hubpSetup();
     drrReset();       /* 2y5: before anything can publish it */
     modeReset();      /* 2y6: and before getDisplayModeCount can be asked */
-    vblPeriodNs = kVBLPeriodNsFast;
+    vblPeriodNs = kVBLPeriodNsSafe;
     vblRetunes = 0;
     otgTimingReset(); /* 2y4: before blSetup, which may not run at all */
     blSetup();        /* 2xs: independent of hubpSetup's result by design */
@@ -922,25 +928,75 @@ bool RBAMDFramebuffer::start(IOService *provider)
      * nothing has measured anything. Both routes end at the same arithmetic
      * in rb_vblsrc_period_ns(), which the hosttest decides.
      *
-     * The constant stays the last resort, and nativeSrc says which route won,
-     * so a boot cannot be read as "derived" when it silently fell back. */
-    if (nativeArmed) {
-        if (modeArmed && modeCount && modeList[0].period_ns) {
+     * 3bnd-dq: the constant is gone; a refusal publishes its code and the safe
+     * 60 Hz, and nativeSrc says which route won (rule 14). */
+    /* 3bnd-dq: THE NATIVE RATE IS DERIVED, NOT THE CONSTANT. Three routes, in
+     * order, and each refusal is a code that is published:
+     *   - the mode list's native entry, when -rbgpufbmodes built one (already
+     *     derived from the same raster);
+     *   - otherwise the FRAME_COUNT sampler over the live OTG0 raster, checked
+     *     against the DP DTO PHASE when -rbgpufbdto sampled it (the register
+     *     that IS the pixel clock; rate = PHASE / (H*V));
+     *   - otherwise the SAFE 60 Hz (RB_VBLSRC_FALLBACK), never 143.83.
+     * Not vblRetune(): nothing is armed yet, and vblRetunes must keep meaning
+     * "mode switches that retuned the live clock". */
+    {
+        const uint32_t htot = blRegs ? (blRegs[RB_DPDTO_SEG2_CONTROL +
+                                              RB_DPDTO_DW_OTG0_H_TOTAL] &
+                                        RB_DPDTO_TOTAL_MASK) : 0u;
+        const uint32_t vtot = blRegs ? (blRegs[RB_DPDTO_SEG2_CONTROL +
+                                              RB_DPDTO_DW_OTG0_V_TOTAL] &
+                                        RB_DPDTO_TOTAL_MASK) : 0u;
+        uint32_t mhz = 0;
+
+        if (!nativeArmed) {
+            nativeWhy = RB_REFRESH_DISARMED;
+            nativeSrc = RB_VBLSRC_FALLBACK;
+        } else if (modeArmed && modeCount && modeList[0].period_ns) {
+            nativeRate1616 = modeList[0].rate1616;
             nativePeriodNs = modeList[0].period_ns;
+            nativeWhy = RB_REFRESH_OK;
             nativeSrc = RB_VBLSRC_MODELIST;
         } else if (blReady && blRegs) {
             nativeMhz = measureMhz(blRegs);
-            nativePeriodNs = rb_vblsrc_period_ns(nativeMhz);
-            nativeSrc = nativePeriodNs ? RB_VBLSRC_MEASURED
-                                       : RB_VBLSRC_MEAS_FAILED;
+            /* The DTO is read only when its sampler is armed, and then only if
+             * this boot's own base check confirms PHASE[0] against THIS
+             * measurement, at the segment the alias control vouches for. */
+            nativeDtoHz = 0;
+            if (dtoReady && dtoPipeVerdict == RB_DPDTO_PIPE_DTO &&
+                nativeMhz && htot && vtot &&
+                rb_dpdto_base_verdict(dtoWord[0], dtoAlias,
+                                      rb_drr_clk_from_mhz(nativeMhz, htot,
+                                                          vtot))
+                    == RB_DPDTO_BASE_CONFIRMED) {
+                nativeDtoHz = dtoWord[0][RB_DPDTO_REG_PHASE];
+            }
+            nativeWhy = rb_refresh_decide(htot, vtot, nativeMhz, nativeDtoHz,
+                                          &mhz);
+            if (nativeWhy == RB_REFRESH_OK) {
+                nativeRate1616 = rb_drr_rate1616(mhz);
+                nativePeriodNs = rb_drr_period_ns(nativeRate1616);
+                nativeSrc = nativeDtoHz ? RB_VBLSRC_DTO : RB_VBLSRC_MEASURED;
+            } else {
+                nativeSrc = RB_VBLSRC_FALLBACK;
+            }
         } else {
+            nativeWhy = RB_REFRESH_NO_SOURCE;
             nativeSrc = RB_VBLSRC_NO_MAP;
         }
-        /* Not vblRetune(): nothing is armed yet, and vblRetunes must keep
-         * meaning "mode switches that retuned the live clock". */
-        if (nativePeriodNs) {
-            vblPeriodNs = nativePeriodNs;
+
+        if (nativeSrc == RB_VBLSRC_FALLBACK || nativeSrc == RB_VBLSRC_NO_MAP ||
+            !nativePeriodNs) {
+            nativeRate1616 = kRefreshRateSafe1616;
+            nativePeriodNs = kVBLPeriodNsSafe;
         }
+        vblPeriodNs = nativePeriodNs;
+        LOG("3bnd-dq: native rate %u mHz (16.16 %#x, period %llu ns), src %u, "
+            "why %u; totals H%u V%u, sampler %u mHz, DTO %u Hz",
+            (unsigned)((uint64_t)nativeRate1616 * 1000u / 65536u),
+            (unsigned)nativeRate1616, (unsigned long long)nativePeriodNs,
+            (unsigned)nativeSrc, (unsigned)nativeWhy, (unsigned)htot,
+            (unsigned)vtot, (unsigned)nativeMhz, (unsigned)nativeDtoHz);
     }
 
     /* #13 (3iss-d): AFTER hubpSetup (so BAR5/HPD/AUX are mapped) and BEFORE
@@ -1072,14 +1128,14 @@ bool RBAMDFramebuffer::start(IOService *provider)
      * costs), and the plugin may not have brought the accelerator's register
      * aperture up yet, so a derived value is not available this early.
      *
-     * These two literals are therefore the FALLBACK, which is what rule 38
-     * asks for from a half that can be armed separately: if the plugin is
-     * absent, disarmed or older than this build, the node still carries the
-     * numbers every boot before 2CA carried. Both are true of this machine
-     * (Metal's own recommendedMaxWorkingSetSize reads 4096 MB), so a refused
-     * derivation is a loss of generality, not a regression. */
-    setProperty("VRAM,totalMB", 4096ULL, 32);
-    setProperty("model", "AMD Radeon 680M");
+     * 3bnd-dq: these are the FALLBACK, and the fallback names NOTHING specific.
+     * "AMD Radeon 680M" and VRAM 4096 MB were this board's values, so every
+     * other Rembrandt (660M, a 4 GB-carve-out tester) was labelled as this
+     * machine. Without a measurement the model is the generic name and no
+     * VRAM key is published; gpuNameSetup() replaces both only with values
+     * the chip reported (rb_gpuname.h). Whether anything in the stack needs
+     * VRAM,totalMB when it is absent is NOT established here (3bnd-dq). */
+    setProperty("model", "AMD Radeon Graphics");
     setProperty("RBFBModelSrc", "fallback");
 
     /* 2w9: THE TWO PROPERTIES THE ACCELERATOR READS OFF THE FRAMEBUFFER.
@@ -2252,13 +2308,13 @@ void RBAMDFramebuffer::vblRetOffer(void)
      * +24 % at native and -42 % at 60 Hz with `fed` pinned at exactly half.
      * Below native the timer keeps the job.
      *
-     * #13 fixed the reference period: passing kVBLPeriodNsFast unconditionally
+     * #13 fixed the reference period: passing kVBLPeriodNsSafe unconditionally
      * compared non-143.83 Hz panels (120 Hz, 90 Hz) against the reference
      * board's 6952507 ns, classifying every native vblank as sub-native and
      * skipping it. When -rbgpufbnative derived nativePeriodNs, compare against
-     * that panel's own native period; when 0, fall back to kVBLPeriodNsFast. */
+     * that panel's own native period; when 0, fall back to kVBLPeriodNsSafe. */
     const uint64_t nativeNs =
-        rb_retire_native_ns(nativePeriodNs, kVBLPeriodNsFast);
+        rb_retire_native_ns(nativePeriodNs, kVBLPeriodNsSafe);
     if (!rb_retire_vbl_suits(vblPeriodNs ? vblPeriodNs : nativeNs, nativeNs)) {
         vblRetModeSkips++;
         return;

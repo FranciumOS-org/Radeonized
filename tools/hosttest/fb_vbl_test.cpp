@@ -104,7 +104,9 @@ int main() {
     // clock, with no fabricated setInterruptState(ref,1) from the test.
     assert(fb.registerForInterruptType(kIOFBVBLInterruptType,fbCallback,&fb,&counts,&own)==0);
     assert(own && timer.queued && fb.vblRunning);
-    assert(timer.deadline>6950000 && timer.deadline<6960000);
+    // 3bnd-dq: before start() derives the native rate, the period is the SAFE
+    // 60 Hz, never this board's 143.83 Hz (6952507 ns).
+    assert(timer.deadline>16660000 && timer.deadline<16670000);
     // 2CA: the name lookup runs from HERE, in an ordinary IOService context,
     // and not from the vblank - the plugin's aperture is not up at our
     // start(), so this is the first safe place after the accelerator is
@@ -354,7 +356,7 @@ int main() {
         void *r=nullptr;
         clockNs=0;
         assert(f.registerForInterruptType(kIOFBVBLInterruptType,fbCallback,&f,&c,&r)==0);
-        const uint64_t P=RBAMDFramebuffer::kVBLPeriodNsFast;
+        const uint64_t P=RBAMDFramebuffer::kVBLPeriodNsSafe;
         const uint64_t first=t.deadline;
         assert(first==P);                       // armed from clockNs==0
         const uint64_t overhead=1400000;        // 1.4 ms, the measured shape
@@ -396,7 +398,7 @@ int main() {
         void *r=nullptr;
         clockNs=0;
         assert(f.registerForInterruptType(kIOFBVBLInterruptType,fbCallback,&f,&c,&r)==0);
-        const uint64_t fast=RBAMDFramebuffer::kVBLPeriodNsFast;
+        const uint64_t fast=RBAMDFramebuffer::kVBLPeriodNsSafe;
         const uint64_t slow=16668887ULL;        // 60 Hz, from rb_drr_period_ns
         assert(t.deadline==fast);
         for(unsigned i=1;i<=10;i++) { tickSlow(f,t,0); }

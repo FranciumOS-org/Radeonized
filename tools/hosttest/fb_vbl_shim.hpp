@@ -90,11 +90,11 @@ public:
         uint64_t fires;
     };
     static const unsigned kMaxInterrupts=4;
-    static constexpr uint32_t kRefreshRate1616=0x008fd53f;
-    static constexpr uint64_t kVBLPeriodNsFast=1000000000ULL*65536ULL/kRefreshRate1616;
+    static constexpr uint32_t kRefreshRateSafe1616=0x003c0000; // 3bnd-dq: the fallback, 60 Hz
+    static constexpr uint64_t kVBLPeriodNsSafe=1000000000ULL*65536ULL/kRefreshRateSafe1616;
     // 2y6: the period is a runtime value now, so the host tests exercise the
     // same retune path the mode switch uses rather than a constant.
-    uint64_t vblPeriodNs=kVBLPeriodNsFast;
+    uint64_t vblPeriodNs=kVBLPeriodNsSafe;
     uint64_t vblRetunes=0;
     uint64_t vblFiresAtRetune=0, vblNsAtRetune=0;
     uint32_t vblEnablesAtRetune=0;
@@ -162,6 +162,8 @@ public:
     bool hidpiArmed=false;            /* #9 */
     bool nativeArmed=false;           /* #8 */
     uint32_t nativeMhz=0;
+    uint32_t nativeDtoHz=0, nativeWhy=0;   /* 3bnd-dq */
+    uint32_t nativeRate1616=0x003c0000;    /* 3bnd-dq: safe 60 Hz until derived */
     uint64_t nativePeriodNs=0;
     uint32_t nativeSrc=0;
     unsigned modeCount=0;

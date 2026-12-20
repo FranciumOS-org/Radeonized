@@ -44,11 +44,17 @@ int defaults_tests(void)
      * number is asserted so the table cannot drift by accident - a token
      * arriving or leaving should cost a line in a journal entry, not go
      * unnoticed, and this assertion is what made 2z4 say so. */
-    CHECK(RB_DEFAULT_ON_COUNT == 54,
+    CHECK(RB_DEFAULT_ON_COUNT == 55,
           "the table holds boot 231's 45 tokens, 2y2's three brightness "
           "tokens, 2z4's -rbgpunopg, 2CA's -rbgpufbgpuname, 2CE's "
-          "-rbgpumtlname, 3rgr-f's -rbgpufbmodes and 3ret's "
-          "-rbgpuretirevbl");
+          "-rbgpumtlname, 3rgr-f's -rbgpufbmodes, 3ret's "
+          "-rbgpuretirevbl and 3bnd-dq's -rbgpufbnative");
+    /* 3bnd-dq: the native refresh is derived on every boot, so the token that
+     * arms it must be on by default, and must be the default-on one and not a
+     * neighbour (rule 30). */
+    CHECK(rb_default_on("-rbgpufbnative") == 1 &&
+          rb_default_on("-rbgpufbnocrumb") == 0,
+          "3bnd-dq: -rbgpufbnative is default on and not its neighbour");
 
     /* 3ret: the vblank-driven retire. Pinned by VALUE as well as by the
      * count, for the same reason -rbgpumtlname is: the count alone cannot
