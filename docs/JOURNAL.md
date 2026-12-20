@@ -77191,3 +77191,78 @@ So neither the duplicate entry nor the pipe index was the cause of the stall. Op
 any DCN vblank / flip interrupt reaches Apple's driver at all (the panel's VBL is our
 thread_call), and whether the flip is ever programmed on pipe 1 (HUBP1 address was 0 in
 3bnd-cy, before agdcext).
+
+## 3bnd-da (2026-12-19, research only: no code, no load, no sudo, no boot write): do DCN display interrupts reach the DAL on this machine?
+
+**Short answer.** Not shown either way for pipe 1. Nothing in the tree or the logs proves a hardware OTG1 vblank, VUPDATE, VSTARTUP or flip IRQ reaches `AMDRadeonX6000Framebuffer` on this machine. The only vblank the panel framebuffer has ever been shown to receive is our `RBAMDFramebufferVBL` thread_call. The interrupt registers are at identical addresses in DCN 3.0.2 and 3.1.2, are not remapped, and pass the pipe write gate. The one live snapshot (3bnd-cy) shows no interrupt enabled on OTG1 or the pipe-1 flip. Completion of transaction 1 on `ATY,Belknap@0` needs more than the `'vbl '` callback (see C below), so a timer kick alone will not retire it.
+
+Labels: MEASURED = read from a file, log, live register value or disassembly by a command here. CODE = read in source, not run. GUESS = inference, not checked.
+
+### A. Interrupt registers: addresses, masks, walls (MEASURED unless marked)
+
+- `third_party/linux-ref/dcn_3_0_2_offset.h` names registers `mm*`; `dcn_3_1_2_offset.h` names them `reg*`. Same numbers for every interrupt register checked: OTG1_INTERRUPT_DEST 0x0157, OTG1_OTG_INTERRUPT_CONTROL 0x1bd9, OTG1_OTG_VERTICAL_INTERRUPT0_CONTROL 0x1be3, OTG1_OTG_VUPDATE_PARAM 0x1c08, OTG1_OTG_GLOBAL_SYNC_STATUS 0x1c0a, HUBPREQ1_DCSURF_SURFACE_FLIP_INTERRUPT 0x06fc, HPD0/1_DC_HPD_INT_STATUS 0x1f14/0x1f1c, DMU_INTERRUPT_DEST 0x0149. Only DC_IP_REQUEST_CNTL moved (0x00b2 to 0x0093, already in `rb_dcn_remap.h`).
+- Absolute dword = seg-2 base 0x34c0 + offset: OTG1_OTG_INTERRUPT_CONTROL 0x5099, OTG1_OTG_GLOBAL_SYNC_STATUS 0x50ca, HUBPREQ1 flip interrupt 0x3bbc, HUBP1 primary surface address 0x3ba6/0x3ba7. All in `src/common/rb_pipe_allow.h` (OTG1 INTERRUPT_DEST 0x3617 too). None is in `rb_daw_wall_reason` (`src/common/rb_dalwrite.h`), so none is a source wall.
+- `rb_dcn_remap.h` omits same-address registers, so the interrupt registers need no translation. CODE: a DAL write to them under `-rbgpudal` passes only through `rb_daw_dig2_route_ext` / `rbgpu_pipe_ok` (`src/plugin/kern_start.cpp` ~10334), which DROPs any dword not on the DIG2 or pipe list. Pipe list membership is confirmed for every address above.
+- NOT on the pipe list: HPD1_DC_HPD_INT_CONTROL (0x1f1d + 0x34c0 = 0x53dd). CODE: under `-rbgpudalpipe` a DAL enable for HPD1 interrupts is DROPPED. Whether the DAL ever writes it is unmeasured. Matches the 3bnd-bq note "kept walled" (journal line ~76196). Relevant to hotplug on pipe 1.
+- Not in the tree: `irq_service_dcn31.c` and `ivsrcid` headers. `tools/fetch_linux_ref.sh` pins six headers, none of them IRQ code. The DAL 3.0.2 IH client/source IDs for OTG1 vertical, VUPDATE and flip therefore cannot be compared to DCN 3.1.2 from here. Needs a pinned fetch of `drivers/gpu/drm/amd/display/dc/irq/dcn30/irq_service_dcn30.c` and `dcn31` plus `include/ivsrcid/dcn/irqsrcs_dcn_1_0.h` (user decision: adds a fetch).
+- IH ring: no IH register (`IH_RB_*`, `IH_CNTL`) appears in `src/`. The plugin does not touch the IH. Whether DCN client IDs reach IH is UNMEASURED. The GFX stamps do complete under Metal, which shows the IH carries at least GFX interrupts (GUESS, inferred from Metal working).
+
+### B. Live OTG1 snapshot, 3bnd-cy (MEASURED values from the journal; decode MEASURED against the header masks)
+
+- OTG1_OTG_INTERRUPT_CONTROL 0x0: no OTG1 interrupt mask set (VSYNC_NOM, TRIGA/B, FORCE_COUNT, SNAPSHOT all 0).
+- HUBPREQ1 SURFACE_FLIP_INTERRUPT 0x0: SURFACE_FLIP_INT_MASK (bit 0) = 0, so no flip-done interrupt is enabled.
+- OTG1_OTG_GLOBAL_SYNC_STATUS 0x00104104 decodes as: VSTARTUP_EVENT_OCCURRED (bit 2) = 1, VUPDATE_EVENT_OCCURRED (bit 8) = 1, VUPDATE_NO_LOCK_EVENT_OCCURRED (bit 14) = 1, VREADY_EVENT_OCCURRED (bit 20) = 1. Every interrupt enable is 0: VSTARTUP_INT_EN (bit 0), VUPDATE_INT_EN (bit 5), VUPDATE_NO_LOCK_INT_EN (bit 12), VREADY_INT_EN (bit 18). INT_STATUS bits 3 and 9 are 0.
+- So OTG1 was generating events (the timing generator runs: 3bnd-cy's `DP_DTO1 74.25 MHz`, 720p50) and nothing was enabled to interrupt. Whether the DAL tried to enable them and was refused, or never tried, is not measured: there is no per-address counter for DAL writes (`dal_asked 1`, `dal_declined 1`, `dal_pass 0` are the only write counters, in the 19:32 boot).
+- Vertical interrupt 0 control was not in the snapshot: not measured.
+
+### C. Pipe-1 transaction completion, the path (MEASURED disassembly unless marked)
+
+- `AMDRadeonX6000_AMDAccelDisplayPipe::isTransactionComplete` (AMDRadeonX6000 controller, 0xbdd1cdc): result starts at 1. Gate 1: `pipe+0x328->vt[0x2a0]()`; if 0, complete. Gate 2: `pipe+0x330->vt[0x190](fbIdx)`; if 0, the function returns 0 with NO framebuffer call. Gate 3, only if gate 2 passes: if the txn is the current one (`pipe+0x248`), the framebuffer's `getAttribute('amtr')` decides (journal 45600: Apple's framebuffer answers NotReady while outstanding transactions are non-zero; RBAMDFramebuffer answers 0).
+- So the log line `isTransactionComplete()=0` (3bnd-cz 19:30:50) can come from gate 2 (object at pipe+0x330, not identified, no framebuffer involved) OR from gate 3 (framebuffer outstanding count). The log does not say which. The timeout print reads `pipe+0x2a0` as `vblInterruptEnabled` (3bnd-ct), which is the notify request flag, not the `pipe+0x2a8` enable refcount that 2s5 used. So `vblInterruptEnabled=0` does not show whether the framebuffer `'vbl '` was armed.
+- Apple's framebuffer side (AMDRadeonX6000Framebuffer, not RBAMDFramebuffer): `AMDRadeonX6000_AmdFbPresenter::transactionVBlankHandler` (0xbf7ee92) is the DAL's own vblank entry. CODE: it gates on byte 0x719 of the object at +0xb0, clears a counter at 0x154 (wraps at 0x79 = 121), and if pending state at +0xe0 is set, calls `AmdFbPresenter::dequeueTransations` under its lock. The outstanding count that gates 3 falls there. Its only caller is not identified (GUESS: the DAL IRQ manager, via `AmdMCILHelper::populateIRQMgrCallbacks` / `ttlRegisterInterrupt`).
+- Consequence: on Belknap@0, transaction completion runs through the DAL presenter's vblank, which runs only if a hardware VBlank reaches the DAL IRQ manager. So "does the DCN vblank IRQ reach the DAL" is the decisive question, as the request said, but the `'vbl '` callback is one link, and `amtr` is the other.
+- `AmdPipeInterruptHelper::getAssociatedHardwareInterrupt(type, instance)` (0xbf54d10): a 4 x 7 dword table at 0xc17a3c8 read by the helper. Rows (instance) 0..3, types 0..6. Row 1: 0x8000000, 0x20001000, 0xff000081, 0xff000098, 0xff0000af, 0xff0000c6, 0. Row 3 ends in 0xffffff88. Which DAL type is VBLANK or VUPDATE, and which instance is pipe 1, are NOT established (the callers are virtual). The 0xff00xxxx values are not ivsrcid values by inspection (GUESS).
+
+### D. The stall in the log (MEASURED, 3bnd-cz, `logs/hang-3bnd-cz/log.txt`)
+
+- Boot 19:30:29. Kernel log `Boot args:` lines are cut at 228 characters, ending at `-rbgpuretirevbl -btleadv -itlawdliface`. So the log does NOT show whether `-rbgpudal`, `-rbgpudalpipe` or `-rbgpuagdcext` were set on that boot. `kern.bootargs` on the 19:32 boot is 991 characters and carries all of them. Use `kern.bootargs`, not the log, for this (rule 15).
+- 19:30:50.167 timeout, `framebufferIndex=1 wsaa=17`, `eventInterruptEnabled=0 transactionInterruptEnabled=1 vblInterruptEnabled=0`, queue read 1 write 3, pending ID 1 `isTransactionComplete()=0`, dirtyBits 0x3c1, submittedReturn 0xe0014042.
+- 19:30:56.420, first of 57+11 `IOAccelDisplayPipe (fbindex=1) transaction stamp index 60 time out` lines, and `AMDRadeonX6000: Timestamp 0x3 on channel 60 DisplayPipe1 is not expired; stamp: 0x0 -> 0x0; HW stamps: read 0x0 -> 0x0, sent 0x0; wait time 5100ms`. Read from the text (the format string is in the binary): stamp 3 was requested on the pipe-1 channel and NO stamp was sent to hardware, so the pipe-1 work may never have been submitted. The meaning of `sent` is GUESS. This is a different symptom from a lost interrupt, and it points upstream of completion.
+- No `AMDRadeonX6000Framebuffer` vblank or missing-interrupt message in the log (grep "missing", "vblank", "IRQ", "presenter": only the iohid and Sandbox lines match).
+
+### E. Plugin's own 'vbl ' observation, current boot (19:32 boot, up 3 min at 19:35; MEASURED from ioreg)
+
+- This boot is sentinel-latched: `arm_why 6`, `safe_latch 1`, `dal_asked 1`, `dal_pass 0`. Its DAL write counters say nothing about the armed configuration. Its feature arms (`poke_armed 1`, `pipesnap_armed 1`, `pipe_armed 1`, `dig2_armed 1`) are set.
+- `fb_vbl_calls 4` with `fb_vbl_t1..t4` = 'vbl ', 'dci ', 'dpir', 'hdci' (the four IOGraphicsFamily sites, matching 2s5). `fb_vbl_cls 3` / `fb_vbl_hv_cls 3` = handleVBL only. `fb_vbl_ot` ABSENT: the pipe's own `'vbl '` registrant (target = pipe, `signalVBLInterrupt`) was never seen on RBAMDFramebuffer in this boot. `fb_vbl_sent 23553` = deliveries from our thread_call over about 3 min (143.83 Hz x 150 s = 21 600, consistent). The hook only sees RBAMDFramebuffer. Grep: the plugin hooks `registerForInterruptType` on IONDRVFramebuffer only, not on AMDRadeonX6000_AmdRadeonFramebuffer, so Belknap registrations are not observed.
+
+### F. HUBP1 flip (MEASURED / CODE)
+
+- 3bnd-cy: HUBP1 surface address 0 and viewport 0 (no plane). `pipe_armed` and the pipe allow list permit the HUBP1 address writes (0x3ba6/0x3ba7) and HUBPREQ1 flip control (DCSURF_FLIP_CONTROL 0x06f7 + 0x34c0 = 0x3bb7, on the pipe list), so a DAL flip write would pass the gate. Whether the DAL issues one for pipe 1 is UNMEASURED. 3bnd-cc (RBFlipRaw, a no-monitor boot) showed flips on the panel's slot only. The `-rbgpuflipprobe` hook (rb_flipraw.h) has never been run with the MSI as the only screen.
+
+### G. Proposed cheapest tests (ordered)
+
+**(a) Restart-free, user runs (root needed; Claude does not run it).** The current boot has `poke_armed 1`.
+1. `sudo build/out/rbpoke r OTG1_OTG_GLOBAL_SYNC_STATUS OTG1_OTG_INTERRUPT_CONTROL OTG1_OTG_VERTICAL_INTERRUPT0_CONTROL HUBPREQ1_DCSURF_SURFACE_FLIP_INTERRUPT HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH OTG1_INTERRUPT_DEST`. Read first (rule 8, 34).
+2. Only if OTG1 is still scanning and INT_EN is 0: `sudo build/out/rbpoke w OTG1_OTG_GLOBAL_SYNC_STATUS 0x00104125` (adds VSTARTUP_INT_EN bit 0 and VUPDATE_INT_EN bit 5 to the 3bnd-cy value; the clear bits 0x10, 0x400, 0x10000, 0x400000 stay 0). Then read it back and read `INT_STATUS` (bits 3, 9). INT_STATUS setting = the DCN raised the IRQ (hardware side, MEASURED). Whether IH delivered it is a separate, unmeasured question: no IH register is in the poke tables, so that needs a dial change (user decision).
+3. Put the register back to `0x00104104` after one or two seconds (the poke write is the only write; no other register is touched). Expect nothing to change on the screen.
+Risk: a VUPDATE/VSTARTUP interrupt storm into the IH for a few seconds. Low, but it is a write to a live pipe, so the user decides.
+
+**(b) Plugin option (needs a kext rebuild and the user's approval; not built here).** Hook:
+1. `IOFramebuffer::registerForInterruptType` on the Belknap@0 object only (`ATY,Belknap@0`, fbRegID `0x1000005cd`, pipe index 1). Capture target (pipe), proc (`signalVBLInterrupt`) and ref. Hand back OUR ref, as 2s5 did, so the pipe's own `setInterruptState` cannot disable our delivery.
+2. A thread_call at the OTG1 rate (read from OTG1 H/V totals; 50 Hz on the MSI 720p50). Each tick calls `proc(target, ref)` only while the pipe has a pending transaction. `signalVBLInterrupt` checks its own 0x281 and 0x2a4 gates, so a tick without work is a no-op.
+3. Answer `getAttribute('amtr')` for Belknap@0 with 0 while no flip is programmed, the same optimistic answer RBAMDFramebuffer gives. This is the only step here that completes transaction 1 without the DAL presenter's vblank.
+Safety: the hook does only the registration capture and returns (rule: hooks never block). The thread_call takes no lock of ours. Bounds-check every pointer (>= 0xffffff8000000000). The pipe pointer must be cleared on unregister or framebuffer terminate, and re-checked each tick (a display change frees it). The framebuffer `setInterruptState(ref,0)` must clear our captured target.
+Would still NOT work:
+- Flips. Completing the transaction does not program HUBP1. With no plane the MSI stays black (3bnd-cy). The desktop would move on while the pipe shows stale content. Count every fake completion in a diag key so it cannot pass for a picture.
+- Gate 2 (`pipe+0x330->vt[0x190](fbIdx)`). If it is the zero that stalls, step 3 never runs. Identify the object at pipe+0x330 first (static, one more disassembly; not done here).
+- Anything that depends on the presenter's vblank for outstanding-count decrement (`dequeueTransations`): with `amtr` answered 0 it is bypassed, so the count is never used. That is intended, and it is also why the picture is not evidence.
+Safe-to-try order: (a) first. It needs no kext change. (b) only after the user approves a kext change (memory: kext changes need approval and a restart).
+
+### H. Still open (not checked here)
+
+- IH client and source IDs for OTG1 and HUBP1 (needs the pinned IRQ sources above).
+- Which DAL type index is VBLANK/VUPDATE in the table at 0xc17a3c8, and which instance is pipe 1.
+- Identity of the object at pipe+0x330 (gate 2).
+- Whether the DAL writes OTG1 interrupt enables at all (needs a per-address write log, a code change).
+- Flip programming on pipe 1: whether `getDisplayPipeTransactionFlip` writes HUBP1 under the MSI-only configuration.
+- `2xe` (desktop at one frame per ten seconds when retire stops) is the consequence if the panel's VBL-driven retire goes quiet; `rb_retire.h` already demotes the timer to a watchdog on that rule. Relevant only as the existing pattern for option (b).
