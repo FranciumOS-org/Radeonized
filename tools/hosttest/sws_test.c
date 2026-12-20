@@ -15,7 +15,7 @@ int sws_tests(void) {
     ck(rb_sws_decide(1u, 1u, 1u, 1920u, 1080u) == 0u, "verdict: armed, index 1, 1920x1080 clears");
     ck(rb_sws_decide(0u, 1u, 1u, 1920u, 1080u) == 0u, "verdict: an original 0 stays 0");
     ck(rb_sws_decide(1u, 0u, 1u, 1920u, 1080u) == 1u, "guard armed: disarmed passes the original");
-    ck(rb_sws_decide(1u, 1u, 0u, 1920u, 1080u) == 1u, "guard index: index 0 (panel) passes the original");
+    ck(rb_sws_decide(1u, 1u, 0u, 1920u, 1080u) == 0u, "verdict: index 0 (external without dalbind) clears");
     ck(rb_sws_decide(1u, 1u, 2u, 1920u, 1080u) == 1u, "guard index: index 2 passes the original");
     ck(rb_sws_decide(1u, 1u, 1u, 1280u, 720u) == 1u, "guard size: 1280x720 passes the original");
     ck(rb_sws_decide(1u, 1u, 1u, 1440u, 900u) == 1u, "guard size: scaled 1440x900 passes the original");
