@@ -77972,14 +77972,14 @@ Why codes: 0 OK, 1 disarmed (boot), 2 dial off, 3 not routed, 4 pipe 1 not in st
 
 **Verified (no boot).**
 - `make hosttest`: `follow: ok`. `tools/hosttest/follow_test.c` has 10 case groups (stage and ring, note and newest, shape, chain with one guard per refusal, stale, plan order and table, arm, dial, prologue).
-- Break-it, 15 mutants of rb_follow.h (scratch script, not kept): newest picks oldest, note does not stamp, stage accepts res 0, seg hi unchecked, size unchecked, fmt unchecked, pitch unchecked, addr unchecked, plan writes pipe 0, no format pair, no MPCC, dial 0 does not disarm, stock ignored, vtable unchecked, prologue last byte unchecked, ring replaces newest. All 16 caught with FAIL lines and rc 1 (one by one: "stage accepts res 0" 1 FAIL, "newest picks oldest" 4 FAIL, ...); unmutated rc 0.
+- Break-it, 16 mutants of rb_follow.h (scratch script, not kept): newest picks oldest, note does not stamp, stage accepts res 0, seg hi unchecked, size unchecked, fmt unchecked, pitch unchecked, addr unchecked, plan writes pipe 0, no format pair, no MPCC, dial 0 does not disarm, stock ignored, vtable unchecked, prologue last byte unchecked, ring replaces newest. All 16 caught (rc 1, FAIL lines); unmutated rc 0.
 - `make plugin`: rc 0. Plugin warnings unchanged except one preexisting `-Wshadow` at kern_start.cpp 2kz (not this change).
 - `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 0 references to SystemKernelExtensions, no undefined symbols.
 
 **Proof on the next armed boot** (`-rbgpufollow -rbgpupipe1` with the usual external set; the user loads, Claude does not):
 1. `fo_routed` 1, `fo_boot_why` 0, `fo_cands` 2, `fo_why` 0 and `fo_ok` growing, `fo_match` 1 (HUBP1 equals the newest chain).
 2. `fo_hits` growing (the complete hook sees the two buffers).
-3. At a clock-minute change (the scanned buffer updated first in 3bnd-dq): `fo_flips` >= 1 and `fo_src_lo` moves to the buffer that was drawn last. Pixel check: `build/out/...` or `tools/re/desk_chain.py --png DIR` on the two segments shows the newer clock on the scanned buffer.
+3. At a clock-minute change (the scanned buffer updated first in 3bnd-dq): `fo_flips` >= 1 and `fo_src_lo` moves to the buffer that was drawn last. Pixel check: `python3 -I tools/re/desk_chain.py <res> <res> --png DIR` writes the frame of each segment; the newer clock should be on the one HUBP1 scans.
 4. If `fo_hits` grows but `fo_flips` never moves while the clock changes, the newest attribution is wrong. Read `fo_seq` against `fo_newest` first.
 5. A refusal shows in `fo_why`; `fo_stale` counts dropped candidates; `followdial off` stops writes (HUBP1 keeps its last address).
 
