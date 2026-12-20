@@ -408,13 +408,181 @@ static void case_sel(void) {
     sel_put(c3, 0, RB_FO_PIXFMT, 1920, 1080, 0);
     sel_put(c3, 1, RB_FO_PIXFMT_BGRA, 1920, 1080, 2);
     c3[0].seq = 0u;
-    ck(rb_fo_select(c3, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 0u, &why) == 1u && why == RB_FO_OK,
-       "sel0 auto 1080: a never-completed l10r is not preferred (BGRA B is chosen)");
+    /* 3bnd-eq: no l10r has completed, so the newest-staged l10r (slot 0) is used although it
+     * never completed (the unseen rule), ahead of the completed BGRA B. */
+    ck(rb_fo_select(c3, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 0u, &why) == 0u && why == RB_FO_OK,
+       "sel0 auto 1080: with no completed l10r, the never-completed l10r (slot 0) is used before BGRA B (3bnd-eq)");
     ck(rb_fo_select(c3, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 2u, &why) == RB_FO_N && why == RB_FO_W_SELOOB,
        "sel2: a never-completed candidate is not ranked (refused)");
     /* the fmt dial with nothing of that format held: NOCAND */
     ck(rb_fo_select(c2, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, L, 0u, &why) == RB_FO_N && why == RB_FO_W_NOCAND,
        "sel0 l10r with no l10r held: NOCAND");
+}
+
+
+/* 3bnd-eq: the 'l10r' ring. Slots RB_FO_N..RB_FO_ALL-1 hold 'l10r' only; BGRA is staged into the
+ * first RB_FO_N slots only. Every expected value is worked out in the comments. */
+static void eq_vals(const struct rb_fo_cand *c, uint32_t *vc, uint32_t *vlo, uint32_t *vhi) {
+    uint32_t i;
+    for (i = 0u; i < RB_FO_ALL; i++) {
+        vc[i] = RB_FO_OK;
+        vlo[i] = (uint32_t)c[i].res;
+        vhi[i] = 0xf4u;
+    }
+}
+
+/* A flood of 600 BGRA completions must not evict two completed l10r (the 3bnd-ep boot: 528 BGRA
+ * against 2 l10r). The l10r ring is only written by rb_fo_l10r_stage and rb_fo_drop_res. */
+static void case_l10r_flood(void) {
+    struct rb_fo_cand c[RB_FO_ALL];
+    uint32_t vc[RB_FO_ALL], vlo[RB_FO_ALL], vhi[RB_FO_ALL];
+    uint64_t gseq = 0u, stg = 0u, r;
+    uint32_t ev = 0u, why = 99u, unseen = 9u, j, sa, sb, b;
+    const uint64_t A = 0xffffff9043b40000ull, B = 0xffffff9043b50000ull;
+    memset(c, 0, sizeof c);
+    sa = rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, A, 1u, 7680u, 1920u, 1080u, &ev);
+    rb_fo_note(c, RB_FO_ALL, &gseq, A);
+    sb = rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, B, 1u, 7680u, 1920u, 1080u, &ev);
+    rb_fo_note(c, RB_FO_ALL, &gseq, B);
+    ck(sa == 0u && sb == 1u && ev == 0u, "eq stage: the first two l10r take ring slots 0 and 1, no eviction");
+    ck(c[RB_FO_N].seq == 1u && c[RB_FO_N + 1u].seq == 2u, "eq stage: both l10r completed, A then B");
+    for (j = 0u; j < 600u; j++) {
+        r = 0xffffff9044000000ull + 0x10000ull * j;
+        ck(rb_fo_stage(c, RB_FO_N, r, 1u, RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u) < RB_FO_N,
+           "eq flood: a BGRA candidate is staged in the BGRA ring");
+        rb_fo_note(c, RB_FO_ALL, &gseq, r);
+    }
+    ck(rb_fo_find(c + RB_FO_N, RB_FO_L10R_N, A) == 0u && rb_fo_find(c + RB_FO_N, RB_FO_L10R_N, B) == 1u,
+       "eq flood: 600 BGRA completions leave both l10r held at their slots");
+    ck(c[RB_FO_N].seq == 1u && c[RB_FO_N + 1u].seq == 2u, "eq flood: the l10r sequences are untouched");
+    eq_vals(c, vc, vlo, vhi);
+    ck(rb_fo_count_distinct(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_L10R) == 2u,
+       "eq count: two distinct l10r at 1080 after the flood");
+    ck(rb_fo_count_distinct(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_BGRA) == RB_FO_N,
+       "eq count: the BGRA ring holds its own eight");
+    b = rb_fo_newest(c, RB_FO_N);
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_AUTO, 0u, &why, &unseen) == RB_FO_N + 1u
+       && why == RB_FO_OK && unseen == 0u,
+       "eq sel0 auto: the newest l10r (B) is chosen over every BGRA");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_AUTO, 1u, &why, &unseen) == RB_FO_N + 1u
+       && why == RB_FO_OK, "eq sel1 auto: rank 1 is B (l10r first)");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_AUTO, 2u, &why, &unseen) == RB_FO_N
+       && why == RB_FO_OK, "eq sel2 auto: rank 2 is A (the second l10r, before any BGRA)");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_AUTO, 3u, &why, &unseen) == b
+       && why == RB_FO_OK, "eq sel3 auto: rank 3 is the newest BGRA");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_L10R, 0u, &why, &unseen) == RB_FO_N + 1u
+       && why == RB_FO_OK, "eq fmt l10r sel0: B, the l10r ring only");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_L10R, 3u, &why, &unseen) == RB_FO_ALL
+       && why == RB_FO_W_SELOOB, "eq fmt l10r sel3: refused, the BGRA ring is not in the l10r filter");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_BGRA, 0u, &why, &unseen) == b
+       && why == RB_FO_OK, "eq fmt bgra sel0: the newest BGRA");
+}
+
+/* 3bnd-eq: an l10r leaves its ring only when its resource is gone (freed or reused at its address,
+ * or stale: vtable or allocation changed), or a newer l10r takes its address (sequence restarts). */
+static void case_l10r_lifecycle(void) {
+    struct rb_fo_cand c[RB_FO_ALL], cc;
+    uint64_t gseq = 0u, stg = 0u;
+    uint32_t ev = 0u, s, s2;
+    const uint64_t A = 0xffffff9043b40000ull;
+    memset(c, 0, sizeof c);
+    s = rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, A, 1u, 7680u, 1920u, 1080u, &ev);
+    rb_fo_note(c, RB_FO_ALL, &gseq, A);
+    ck(s == 0u && c[RB_FO_N].seq == 1u, "eq life: the l10r is held and completed");
+    ck(rb_fo_drop_res(c + RB_FO_N, RB_FO_L10R_N, A) == 1u && !c[RB_FO_N].used,
+       "eq destroy: a freed l10r is removed (one entry)");
+    ck(rb_fo_drop_res(c + RB_FO_N, RB_FO_L10R_N, A) == 0u, "eq destroy: a second drop finds nothing");
+    /* replace: a newer l10r at the same address takes the slot, its sequence restarts */
+    s = rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, A, 1u, 7680u, 1920u, 1080u, &ev);
+    rb_fo_note(c, RB_FO_ALL, &gseq, A);
+    s2 = rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, A, 2u, 7680u, 1920u, 1080u, &ev);
+    ck(s == 0u && s2 == 0u && ev == 0u, "eq replace: a newer l10r at the same address keeps its slot, no eviction");
+    ck(c[RB_FO_N].seq == 0u && c[RB_FO_N].ncomp == 0u && c[RB_FO_N].stg == 3u && c[RB_FO_N].vt == 2u,
+       "eq replace: the new resource has no completion yet and the newest staging order");
+    ck(rb_fo_find(c + RB_FO_N, RB_FO_L10R_N, A) == 0u, "eq replace: one entry for the address");
+    /* stale against its own frame: a changed vtable, or an allocation that is not the frame */
+    memset(&cc, 0, sizeof cc);
+    cc.vt = 1u; cc.w = 1920u; cc.h = 1080u;
+    ck(rb_fo_stale_cand(&cc, 2u, 1920u * 1080u * 4u) == 1u, "eq gone: a changed vtable is stale (freed and reused)");
+    ck(rb_fo_stale_cand(&cc, 1u, 1920u * 1080u * 4u) == 0u, "eq gone: the same vtable and frame size is kept");
+    ck(rb_fo_stale_cand(&cc, 1u, 1280u * 720u * 4u) == 1u, "eq gone: a reused allocation of another size is stale");
+    /* a new resource at the BGRA pointer: an l10r entry at that address is gone */
+    ck(rb_fo_drop_res(c + RB_FO_N, RB_FO_L10R_N, A) == 1u && rb_fo_find(c + RB_FO_N, RB_FO_L10R_N, A) == RB_FO_L10R_N,
+       "eq reuse: a BGRA at the l10r pointer removes that l10r");
+}
+
+/* 3bnd-eq: capacity. Four slots; a fifth address overwrites the least recently completed entry,
+ * a never-completed entry counts as the least recent. */
+static void case_l10r_capacity(void) {
+    struct rb_fo_cand c[RB_FO_ALL];
+    uint64_t gseq = 0u, stg = 0u, a[6];
+    uint32_t ev = 0u, s, i;
+    memset(c, 0, sizeof c);
+    for (i = 0u; i < 6u; i++) a[i] = 0xffffff9043b40000ull + 0x10000ull * (i + 1u);
+    for (i = 0u; i < 4u; i++)
+        rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, a[i], 1u, 7680u, 1920u, 1080u, &ev);
+    ck(ev == 0u, "eq cap: four l10r fill the ring with no eviction");
+    /* completion order A2, A1, A3, A4: A2 (slot 1) is the least recent */
+    rb_fo_note(c, RB_FO_ALL, &gseq, a[1]);
+    rb_fo_note(c, RB_FO_ALL, &gseq, a[0]);
+    rb_fo_note(c, RB_FO_ALL, &gseq, a[2]);
+    rb_fo_note(c, RB_FO_ALL, &gseq, a[3]);
+    s = rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, a[4], 1u, 7680u, 1920u, 1080u, &ev);
+    ck(s == 1u && ev == 1u, "eq cap: a fifth address overwrites the least recent completed l10r (slot 1, A2)");
+    ck(rb_fo_find(c + RB_FO_N, RB_FO_L10R_N, a[1]) == RB_FO_L10R_N && rb_fo_find(c + RB_FO_N, RB_FO_L10R_N, a[0]) == 0u,
+       "eq cap: A2 is gone and A1 is still held");
+    /* A5 never completed: it is the least recent now, so A6 overwrites it */
+    s = rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, a[5], 1u, 7680u, 1920u, 1080u, &ev);
+    ck(s == 1u && ev == 1u && rb_fo_find(c + RB_FO_N, RB_FO_L10R_N, a[4]) == RB_FO_L10R_N,
+       "eq cap: a never-completed l10r is overwritten before a completed one");
+}
+
+/* 3bnd-eq: the unseen rule (item 3). With no completed l10r, the newest-staged l10r is used, and
+ * flagged; a completed one always wins; a refused unseen one is not replaced by BGRA. */
+static void case_l10r_unseen(void) {
+    struct rb_fo_cand c[RB_FO_ALL];
+    uint32_t vc[RB_FO_ALL], vlo[RB_FO_ALL], vhi[RB_FO_ALL];
+    uint64_t gseq = 0u, stg = 0u;
+    uint32_t ev = 0u, why = 99u, unseen = 9u;
+    const uint64_t P = 0xffffff9043b40000ull, Q = 0xffffff9043b50000ull;
+    const uint64_t U1 = 0xffffff9043b60000ull, U2 = 0xffffff9043b70000ull;
+    memset(c, 0, sizeof c);
+    rb_fo_stage(c, RB_FO_N, P, 1u, RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u);
+    rb_fo_note(c, RB_FO_ALL, &gseq, P);
+    rb_fo_stage(c, RB_FO_N, Q, 1u, RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u);
+    rb_fo_note(c, RB_FO_ALL, &gseq, Q);
+    rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, U1, 1u, 7680u, 1920u, 1080u, &ev);
+    rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, U2, 1u, 7680u, 1920u, 1080u, &ev);
+    eq_vals(c, vc, vlo, vhi);
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_AUTO, 0u, &why, &unseen) == RB_FO_N + 1u
+       && why == RB_FO_OK && unseen == 1u,
+       "eq unseen: no completed l10r, so the newest-staged l10r (U2) is used before completed BGRA Q");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_L10R, 0u, &why, &unseen) == RB_FO_N + 1u
+       && unseen == 1u, "eq unseen: the fmt l10r dial takes the same unseen l10r");
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_BGRA, 0u, &why, &unseen) == 1u
+       && unseen == 0u, "eq unseen: the fmt bgra dial is not affected (newest BGRA Q)");
+    rb_fo_note(c, RB_FO_ALL, &gseq, U1);
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_AUTO, 0u, &why, &unseen) == RB_FO_N
+       && why == RB_FO_OK && unseen == 0u,
+       "eq unseen: once U1 completes it wins over the unseen U2 (completed first)");
+    /* refused unseen: the chain verdict decides, no fallback to the completed BGRA */
+    memset(c, 0, sizeof c);
+    gseq = 0u; stg = 0u;
+    rb_fo_stage(c, RB_FO_N, P, 1u, RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u);
+    rb_fo_note(c, RB_FO_ALL, &gseq, P);
+    rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, U2, 1u, 7680u, 1920u, 1080u, &ev);
+    eq_vals(c, vc, vlo, vhi);
+    vc[RB_FO_N] = RB_FO_W_ADDR;
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1920u, 1080u, RB_FO_FMT_AUTO, 0u, &why, &unseen) == RB_FO_ALL
+       && why == RB_FO_W_ADDR && unseen == 0u,
+       "eq unseen refusal: the unseen l10r's own verdict refuses; BGRA P is not used in its place");
+    /* 720p: the unseen rule applies at the 720p size too */
+    memset(c, 0, sizeof c);
+    stg = 0u;
+    rb_fo_l10r_stage(c + RB_FO_N, RB_FO_L10R_N, &stg, U1, 1u, 5120u, 1280u, 720u, &ev);
+    eq_vals(c, vc, vlo, vhi);
+    ck(rb_fo_select_x(c, RB_FO_ALL, vc, vlo, vhi, 1280u, 720u, RB_FO_FMT_AUTO, 0u, &why, &unseen) == RB_FO_N
+       && why == RB_FO_OK && unseen == 1u, "eq unseen 720: the unseen 720p l10r is used and flagged");
 }
 
 int follow_tests(void) {
@@ -433,6 +601,10 @@ int follow_tests(void) {
     case_arm();
     case_dial();
     case_prologue();
+    case_l10r_flood();
+    case_l10r_lifecycle();
+    case_l10r_capacity();
+    case_l10r_unseen();
     if (fails == before) printf("follow: ok\n");
     return fails - before;
 }

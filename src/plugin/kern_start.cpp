@@ -12989,7 +12989,15 @@ static struct rb_sr_track g_sr_tr[RB_SURFRES_N_TRACK];
  * candidates are staged by the IOSurface hook above (1280x720 'l10r' only). The complete hook
  * (routed from processX6000) only stamps a sequence number on a held candidate. The refresh
  * thread reads the chain and writes HUBP1. Armed by -rbgpufollow with -rbgpupipe1; not stock. */
-static struct rb_fo_cand g_fo_c[RB_FO_N];
+/* 3bnd-eq: slots 0..RB_FO_N-1 are the BGRA ring, RB_FO_N..RB_FO_ALL-1 the 'l10r' ring (its own
+ * eviction rule: rb_follow.h rb_fo_l10r_stage; BGRA never reaches it). */
+static struct rb_fo_cand g_fo_c[RB_FO_ALL];
+static uint64_t g_fo_l10r_stg = 0u;                /* 3bnd-eq: l10r ring staging counter   */
+static uint32_t g_fo_l10r_evict = 0u;              /* 3bnd-eq: l10r capacity overwrites    */
+static uint32_t g_fo_l10r_gone = 0u;               /* 3bnd-eq: l10r entries gone (freed, replaced at its address, or stale) */
+static uint32_t g_fo_l10r_unseen_used = 0u;        /* 3bnd-eq: refreshes that chose an unseen l10r */
+static uint32_t g_fo_unseen = 0u;                  /* 3bnd-eq: the last refresh's choice is unseen */
+static uint32_t g_fo_l10r_lo[RB_FO_L10R_N], g_fo_l10r_hi[RB_FO_L10R_N];   /* chain address per l10r slot */
 /* 3bnd-dy: the OTG1 size the follow works at (1280x720, or 1920x1080 under -rbgpu1080).
  * The refresh sets it; the hooks and the chain read it. 720p is the default. */
 static uint32_t g_fo_want_w = RB_PIPE1_MEAS_W, g_fo_want_h = RB_PIPE1_MEAS_H;
@@ -13012,7 +13020,7 @@ static uint32_t g_fo_fmt_hubp = 0u;                /* 3bnd-eo: HUBP1 format word
 static uint32_t g_fo_fmt_dpp  = 0u;                /* 3bnd-eo: DPP format word written (fo_fmt_dpp)    */
 static uint32_t g_fo_match  = 0u;                  /* HUBP1 equals the newest chain        */
 static uint32_t g_fo_src_lo = 0u, g_fo_src_hi = 0u;
-static uint32_t g_fo_best   = RB_FO_N;             /* index of the chosen candidate        */
+static uint32_t g_fo_best   = RB_FO_ALL;           /* index of the chosen candidate (RB_FO_ALL = none, 3bnd-eq) */
 /* 3bnd-ep: the selection dials (RBGPUFollowFmt, RBGPUFollowSel) and their readouts. The dials
  * are stored by the setProperties thread and read by the refresh thread on its next pass. */
 static uint32_t g_fo_fmtdial = RB_FO_FMT_AUTO;     /* 0 auto, 1 l10r, 2 bgra               */
@@ -13075,7 +13083,7 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     uint32_t act[RB_SURFRES_N_TRACK];
     uint32_t *e, *rd, *md, *od;
     uint64_t n, w, h, bpr, alloc, mem, p88, p80, p40;
-    uint32_t flags = 0u, fmt, sid, ms, tr, sl, i, kind, want, shape, cls, slot;
+    uint32_t flags = 0u, fmt, sid, ms, tr, sl, i, kind, want, shape, cls, slot, ev = 0u;
 
     n = g_sr_total;
     g_sr_total = n + 1u;
@@ -13145,9 +13153,24 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
             g_fo_rej[cls]++;
     }
     if (!(flags & RB_SURFRES_F_RESBAD) && shape == RB_FO_OK) {
-        slot = rb_fo_stage(g_fo_c, RB_FO_N, res, rbgpu_sr_q(rd, 0u), fmt, static_cast<uint32_t>(bpr),
-                           static_cast<uint32_t>(w), static_cast<uint32_t>(h));
-        if (kind == RB_SURFRES_K_1080 && slot < RB_FO_N)
+        if (fmt == RB_FO_PIXFMT) {
+            /* 3bnd-eq: 'l10r' into its own ring. A held entry at this pointer is an older object
+             * that this new resource replaces: counted gone (the replacement is staged below). */
+            g_fo_l10r_gone += (rb_fo_find(g_fo_c + RB_FO_N, RB_FO_L10R_N, res) < RB_FO_L10R_N) ? 1u : 0u;
+            (void)rb_fo_drop_res(g_fo_c, RB_FO_N, res);   /* a BGRA entry at this pointer is gone */
+            slot = rb_fo_l10r_stage(g_fo_c + RB_FO_N, RB_FO_L10R_N, &g_fo_l10r_stg, res,
+                                    rbgpu_sr_q(rd, 0u), static_cast<uint32_t>(bpr),
+                                    static_cast<uint32_t>(w), static_cast<uint32_t>(h), &ev);
+            g_fo_l10r_evict += ev;
+            slot = slot < RB_FO_L10R_N ? slot + RB_FO_N : RB_FO_ALL;
+        } else {
+            /* 3bnd-eq: BGRA into the BGRA ring only. An 'l10r' entry at this pointer is gone. */
+            g_fo_l10r_gone += rb_fo_drop_res(g_fo_c + RB_FO_N, RB_FO_L10R_N, res);
+            slot = rb_fo_stage(g_fo_c, RB_FO_N, res, rbgpu_sr_q(rd, 0u), fmt, static_cast<uint32_t>(bpr),
+                               static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+            slot = slot < RB_FO_N ? slot : RB_FO_ALL;
+        }
+        if (kind == RB_SURFRES_K_1080 && slot < RB_FO_ALL)
             g_fo_staged_1080++;
     }
 
@@ -13388,7 +13411,7 @@ static void rbgpu_surfres_apply(KernelPatcher &patcher, size_t id,
  * a held candidate and calls the original. Nothing else: no read, no log, no allocation. */
 __attribute__((noinline))
 static void hooked_fo_complete(void *res) {
-    if (rb_fo_note(g_fo_c, RB_FO_N, &g_fo_gseq, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res))))
+    if (rb_fo_note(g_fo_c, RB_FO_ALL, &g_fo_gseq, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res))))
         g_fo_hits++;
     if (orig_fo_complete)
         orig_fo_complete(res);
@@ -16328,10 +16351,10 @@ static uint32_t g_p1_dig2   = 0u;       /* DP2_DP_VID_STREAM_CNTL readback, read
 static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
                                uint32_t *lo, uint32_t *hi) {
     uint32_t resd[RB_FO_RES_BYTES / 4u], p1d[RB_FO_P1_BYTES / 4u], p2d[RB_FO_P2_BYTES / 4u];
-    uint32_t vc[RB_FO_N], vlo[RB_FO_N], vhi[RB_FO_N];
+    uint32_t vc[RB_FO_ALL], vlo[RB_FO_ALL], vhi[RB_FO_ALL];
     uint64_t vt, p1, p2, size, seg, mask;
-    uint32_t i, best, why = RB_FO_OK;
-    for (i = 0u; i < RB_FO_N; i++) {
+    uint32_t i, k, best, unseen = 0u, why = RB_FO_OK;
+    for (i = 0u; i < RB_FO_ALL; i++) {
         struct rb_fo_cand *c = &g_fo_c[i];
         vc[i] = RB_FO_OK; vlo[i] = 0u; vhi[i] = 0u;
         if (!c->used)
@@ -16342,7 +16365,12 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
         if (!rbgpu_sr_read(p1, p1d, RB_FO_P1_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
         size = rbgpu_sr_q(p1d, RB_FO_P1_SIZE);
         /* 3bnd-el: against the candidate's own size, so a 1920x1080 one is kept at 720p. */
-        if (rb_fo_stale_cand(c, vt, size)) { c->used = 0u; g_fo_stale++; continue; }
+        if (rb_fo_stale_cand(c, vt, size)) {
+            /* 3bnd-eq: the resource was freed or reused (vtable or allocation changed): gone. */
+            c->used = 0u; g_fo_stale++;
+            if (i >= RB_FO_N) g_fo_l10r_gone++;
+            continue;
+        }
         p2 = rbgpu_sr_q(p1d, RB_FO_P1_P2);
         if (!rbgpu_sr_read(p2, p2d, RB_FO_P2_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
         seg = rbgpu_sr_q(p2d, RB_FO_P2_SEG);
@@ -16352,14 +16380,20 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
     /* 3bnd-el: only the OTG1 size is followed; other sizes wait, held (NOCAND when none). */
     /* 3bnd-ep: the fmt and sel dials choose the candidate (rb_fo_select). At 720p with the auto
      * dial and sel 0 it is the 3bnd-dr rule (newest of the OTG1 size, refused when it fails). */
-    g_fo_n_l10r = rb_fo_count_distinct(g_fo_c, RB_FO_N, vc, vlo, vhi, g_fo_want_w, g_fo_want_h, RB_FO_FMT_L10R);
-    g_fo_n_bgra = rb_fo_count_distinct(g_fo_c, RB_FO_N, vc, vlo, vhi, g_fo_want_w, g_fo_want_h, RB_FO_FMT_BGRA);
-    best = rb_fo_select(g_fo_c, RB_FO_N, vc, vlo, vhi, g_fo_want_w, g_fo_want_h,
-                        g_fo_fmtdial, g_fo_sel, &why);
+    g_fo_n_l10r = rb_fo_count_distinct(g_fo_c, RB_FO_ALL, vc, vlo, vhi, g_fo_want_w, g_fo_want_h, RB_FO_FMT_L10R);
+    g_fo_n_bgra = rb_fo_count_distinct(g_fo_c, RB_FO_ALL, vc, vlo, vhi, g_fo_want_w, g_fo_want_h, RB_FO_FMT_BGRA);
+    best = rb_fo_select_x(g_fo_c, RB_FO_ALL, vc, vlo, vhi, g_fo_want_w, g_fo_want_h,
+                          g_fo_fmtdial, g_fo_sel, &why, &unseen);
     g_fo_best = best;
     g_fo_why = why;
+    g_fo_unseen = (why == RB_FO_OK && best < RB_FO_ALL && unseen) ? 1u : 0u;   /* 3bnd-eq */
+    if (g_fo_unseen) g_fo_l10r_unseen_used++;
+    for (k = 0u; k < RB_FO_L10R_N; k++) {          /* 3bnd-eq: chain addresses of the l10r slots */
+        g_fo_l10r_lo[k] = vlo[RB_FO_N + k];
+        g_fo_l10r_hi[k] = vhi[RB_FO_N + k];
+    }
     if (why == RB_FO_W_SELOOB) g_fo_sel_oob++;
-    if (best == RB_FO_N) { g_fo_sel_lo = 0u; g_fo_sel_hi = 0u; return 0; }
+    if (best == RB_FO_ALL) { g_fo_sel_lo = 0u; g_fo_sel_hi = 0u; return 0; }
     *lo = vlo[best];
     *hi = vhi[best];
     g_fo_sel_lo = *lo;
@@ -16371,7 +16405,7 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
 static void rbgpu_follow_diag(void) {
     uint64_t held = 0u;
     uint32_t i;
-    for (i = 0u; i < RB_FO_N; i++) {
+    for (i = 0u; i < RB_FO_ALL; i++) {
         if (g_fo_c[i].used) held++;
     }
     rbgpu_diag_set_num("fo_why",     g_fo_why);
@@ -16381,12 +16415,32 @@ static void rbgpu_follow_diag(void) {
     rbgpu_diag_set_num("fo_flips",   g_fo_flips);
     rbgpu_diag_set_num("fo_stale",   g_fo_stale);
     rbgpu_diag_set_num("fo_cands",   held);
-    rbgpu_diag_set_num("fo_cand_1080", rb_fo_count_size(g_fo_c, RB_FO_N, RB_PIPE1_BIG_W, RB_PIPE1_BIG_H));   /* 3bnd-el */
+    rbgpu_diag_set_num("fo_cand_1080", rb_fo_count_size(g_fo_c, RB_FO_ALL, RB_PIPE1_BIG_W, RB_PIPE1_BIG_H));   /* 3bnd-el */
     rbgpu_diag_set_num("fo_hits",    g_fo_hits);
-    rbgpu_diag_set_num("fo_newest",  g_fo_best);
-    rbgpu_diag_set_num("fo_seq",     g_fo_best < RB_FO_N ? g_fo_c[g_fo_best].seq : 0u);
+    rbgpu_diag_set_num("fo_newest",  g_fo_best);   /* 3bnd-eq: RB_FO_ALL (12) = none */
+    rbgpu_diag_set_num("fo_seq",     g_fo_best < RB_FO_ALL ? g_fo_c[g_fo_best].seq : 0u);
     rbgpu_diag_set_num("fo_match",   g_fo_match);
-    rbgpu_diag_set_num("fo_fmt_used", (g_fo_why == RB_FO_OK && g_fo_best < RB_FO_N) ? g_fo_c[g_fo_best].fmt : 0u);   /* 3bnd-eo, fourcc decimal */
+    rbgpu_diag_set_num("fo_fmt_used", (g_fo_why == RB_FO_OK && g_fo_best < RB_FO_ALL) ? g_fo_c[g_fo_best].fmt : 0u);   /* 3bnd-eo, fourcc decimal */
+    {
+        /* 3bnd-eq: the l10r ring. fo_l10r<i>_seq > 0 means the complete hook saw that entry;
+         * lo and hi are its chain address (0 when the chain refused it or it is not held). */
+        static const char *const kLo[RB_FO_L10R_N]  = { "fo_l10r0_lo",  "fo_l10r1_lo",  "fo_l10r2_lo",  "fo_l10r3_lo"  };
+        static const char *const kHi[RB_FO_L10R_N]  = { "fo_l10r0_hi",  "fo_l10r1_hi",  "fo_l10r2_hi",  "fo_l10r3_hi"  };
+        static const char *const kSeq[RB_FO_L10R_N] = { "fo_l10r0_seq", "fo_l10r1_seq", "fo_l10r2_seq", "fo_l10r3_seq" };
+        uint32_t k, ring = 0u;
+        for (k = 0u; k < RB_FO_L10R_N; k++) {
+            const struct rb_fo_cand *e = &g_fo_c[RB_FO_N + k];
+            const uint32_t u = e->used ? 1u : 0u;
+            ring += u;
+            rbgpu_diag_set_num(kLo[k],  u ? g_fo_l10r_lo[k] : 0u);
+            rbgpu_diag_set_num(kHi[k],  u ? g_fo_l10r_hi[k] : 0u);
+            rbgpu_diag_set_num(kSeq[k], u ? e->seq : 0u);
+        }
+        rbgpu_diag_set_num("fo_l10r_ring_n",       ring);
+        rbgpu_diag_set_num("fo_l10r_evict",        g_fo_l10r_evict);
+        rbgpu_diag_set_num("fo_l10r_gone",         g_fo_l10r_gone);
+        rbgpu_diag_set_num("fo_l10r_unseen_used",  g_fo_l10r_unseen_used);
+    }
     rbgpu_diag_set_num("fo_fmt_hubp", g_fo_fmt_hubp);   /* 3bnd-eo: last HUBP1 format word written */
     rbgpu_diag_set_num("fo_fmt_dpp",  g_fo_fmt_dpp);    /* 3bnd-eo: last DPP format word written   */
     rbgpu_diag_set_num("fo_sel_now",  g_fo_sel);        /* 3bnd-ep: the sel dial in effect          */

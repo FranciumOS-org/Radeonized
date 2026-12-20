@@ -78521,3 +78521,44 @@ Break-it (scratch copy of `rb_follow.h`, BGRA accepted at 720p, the 1080p gate d
 - The dials are not atomic with the refresh: a dial set in the middle of a refresh applies on the next one.
 
 **Not checked.** Any load or boot. Whether any 1080p 'l10r' candidate is accepted at the OTG1 size on this board. Whether sel k of the 'BGRA' candidates shows a desktop.
+
+## 3bnd-eq (2026-12-20, built and hosttested, NOT loaded, no install, no reboot, no sudo, no MMIO; src and tests only): the 'l10r' candidates get their own ring, so BGRA traffic cannot evict them
+
+**Why.** Boot 765 (plugin 228748A1 = d15c886, `-rbgpu1080`, external at 1920x1080): macOS created 528 BGRA and 2 'l10r' resources at 1920x1080 (RBSurfSizes). The follow scanned one distinct BGRA candidate and the MSI was black. Diag: `sr_l10r_n` 2, `fo_staged_1080` 530 (= 528 BGRA + 2 'l10r', so both 'l10r' were staged), `fo_cand_n_l10r` 0, `fo_cand_n_bgra` 1, `fo_stale` 239, `fo_rej_fmt` 0. The two 'l10r' were staged and then were not held when the refresh looked.
+
+**Root cause (from the code, 3bnd-dr/dj/el/ep as of d15c886).**
+1. One ring for all formats. `rb_fo_stage` (src/common/rb_follow.h) holds `RB_FO_N` = 8 candidates of every format. With no free slot it overwrites the entry with the smallest `seq`, and `seq` is the global completion order. Window surfaces are BGRA and complete too, and every completion raises the global `seq`. An 'l10r' that completed early is the smallest `seq` once eight newer completions exist, so the 528 BGRA stagings can overwrite both 'l10r' before the refresh reads the ring (the overwrite is not counted, so this is the code path, not a counted event). Nothing counts this overwrite (no diag key), which is why the evidence showed only the survivors.
+2. Same-pointer reuse crosses formats. `rb_fo_stage` matches on the pointer alone, so a BGRA staged at an 'l10r' pointer overwrites that entry (its format and sequence change in place).
+3. No destroy hook. The only drop is the refresh's `rb_fo_stale_cand` (vtable changed, or `alloc` not the candidate's frame), run once per refresh on whatever is still held. A freed 'l10r' stays held until a refresh sees it, and the count of such drops is `fo_stale` (239 here, which does not say which format).
+`sr_l10r_n` counts every 'l10r' call at any size. `fo_cand_n_l10r` counts only held, accepted ones, so 0 with `sr_l10r_n` 2 is consistent with cause 1 or 2.
+
+**Change (src/common/rb_follow.h, src/plugin/kern_start.cpp; the pure logic is in the header).**
+- The candidate array is `RB_FO_ALL` = `RB_FO_N` (BGRA ring, slots 0..7) + `RB_FO_L10R_N` = 4 ('l10r' ring, slots 8..11). `rb_fo_stage` is unchanged and only sees the BGRA ring; BGRA never reaches the 'l10r' ring except through `rb_fo_drop_res`.
+- `rb_fo_l10r_stage`: a held entry at the same pointer is replaced in place (sequence restarts, counted gone); else the first free slot; else the least recently completed entry is overwritten (`*evict` = 1, counted `fo_l10r_evict`). Never-completed entries count as least recent.
+- A new resource at a pointer removes what was held there: an 'l10r' pointer drops a BGRA entry; a BGRA pointer drops an 'l10r' entry (counted gone). This relies on the existing assumption (3bnd-dr) that a pointer given by `newResourceWithIOSurface` is a new resource.
+- The refresh's stale check on an 'l10r' entry is counted gone. A read failure keeps the entry and the verdict is refused (unchanged rule: refuse, never guess).
+- Selection: `rb_fo_select_x` (`rb_fo_select` stays as a wrapper). Auto dial at 1920x1080 ranks class-first: 'l10r' before 'BGRA', each newest first (`rb_fo_before`). Other dials and sizes rank by completion only, as before. sel 0, dial not BGRA: when no 'l10r' of the pool has completed, the newest-staged 'l10r' is used although it never completed (`*unseen`, counted `fo_l10r_unseen_used`); its own chain verdict decides (no fallback to BGRA). The fmt l10r dial sees only the 'l10r' ring (the pool filter by format, unchanged).
+- `struct rb_fo_cand` gained `stg` (the 'l10r' staging order, for the unseen rule).
+- Complete hook: `rb_fo_note` over the whole array (both rings).
+- `RBGPUPeer`: `RBGPU_MAX_DIAGS` 1600 to 1664 (16 new keys; rule 14; the last recorded `diag_used` in this journal was 1523 of 1536, after which the cap went to 1600).
+
+**Behaviour changes, on purpose.** (a) Auto at 1920x1080 with sel k >= 1 now ranks 'l10r' before 'BGRA' (the instruction; on the 3bnd-ep test data it gives the same order). (b) An unseen 'l10r' is used where 3bnd-ep gave NOSEQ or the BGRA. (c) `fo_newest` is `RB_FO_ALL` (12) when nothing is chosen (was 8). `followdial` prints the value; read 12 as none.
+
+**Diag (decimal, refresh thread).** `fo_l10r_ring_n` (held entries in the 'l10r' ring), `fo_l10r_evict` (capacity overwrites), `fo_l10r_gone` (entries removed: freed, replaced at its address, stale, or a BGRA at its pointer), `fo_l10r_unseen_used` (refreshes that chose an unseen 'l10r'). Per slot i 0..3: `fo_l10r<i>_lo`, `fo_l10r<i>_hi` (chain address, 0 when refused or not held), `fo_l10r<i>_seq` (0 when never completed; > 0 means the complete hook saw it). All of them read 0 for a slot that is not held.
+
+**Checks.**
+- `env -u DYLD_INSERT_LIBRARIES make hosttest`: rc 0, 0 FAIL, `follow: ok`. New cases in `tools/hosttest/follow_test.c`: `case_l10r_flood` (600 BGRA completions leave two completed 'l10r' held; sel and fmt semantics for the ring), `case_l10r_lifecycle` (destroy, same-pointer replace, stale against the frame, BGRA at the pointer), `case_l10r_capacity` (least recent and never-completed overwritten first), `case_l10r_unseen` (unseen used and flagged, completed wins, refused unseen does not fall back, 720p). The `c3` expectation in `case_sel` changed for the unseen rule (intended).
+- Break-it (scratch copy, the real file untouched): eviction forced to slot 0 in `rb_fo_l10r_stage`. `FAIL follow: eq cap: ...` x3, rc 1.
+- `make plugin`: rc 0, 45 warnings (same as 3bnd-ep), none in the edited ranges. `make followdial`: rc 0 (up to date). `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 0 lines from SystemKernelExtensions.kc, Info.plist 0 IOGraphicsFamily. UUID changed: 80273ED7-26AD-3792-B45D-6E475B7AA39D (dev build, never hand out; was 228748A1-FCDB-3D0C-996C-352182D2D842).
+
+**Read on the next armed boot** (`-rbgpu1080 -rbgpudal -rbgpupipe1 -rbgpufollow`, the user chooses the arm set). `fo_l10r_ring_n` should be 2 (the two 'l10r'), `fo_l10r_evict` and `fo_l10r_gone` should be 0 unless a resource was freed. `fo_l10r<i>_seq` > 0 for both means the complete hook saw them. `fo_l10r_unseen_used` > 0 means no 'l10r' completed. Then `followdial fmt l10r`, read `fo_sel_lo`, compare with the pipe-0 address, read the monitor. If `fo_l10r_gone` is large, the freeing is real and the stale check is the drop path; if `fo_l10r_evict` is large, the ring is too small.
+
+**Risks, not solved.**
+- A same-address new resource is assumed to mean the old one is gone (3bnd-dr rule). If Apple returns an existing object for a new surface, a live entry is dropped and the follow picks the next one. The `fo_l10r_gone` count would show it.
+- Only the 1280x720 and 1920x1080 'l10r' are staged (shape rule). A third 'l10r' size is not held.
+- A freed 'l10r' whose memory is reused with the same vtable, the same class and the same frame size is not stale by the check, and is only caught by the address rule above. Not seen so far.
+- sel k under auto at 1920x1080 is still a rank, and a new completion moves the ranks (3bnd-ep).
+- Tiling still assumed linear (`fo_tile_assumed`).
+- The 2 'l10r' may be the scanout buffer of pipe 0 (the desktop at 720p was the 'l10r'). Whether they are the MSI's buffers is not proven: the next boot shows it through `fo_l10r<i>_seq` and the monitor, not from the code.
+
+**Not checked.** Any load or boot. Whether the two 1080p 'l10r' are the laptop's or the external's buffers.

@@ -32,7 +32,11 @@
 #include <stdint.h>
 #include "rb_pipe1.h"
 
-#define RB_FO_N            8u        /* candidate resources kept                       */
+#define RB_FO_N            8u        /* BGRA candidate ring (slots 0..RB_FO_N-1)        */
+/* 3bnd-eq: the 'l10r' ring, its own slots after the BGRA ring in the candidate array. BGRA
+ * traffic is staged into the first RB_FO_N slots only, so it can never overwrite an 'l10r'. */
+#define RB_FO_L10R_N       4u
+#define RB_FO_ALL          (RB_FO_N + RB_FO_L10R_N)   /* the whole candidate array     */
 #define RB_FO_RES_BYTES    0x80u     /* res: vtable qword +0x00, p1 qword +0x70         */
 #define RB_FO_P1_BYTES     0x128u    /* p1: alloc size +0x40, p2 qword +0x118            */
 #define RB_FO_P2_BYTES     0x30u     /* p2: segment +0x20, mask +0x28                    */
@@ -74,6 +78,7 @@ struct rb_fo_cand {
     uint64_t seq;      /* global sequence of its last complete (0 = never)        */
     uint32_t used, fmt, bpr, w, h;
     uint32_t ncomp;    /* complete calls seen for this candidate                  */
+    uint64_t stg;      /* 3bnd-eq: l10r ring staging order (newest = largest)     */
 };
 
 /* 3bnd-eo: the hardware format word of a candidate's format (the same 7-bit enum for the HUBP1
@@ -139,6 +144,68 @@ static inline uint32_t rb_fo_stage(struct rb_fo_cand *c, uint32_t n, uint64_t re
     c[slot].w = w;
     c[slot].h = h;
     c[slot].used = 1u;
+    return slot;
+}
+
+/* 3bnd-eq: index of the held candidate with this pointer in c[0..n), or n. */
+static inline uint32_t rb_fo_find(const struct rb_fo_cand *c, uint32_t n, uint64_t res) {
+    uint32_t i;
+    if (res == 0u) return n;
+    for (i = 0u; i < n; i++) {
+        if (c[i].used && c[i].res == res) return i;
+    }
+    return n;
+}
+
+/* 3bnd-eq: a new resource exists at this address, so any held entry with the pointer is gone
+ * (the old object was freed). Clears it and returns the count. Only the hook calls it. */
+static inline uint32_t rb_fo_drop_res(struct rb_fo_cand *c, uint32_t n, uint64_t res) {
+    uint32_t i, k = 0u;
+    if (res == 0u) return 0u;
+    for (i = 0u; i < n; i++) {
+        if (c[i].used && c[i].res == res) { c[i].used = 0u; k++; }
+    }
+    return k;
+}
+
+/* 3bnd-eq: stage an 'l10r' into its own ring r[0..n) (n = RB_FO_L10R_N). A held entry for the
+ * same pointer is replaced in place (a newer 'l10r' at that address: its sequence restarts).
+ * Otherwise the first free slot. Otherwise the least recently completed entry is overwritten
+ * (never-completed entries count as least recent) and *evict is 1. BGRA never reaches this
+ * ring, so no BGRA traffic can evict an entry. stgseq is the ring's staging counter. Returns
+ * the slot, or n. */
+static inline uint32_t rb_fo_l10r_stage(struct rb_fo_cand *r, uint32_t n, uint64_t *stgseq,
+                                        uint64_t res, uint64_t vt, uint32_t bpr, uint32_t w,
+                                        uint32_t h, uint32_t *evict) {
+    uint32_t i, slot, oldest = n;
+    uint64_t oldest_seq = 0;
+    *evict = 0u;
+    if (res == 0u) return n;
+    slot = rb_fo_find(r, n, res);
+    if (slot == n) {
+        for (i = 0u; i < n; i++) {
+            if (!r[i].used) { slot = i; break; }
+        }
+    }
+    if (slot == n) {
+        for (i = 0u; i < n; i++) {
+            if (oldest == n || r[i].seq < oldest_seq) { oldest = i; oldest_seq = r[i].seq; }
+        }
+        slot = oldest;
+        *evict = 1u;
+    }
+    if (slot >= n) return n;
+    *stgseq = *stgseq + 1u;
+    r[slot].res = res;
+    r[slot].vt = vt;
+    r[slot].seq = 0u;
+    r[slot].ncomp = 0u;
+    r[slot].fmt = RB_FO_PIXFMT;
+    r[slot].bpr = bpr;
+    r[slot].w = w;
+    r[slot].h = h;
+    r[slot].used = 1u;
+    r[slot].stg = *stgseq;
     return slot;
 }
 
@@ -362,28 +429,69 @@ static inline uint32_t rb_fo_count_distinct(const struct rb_fo_cand *c, uint32_t
     return k;
 }
 
+/* 3bnd-eq: the rank class. With the class-first rule (auto dial at 1920x1080) an 'l10r'
+ * ranks before a 'BGRA'; otherwise every candidate is in one class and only completion order
+ * (seq) ranks. */
+static inline uint32_t rb_fo_class_first(uint32_t dial, uint32_t want_w, uint32_t want_h) {
+    return (dial == RB_FO_FMT_AUTO && want_w == RB_PIPE1_BIG_W && want_h == RB_PIPE1_BIG_H) ? 1u : 0u;
+}
+
+/* 1 when candidate a ranks before candidate b: the better class, then the newer completion.
+ * Ranked candidates have distinct sequences (the global counter), so this is a total order. */
+static inline uint32_t rb_fo_before(const struct rb_fo_cand *c, uint32_t a, uint32_t b, uint32_t cf) {
+    const uint32_t ca = (cf && c[a].fmt == RB_FO_PIXFMT_BGRA) ? 1u : 0u;
+    const uint32_t cb = (cf && c[b].fmt == RB_FO_PIXFMT_BGRA) ? 1u : 0u;
+    if (ca != cb) return ca < cb ? 1u : 0u;
+    return c[a].seq > c[b].seq ? 1u : 0u;
+}
+
 /* The selection. Returns the chosen index (n when refused; *why says why, RB_FO_OK otherwise).
- *   sel 0, auto dial, 1920x1080 only: the newest accepted, completed 'l10r' candidate when one
- *     exists (3bnd-ep: 'l10r' is preferred over 'BGRA'). Otherwise the rule below.
- *   sel 0, otherwise: the newest candidate of the pool. NOCAND / NOSEQ, or its own chain verdict
- *     refuses (no fallback to an older one, as 3bnd-dr). 720p under the auto dial is this rule.
- *   sel k >= 1: the k-th newest ranked candidate (rb_fo_ranked). SELOOB when there are fewer.
+ * n is the whole candidate array (RB_FO_ALL: the BGRA ring then the l10r ring, 3bnd-eq).
+ *   sel 0, auto dial, 1920x1080 only (the class-first rule, cf below): the newest accepted,
+ *     completed 'l10r' candidate when one exists (3bnd-ep). Otherwise the 'l10r' step below,
+ *     then the 3bnd-dr rule.
+ *   sel 0, dial not BGRA (3bnd-eq): when no 'l10r' of the pool has completed, the newest-staged
+ *     'l10r' of the pool is used although it never completed (*unseen = 1). Its own chain verdict
+ *     decides (a refusal is not replaced by another candidate). Otherwise the 3bnd-dr rule: the
+ *     newest of the pool; NOCAND / NOSEQ, or its own verdict refuses (no fallback).
+ *   sel k >= 1: the k-th ranked candidate (rb_fo_ranked). Under the class-first rule the 'l10r'
+ *     candidates rank before the 'BGRA' ones, each newest first; otherwise by completion only.
+ *     SELOOB when there are fewer.
  *   sel above RB_FO_SEL_MAX: SELOOB, nothing is read for it. */
-static inline uint32_t rb_fo_select(const struct rb_fo_cand *c, uint32_t n, const uint32_t *vc,
-                                    const uint32_t *vlo, const uint32_t *vhi,
-                                    uint32_t want_w, uint32_t want_h, uint32_t dial,
-                                    uint32_t sel, uint32_t *why) {
-    uint32_t i, r, best = n;
-    uint64_t lim = ~0ull;
+static inline uint32_t rb_fo_select_x(const struct rb_fo_cand *c, uint32_t n, const uint32_t *vc,
+                                      const uint32_t *vlo, const uint32_t *vhi,
+                                      uint32_t want_w, uint32_t want_h, uint32_t dial,
+                                      uint32_t sel, uint32_t *why, uint32_t *unseen) {
+    uint32_t i, r, best = n, prev = n, done = 0u;
+    const uint32_t cf = rb_fo_class_first(dial, want_w, want_h);
+    *unseen = 0u;
     if (sel > RB_FO_SEL_MAX) { *why = RB_FO_W_SELOOB; return n; }
     if (sel == 0u) {
-        if (dial == RB_FO_FMT_AUTO && want_w == RB_PIPE1_BIG_W && want_h == RB_PIPE1_BIG_H) {
-            for (i = 0u; i < n; i++) {
-                if (!rb_fo_accepted(c, i, want_w, want_h, RB_FO_FMT_L10R, vc) || c[i].seq == 0u) continue;
-                if (best == n || c[i].seq > c[best].seq) best = i;
+        if (dial != RB_FO_FMT_BGRA) {
+            if (cf) {
+                for (i = 0u; i < n; i++) {
+                    if (!rb_fo_accepted(c, i, want_w, want_h, RB_FO_FMT_L10R, vc) || c[i].seq == 0u) continue;
+                    if (best == n || c[i].seq > c[best].seq) best = i;
+                }
+                if (best != n) { *why = RB_FO_OK; return best; }
             }
-            if (best != n) { *why = RB_FO_OK; return best; }
+            for (i = 0u; i < n; i++) {
+                if (rb_fo_pool(c, i, want_w, want_h, RB_FO_FMT_L10R) && c[i].seq != 0u) done = 1u;
+            }
+            if (!done) {
+                for (i = 0u; i < n; i++) {
+                    if (!rb_fo_pool(c, i, want_w, want_h, RB_FO_FMT_L10R)) continue;
+                    if (best == n || c[i].stg > c[best].stg) best = i;
+                }
+                if (best != n) {
+                    if (vc[best] != RB_FO_OK) { *why = vc[best]; return n; }
+                    *unseen = 1u;
+                    *why = RB_FO_OK;
+                    return best;
+                }
+            }
         }
+        best = n;
         for (i = 0u; i < n; i++) {
             if (!rb_fo_pool(c, i, want_w, want_h, dial)) continue;
             if (best == n || c[i].seq > c[best].seq) best = i;
@@ -394,19 +502,28 @@ static inline uint32_t rb_fo_select(const struct rb_fo_cand *c, uint32_t n, cons
         *why = RB_FO_OK;
         return best;
     }
-    /* Each round takes the newest ranked candidate older than the previous pick. */
+    /* Each round takes the newest ranked candidate ranked after the previous pick. */
     for (r = 1u; r <= sel; r++) {
         best = n;
         for (i = 0u; i < n; i++) {
-            if (c[i].seq >= lim) continue;
             if (!rb_fo_ranked(c, n, i, want_w, want_h, dial, vc, vlo, vhi)) continue;
-            if (best == n || c[i].seq > c[best].seq) best = i;
+            if (prev != n && !rb_fo_before(c, prev, i, cf)) continue;
+            if (best == n || rb_fo_before(c, i, best, cf)) best = i;
         }
         if (best == n) { *why = RB_FO_W_SELOOB; return n; }
-        lim = c[best].seq;
+        prev = best;
     }
     *why = RB_FO_OK;
     return best;
+}
+
+/* The selection without the 3bnd-eq unseen flag (hosttest and the 3bnd-ep callers). */
+static inline uint32_t rb_fo_select(const struct rb_fo_cand *c, uint32_t n, const uint32_t *vc,
+                                    const uint32_t *vlo, const uint32_t *vhi,
+                                    uint32_t want_w, uint32_t want_h, uint32_t dial,
+                                    uint32_t sel, uint32_t *why) {
+    uint32_t unseen = 0u;
+    return rb_fo_select_x(c, n, vc, vlo, vhi, want_w, want_h, dial, sel, why, &unseen);
 }
 
 #endif /* RB_FOLLOW_H */
