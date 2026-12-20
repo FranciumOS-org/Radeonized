@@ -75,6 +75,7 @@
 #include "rb_backlight.h"
 #include <IOKit/graphics/IODisplay.h>
 #include <IOKit/IOLib.h>
+#include <mach/mach_time.h>   /* 3bnd-ef: the set-history clock */
 
 /* Rule 31 says IOLog is not an instrument and every FACT here is published
  * with setProperty instead. These lines are for the setup path only, where a
@@ -240,6 +241,15 @@ bool RBAMDBacklightParams::publish(void)
     return ok;
 }
 
+/* 3bnd-ef: one record. Plain stores and a clock read; no allocation, no lock,
+ * no setProperty (rb_blhist.h, guards H1-H4). */
+void RBAMDFramebuffer::blHistRecord(uint32_t key, uint32_t asked, uint32_t applied)
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    rb_blhist_record(&blHist, ns, key, asked, applied);
+}
+
 /* The set path. IODisplay walks every handler in the array, so returning
  * false for a name that is not ours is correct and lets the framebuffer's own
  * handler take 'brig', 'rgsc' and the rest. */
@@ -269,6 +279,7 @@ bool RBAMDBacklightParams::doIntegerSet(OSDictionary *params,
      * driving the panel through it is visible rather than inferred. */
     if (usab) {
         fb->blParmSetsUsable++;
+        fb->blHistRecord(RB_BLHIST_KEY_USABLE, value, RB_BLHIST_NOT_APPLIED);
         return false;
     }
     if (!perc && !lin) {
@@ -278,10 +289,14 @@ bool RBAMDBacklightParams::doIntegerSet(OSDictionary *params,
 
     fb->blParmSets++;
     fb->blParmLastAsked = value;
+    const uint32_t hkey = perc ? RB_BLHIST_KEY_PERC : RB_BLHIST_KEY_LIN;
     if (!fb->blSetLevel(value)) {
         fb->blParmSetFails++;
+        fb->blHistRecord(hkey, value, RB_BLHIST_NOT_APPLIED);
         return false;
     }
+    /* blLastLevel is the clamped level blSetLevel just wrote (no register read). */
+    fb->blHistRecord(hkey, value, fb->blLastLevel);
     /* Reflect what the panel actually took, not what was asked: blSetLevel
      * clamps to the floor, and a dictionary that disagrees with the register
      * is how a slider ends up fighting the hardware.
@@ -319,6 +334,7 @@ bool RBAMDFramebuffer::blParamsSetup(void)
     blParmSetsUsable = 0;
     blParmSetFails = 0;
     blParmLastAsked = 0;
+    rb_blhist_init(&blHist);
 
     if (!blParmArmed) {
         return false;

@@ -13,7 +13,9 @@
 #include <libkern/c++/OSBoolean.h>
 
 #include "RembrandtGPUPeer.hpp"
+#include <architecture/i386/pio.h>   /* 3bnd-ee: inl/outl for the config scan */
 #include "rb_defaults.h"
+#include "rb_boardid.h"   /* 3bnd-ee: the board verdict both kexts share */
 #include "rb_health.h"    /* 3bnd-ed: when a held sentinel may clear */
 #include "rb_blobgate.h"  /* 3bnd-ec: blobs withheld without -rbgpudbgptr */
 #include "rb_osver.h"
@@ -3244,7 +3246,9 @@ bool rbgpu_stock(void) {
 #define RBGPU_HAVE_DMCUB 0
 #endif
 
-static int g_rbBoardOk = -1;
+static int g_rbBoardOk = -1;          /* -1 = not yet decided (never cached while no GPU seen) */
+static uint64_t g_rbBoardConsults = 0;
+static const char *g_rbBoardFirstTok = NULL;
 
 static bool rbgpu_pci_u32(IORegistryEntry *e, const char *name, uint32_t *out) {
     OSData *d = OSDynamicCast(OSData, e->getProperty(name));
@@ -3257,40 +3261,100 @@ static bool rbgpu_pci_u32(IORegistryEntry *e, const char *name, uint32_t *out) {
     return true;
 }
 
-bool rbgpu_board_ok(void) {
-    if (g_rbBoardOk < 0) {
-        int ok = 0;
-        uint32_t seen = 0;
-        if (OSDictionary *match = IOService::serviceMatching("IOPCIDevice")) {
-            if (OSIterator *it = IOService::getMatchingServices(match)) {
-                while (IORegistryEntry *e = OSDynamicCast(IORegistryEntry, it->getNextObject())) {
-                    uint32_t v = 0, d = 0, sv = 0, sd = 0;
-                    if (rbgpu_pci_u32(e, "vendor-id", &v) &&
-                        rbgpu_pci_u32(e, "device-id", &d) &&
-                        v == RB_BOARD_VENDOR && d == RB_BOARD_DEVICE) {
-                        seen++;
-                        if (rbgpu_pci_u32(e, "subsystem-vendor-id", &sv) &&
-                            rbgpu_pci_u32(e, "subsystem-id", &sd) &&
-                            rb_board_match(v, d, sv, sd)) {
-                            ok = 1;
-                        }
-                    }
-                }
-                it->release();
-            }
-        }
-        g_rbBoardOk = ok;
-        rbgpu_diag_set_num("board_ok", static_cast<uint64_t>(ok));
-        rbgpu_diag_set_num("board_gpus", seen);
-        rbgpu_log("3bnd-ed: board %s (the 1002:1681 GPU's subsystem %s the FA507NU match; %u GPU node(s))",
-                  ok ? "MATCHES" : "does not match", ok ? "is" : "is not", seen);
+// 3bnd-ee: source 1, the IORegistry. A node counts only with all four identity
+// words (rb_board_scan_feed decides the match). Never waits.
+static rb_board_scan_t rbgpu_registry_scan(void) {
+    rb_board_scan_t s = { 0, 0 };
+    OSDictionary *match = IOService::serviceMatching("IOPCIDevice");
+    if (!match) {
+        return s;
     }
-    return g_rbBoardOk != 0;
+    OSIterator *it = IOService::getMatchingServices(match);   /* consumes match */
+    if (!it) {
+        return s;
+    }
+    while (IORegistryEntry *e = OSDynamicCast(IORegistryEntry, it->getNextObject())) {
+        uint32_t v = 0, d = 0, sv = 0, sd = 0;
+        if (rbgpu_pci_u32(e, "vendor-id", &v) && rbgpu_pci_u32(e, "device-id", &d) &&
+            rbgpu_pci_u32(e, "subsystem-vendor-id", &sv) &&
+            rbgpu_pci_u32(e, "subsystem-id", &sd)) {
+            rb_board_scan_feed(&s, v, d, sv, sd);
+        }
+    }
+    it->release();
+    return s;
+}
+
+// 3bnd-ee: source 2, PCI configuration space through the legacy ports. Needs no
+// IOKit publication, so it answers at kext start. The pair is not atomic against
+// another CPU's legacy access; the read-back of 0xCF8 catches our own
+// interleaving with the same CPU and the scan refuses (RB_BOARDID_ABSENT) on
+// mismatch, so a torn read can only hide a GPU, never invent one, and a hidden
+// GPU is never cached (rb_boardid.h B7).
+static uint32_t rbgpu_cfg_read(void *ctx, uint32_t addr) {
+    (void)ctx;
+#if defined(__x86_64__)
+    outl(0xCF8, addr);
+    if (inl(0xCF8) != addr) {
+        return RB_BOARDID_ABSENT;
+    }
+    return inl(0xCFC);
+#else
+    (void)addr;
+    return RB_BOARDID_ABSENT;
+#endif
+}
+
+// The board verdict, and where it came from. `tok` names the first board token
+// that consulted it, for the log. Registry first; the config scan runs only
+// when the registry holds no 1002:1681 yet (B6).
+static bool rbgpu_board_resolve(const char *tok) {
+    if (g_rbBoardOk >= 0) {
+        return g_rbBoardOk != 0;
+    }
+    g_rbBoardConsults++;
+    if (g_rbBoardConsults == 1) {
+        g_rbBoardFirstTok = tok ? tok : "(none)";
+    }
+    rb_board_scan_t reg = rbgpu_registry_scan();
+    rb_board_scan_t cfg = { 0, 0 };
+    if (!reg.seen) {
+        cfg = rb_board_scan_cfg(rbgpu_cfg_read, NULL);
+    }
+    const rb_board_verdict_t v = rb_board_decide(reg, cfg);
+    rbgpu_diag_set_num("board_ok", static_cast<uint64_t>(v.ok));
+    rbgpu_diag_set_num("board_gpus", v.gpus);
+    rbgpu_diag_set_num("board_how", v.how);            /* 0 none, 1 registry, 2 config */
+    rbgpu_diag_set_num("board_when", g_rbBoardConsults); /* consult number of the decision */
+    rbgpu_diag_set_num("board_cached", static_cast<uint64_t>(v.cacheable));
+    rbgpu_diag_set_num("board_cfg_gpus", cfg.seen);     /* 0 unless the config scan ran */
+    if (v.cacheable) {
+        g_rbBoardOk = v.ok;
+    }
+    if (v.cacheable || g_rbBoardConsults == 1) {
+        rbgpu_log("3bnd-ee: board %s (the 1002:1681 GPU's subsystem %s the FA507NU match; %u GPU node(s); how=%u %s; consult %llu, first token %s, %s)",
+                  v.ok ? "MATCHES" : "does not match", v.ok ? "is" : "is not",
+                  v.gpus, v.how,
+                  v.how == RB_BOARD_HOW_REGISTRY ? "registry" :
+                  v.how == RB_BOARD_HOW_CFG ? "config-space" : "none seen",
+                  static_cast<unsigned long long>(g_rbBoardConsults),
+                  g_rbBoardFirstTok ? g_rbBoardFirstTok : "(none)",
+                  v.cacheable ? "cached" : "NOT cached: no 1002:1681 seen yet");
+    }
+    return v.ok != 0;
+}
+
+bool rbgpu_board_ok_from(const char *tok) {
+    return rbgpu_board_resolve(tok);
+}
+
+bool rbgpu_board_ok(void) {
+    return rbgpu_board_resolve(NULL);
 }
 
 // The value default for `rbgpudalenc=` on this board (NULL elsewhere).
 const char *rbgpu_board_value(const char *name) {
-    return rb_board_value_default(name, rbgpu_board_ok() ? 1 : 0,
+    return rb_board_value_default(name, rbgpu_board_ok_from(name) ? 1 : 0,
                                   rbgpu_stock() ? 1 : 0,
                                   checkKernelArgument(RB_BOARD_MASTER_OFF) ? 1 : 0);
 }
@@ -3301,7 +3365,7 @@ bool rbgpu_arg(const char *tok) {
         // the board default applies; otherwise the token is opt-in, as before.
         char boff[64];
         const bool derived = rb_off_token(tok, boff, sizeof(boff)) != 0;
-        return rb_board_effective(tok, rbgpu_board_ok() ? 1 : 0,
+        return rb_board_effective(tok, rbgpu_board_ok_from(tok) ? 1 : 0,
                                   rbgpu_stock() ? 1 : 0,
                                   checkKernelArgument(RB_BOARD_MASTER_OFF) ? 1 : 0,
                                   RBGPU_HAVE_DMCUB,

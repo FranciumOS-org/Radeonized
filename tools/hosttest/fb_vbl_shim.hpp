@@ -5,6 +5,7 @@
 #include <cstring>
 extern "C" {
 #include "rb_drr.h"
+#include "rb_blhist.h"   /* 3bnd-ef */
 #include "rb_hubp.h"
 #include "rb_retire.h"
 #include "rb_dmub.h"
@@ -346,6 +347,7 @@ public:
     uint32_t otgVBlankSE=0;       /* 2y4 */
     uint32_t otgFrameCount0=0;    /* 2y4 */
     uint64_t blParmSets=0;        /* 2y0 */
+    rb_blhist_t blHist{};         /* 3bnd-ef: the set history the publisher copies */
     uint64_t blParmSetsPerc=0;    /* 2y2 */
     uint64_t blParmSetsLin=0;     /* 2y2 */
     uint64_t blParmSetsUsable=0;  /* 2y2 */

@@ -904,6 +904,14 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBBlParmSetsUsable", blParmSetsUsable, 64);
     setProperty("RBFBBlParmSetFails", blParmSetFails, 64);
     setProperty("RBFBBlParmLastAsked", (uint64_t)blParmLastAsked, 32);
+    /* 3bnd-ef: the brightness set history, as raw byte blobs (the EDID shape).
+     * RBFBBlHistRing: entry n at n % 32, the last 32 sets. RBFBBlHistFirst: the
+     * first 8 since start. Entry = ms, key (1 brightness, 2 linear, 3 usable),
+     * asked, applied (0xFFFFFFFF = declined or not taken). Total is published
+     * beside them so a reader can place the ring. */
+    setProperty("RBFBBlHistCount", blHist.total, 64);
+    setProperty("RBFBBlHistRing", blHist.ring, (unsigned int)sizeof(blHist.ring));
+    setProperty("RBFBBlHistFirst", blHist.first, (unsigned int)sizeof(blHist.first));
     setProperty("RBFBHubpTiling", (uint64_t)hubpTiling, 32);
     setProperty("RBFBHubpOrig", hubpOrig, 64);
     setProperty("RBFBHubpWrites", hubpWrites, 64);

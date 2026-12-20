@@ -35,6 +35,7 @@
 /* 2z0: the derived mode list lives in the shared header so the hosttest
  * decides it (and so one definition of a mode exists, not two). */
 extern "C" {
+#include "rb_blhist.h"   /* 3bnd-ef: the brightness set history */
 #include "rb_drr.h"
 #include "rb_hubp.h"
 #include "rb_retire.h"
@@ -1276,6 +1277,11 @@ private:
     uint64_t           blParmSetsUsable; /* "usable-linear-brightness" */
     uint64_t           blParmSetFails;
     uint32_t           blParmLastAsked;
+    /* 3bnd-ef: every brightness set, all three keys, declined usable-linear
+     * included. Last 32 in a ring, first 8 kept apart. Plain stores on the set
+     * path; published by publishVBLState as RBFBBlHist*. */
+    rb_blhist_t        blHist;
+    void               blHistRecord(uint32_t key, uint32_t asked, uint32_t applied);
     bool               amtrNotReady;   /* 2xn: -rbgpufbnotready */
     uint64_t           hubpFlipDeadline; /* 2xn: abs time the hold expires */
     uint64_t           amtrHeld;       /* 2xn: NotReady answers given */

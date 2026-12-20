@@ -112,6 +112,8 @@ int backlight_tests(void);
 int fbsleep_tests(void);     /* 3bnd-eb */
 int defaults_tests(void);
 int board_tests(void);   /* 3bnd-ed */
+int boardid_tests(void); /* 3bnd-ee */
+int blhist_tests(void);  /* 3bnd-ef */
 int dmub_tests(void);          /* 2zn */
 int osver_tests(void);
 int drr_tests(void);
@@ -1024,6 +1026,8 @@ int main(int argc, char **argv)
     failures += fbsleep_tests();      /* 3bnd-eb */
     failures += defaults_tests();
     failures += board_tests();        /* 3bnd-ed */
+    failures += boardid_tests();      /* 3bnd-ee */
+    failures += blhist_tests();       /* 3bnd-ef */
     failures += dmub_tests();
     failures += osver_tests();
     failures += drr_tests();

@@ -4,7 +4,9 @@
 #include "RBCallGate.h"   /* 3bnd-dz: thread-call gate (public KPI only) */
 #include "rb_backlight.h"
 #include "rb_hubp.h"
+#include <architecture/i386/pio.h>   /* 3bnd-ee: inl/outl for the config scan */
 #include "rb_defaults.h"
+#include "rb_boardid.h"   /* 3bnd-ee: the board verdict both kexts share */
 #include "rb_hidpi.h"   /* #9: the HiRes-flag policy */
 #include "rb_vblsrc.h"  /* #8: the frame clock's initial period */
 #include "rb_dpdto.h" /* 3bnd-dq: DTO PHASE, the pixel clock, for the native rate */
@@ -164,10 +166,12 @@ static bool osMeasured(void)
     return cached != 0;
 }
 
-/* 3bnd-ed: THIS BOARD, from the iGPU's PCI identity in the registry. The same
- * test as the plugin's rbgpu_board_ok() (RembrandtGPUPeer.cpp) over the same
- * registry, so the two halves answer identically (rule 38). SMBIOS is spoofed
- * by OpenCore and is not used. */
+/* 3bnd-ed / 3bnd-ee: THIS BOARD. The same decision as the plugin's
+ * rbgpu_board_ok() (RembrandtGPUPeer.cpp), made by the same rb_board_decide()
+ * in src/common/rb_boardid.h over the same two sources, registry first and the
+ * bounded PCI config scan only when the registry holds no 1002:1681 (rule 38).
+ * SMBIOS is spoofed by OpenCore and is not used. A consult with no 1002:1681
+ * seen returns "no board" for that consult and is NOT cached (B7). */
 static bool rbBoardWord(IORegistryEntry *e, const char *name, uint32_t *out)
 {
     OSData *d = OSDynamicCast(OSData, e->getProperty(name));
@@ -180,33 +184,71 @@ static bool rbBoardWord(IORegistryEntry *e, const char *name, uint32_t *out)
     return true;
 }
 
-static bool rbBoardOk(void)
+static rb_board_scan_t rbBoardRegistryScan(void)
 {
-    static int cached = -1;
-
-    if (cached < 0) {
-        int ok = 0;
-        if (OSDictionary *match = IOService::serviceMatching("IOPCIDevice")) {
-            if (OSIterator *it = IOService::getMatchingServices(match)) {
-                while (IORegistryEntry *e =
-                           OSDynamicCast(IORegistryEntry, it->getNextObject())) {
-                    uint32_t v = 0, d = 0, sv = 0, sd = 0;
-                    if (rbBoardWord(e, "vendor-id", &v) &&
-                        rbBoardWord(e, "device-id", &d) &&
-                        rbBoardWord(e, "subsystem-vendor-id", &sv) &&
-                        rbBoardWord(e, "subsystem-id", &sd) &&
-                        rb_board_match(v, d, sv, sd)) {
-                        ok = 1;
-                    }
-                }
-                it->release();
-            }
-        }
-        cached = ok;
-        LOG("3bnd-ed: board %s the FA507NU match (1002:1681, subsystem 1043:14c3)",
-            ok ? "MATCHES" : "does not match");
+    rb_board_scan_t s = { 0, 0 };
+    OSDictionary *match = IOService::serviceMatching("IOPCIDevice");
+    if (!match) {
+        return s;
     }
-    return cached != 0;
+    OSIterator *it = IOService::getMatchingServices(match);   /* consumes match */
+    if (!it) {
+        return s;
+    }
+    while (IORegistryEntry *e = OSDynamicCast(IORegistryEntry, it->getNextObject())) {
+        uint32_t v = 0, d = 0, sv = 0, sd = 0;
+        if (rbBoardWord(e, "vendor-id", &v) && rbBoardWord(e, "device-id", &d) &&
+            rbBoardWord(e, "subsystem-vendor-id", &sv) &&
+            rbBoardWord(e, "subsystem-id", &sd)) {
+            rb_board_scan_feed(&s, v, d, sv, sd);
+        }
+    }
+    it->release();
+    return s;
+}
+
+static uint32_t rbBoardCfgRead(void *ctx, uint32_t addr)
+{
+    (void)ctx;
+#if defined(__x86_64__)
+    outl(0xCF8, addr);
+    if (inl(0xCF8) != addr) {
+        return RB_BOARDID_ABSENT;
+    }
+    return inl(0xCFC);
+#else
+    (void)addr;
+    return RB_BOARDID_ABSENT;
+#endif
+}
+
+static uint64_t rbBoardConsults = 0;
+static int rbBoardCached = -1;      /* -1 = undecided; never set while no GPU seen */
+
+static bool rbBoardResolve(const char *tok)
+{
+    if (rbBoardCached >= 0) {
+        return rbBoardCached != 0;
+    }
+    rbBoardConsults++;
+    rb_board_scan_t reg = rbBoardRegistryScan();
+    rb_board_scan_t cfg = { 0, 0 };
+    if (!reg.seen) {
+        cfg = rb_board_scan_cfg(rbBoardCfgRead, NULL);
+    }
+    const rb_board_verdict_t v = rb_board_decide(reg, cfg);
+    if (v.cacheable) {
+        rbBoardCached = v.ok;
+    }
+    if (v.cacheable || rbBoardConsults == 1) {
+        LOG("3bnd-ee: board %s the FA507NU match (1002:1681, subsystem 1043:14c3; %u GPU node(s); how=%u %s; consult %llu, first token %s, %s)",
+            v.ok ? "MATCHES" : "does not match", v.gpus, v.how,
+            v.how == RB_BOARD_HOW_REGISTRY ? "registry" :
+            v.how == RB_BOARD_HOW_CFG ? "config-space" : "none seen",
+            (unsigned long long)rbBoardConsults, tok ? tok : "(none)",
+            v.cacheable ? "cached" : "NOT cached: no 1002:1681 seen yet");
+    }
+    return v.ok != 0;
 }
 
 bool argOn(const char *tok)
@@ -222,7 +264,7 @@ bool argOn(const char *tok)
         const int master = PE_parse_boot_argn(RB_BOARD_MASTER_OFF, buf, sizeof(buf)) ? 1 : 0;
         const bool derived = rb_off_token(tok, off, sizeof(off)) != 0;
         return rb_board_effective(
-                   tok, rbBoardOk() ? 1 : 0, stock, master,
+                   tok, rbBoardResolve(tok) ? 1 : 0, stock, master,
                    1 /* have_dmcub: no framebuffer-side board token needs the image */,
                    PE_parse_boot_argn(tok, buf, sizeof(buf)) ? 1 : 0,
                    (derived && PE_parse_boot_argn(off, buf, sizeof(buf))) ? 1 : 0) != 0;
@@ -448,6 +490,7 @@ IOService *RBAMDFramebuffer::probe(IOService *provider, SInt32 *score)
 
 bool RBAMDFramebuffer::start(IOService *provider)
 {
+    rb_blhist_init(&blHist);   /* 3bnd-ef: before any publisher can run */
     pci = OSDynamicCast(IOPCIDevice, provider);
     if (!pci) {
         return false;
