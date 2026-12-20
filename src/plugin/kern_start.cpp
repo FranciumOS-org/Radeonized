@@ -48,6 +48,7 @@
 #include "rb_digfe.h"    /* 3bnd-ae: -rbgpudigfe DIG2 SYMCLKC and BE_CNTL at the same trigger */
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
+#include "rb_sws.h"       /* 3bnd-dx: -rbgpu1080, index-1 1920x1080 software-scaler verdict */
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
 #include "rb_wrangler.h"  /* 3bnd-ck: AppleGPUWrangler reply recorder (RBWrangler), pure logic */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
@@ -16864,6 +16865,64 @@ static void rbgpu_modeallow_apply(KernelPatcher &patcher, size_t id,
     rbgpu_pub_request(RBGPU_PUB_MODEALLOW);
 }
 
+/* 3bnd-dx: -rbgpu1080 (needs -rbgpupipe1 and -rbgpudal). Routes isSoftwareScalerTiming
+ * (0xbf9c836), the only input that makes populate refuse a 1920x1080 timing with 0xe00002c7
+ * (journal 3bnd-dw). The verdict and its one case live in src/common/rb_sws.h. The hook calls
+ * the original first; it stages counters only (no allocation, log or setProperty). */
+typedef uint8_t (*t_sws)(void *self, void *timing);
+static t_sws orig_sws = nullptr;
+static uint64_t g_sws_calls = 0u, g_sws_idx1 = 0u, g_sws_hit = 0u, g_sws_changed = 0u;
+static uint64_t g_sws_hact = 0u, g_sws_vact = 0u, g_sws_orig = 0u;
+static uint32_t g_sws_armed = 0u;
+
+static uint8_t hooked_sws(void *self, void *timing) {
+    const uint8_t orig = orig_sws(self, timing);
+    if (!g_sws_armed || !self || !timing) return orig;
+    const uint8_t idx = *(reinterpret_cast<const uint8_t *>(self) + RB_SWS_OFF_IDX);
+    const uint32_t hact = *reinterpret_cast<const uint32_t *>(
+        static_cast<const uint8_t *>(timing) + RB_SWS_OFF_HACT);
+    const uint32_t vact = *reinterpret_cast<const uint32_t *>(
+        static_cast<const uint8_t *>(timing) + RB_SWS_OFF_VACT);
+    const uint8_t now = rb_sws_decide(orig, g_sws_armed, idx, hact, vact);
+    g_sws_calls++;
+    if (idx == RB_SWS_IDX) g_sws_idx1++;
+    if (hact == RB_SWS_TGT_W && vact == RB_SWS_TGT_H) g_sws_hit++;
+    g_sws_changed += rb_sws_changed(orig, now);
+    g_sws_hact = hact; g_sws_vact = vact; g_sws_orig = orig;
+    rbgpu_diag_set_num("sws_calls",   g_sws_calls);
+    rbgpu_diag_set_num("sws_idx1",    g_sws_idx1);
+    rbgpu_diag_set_num("sws_hit",     g_sws_hit);
+    rbgpu_diag_set_num("sws_changed", g_sws_changed);
+    rbgpu_diag_set_num("sws_hact",    g_sws_hact);
+    rbgpu_diag_set_num("sws_vact",    g_sws_vact);
+    rbgpu_diag_set_num("sws_orig",    g_sws_orig);
+    return now;
+}
+
+__attribute__((noinline))
+static void rbgpu_sws_apply(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size) {
+    static const char *const kSWS =
+        "__ZNK35AMDRadeonX6000_AmdRadeonFramebuffer22isSoftwareScalerTimingERK28AmdDetailedTimingInformation";
+    g_sws_armed = (g_dal_on && checkKernelArgument("-rbgpu1080") &&
+                   checkKernelArgument("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
+    rbgpu_diag_set_num("sws_armed",  g_sws_armed);
+    rbgpu_diag_set_num("sws_routed", 0u);
+    if (!g_sws_armed) {
+        return;
+    }
+    if (mlog_prologue_at(patcher, id, address, size, kSWS)) {
+        KernelPatcher::RouteRequest rq(kSWS, hooked_sws, orig_sws);
+        const bool ok = patcher.routeMultiple(id, &rq, 1, address, size);
+        if (!ok) patcher.clearError();
+        rbgpu_diag_set_num("sws_routed", ok ? 1u : 0u);
+        rbgpu_log("3bnd-dx: isSoftwareScalerTiming routed %u (-rbgpu1080: index 1, 1920x1080 -> not software-scaled)",
+                  ok ? 1u : 0u);
+    } else {
+        rbgpu_log("3bnd-dx: isSoftwareScalerTiming refused (prologue or solve); -rbgpu1080 is not active");
+    }
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -16969,6 +17028,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * the write both sit inside rbgpu_smf_apply. */
     rbgpu_modelog_apply(patcher, id, address, size);   /* 3bnd-bg: after the -rbgpudal gate */
     rbgpu_modeallow_apply(patcher, id, address, size);  /* 3bi: after the same gate */
+    rbgpu_sws_apply(patcher, id, address, size);  /* 3bnd-dx: -rbgpu1080, after 3bi */
     rbgpu_smf_apply(address, size);
     /* 3nwt: the register waits, after the 3smf patch and under the same
      * -rbgpudal gate. Independent of -rbgpudalsmufast. */

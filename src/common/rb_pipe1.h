@@ -342,4 +342,23 @@ static inline int rb_pipe1_exact(uint32_t dw) {
            dw == RB_P1_HUBP1_LO || dw == RB_P1_HUBP1_HI;
 }
 
+
+/* 3bnd-dx: the DSCL1 and VTG1 words that follow OTG1 directly. Measured on boot 751 (the
+ * live readback at 1280x720 50 Hz, htot 1980, vtot 750): OTG1 H blank 0x01040604, V blank
+ * 0x001902e9; DSCL1_OTG_H_BLANK = 0x01040604, DSCL1_OTG_V_BLANK = 0x001902e9 and VTG1_CONTROL
+ * = 0x82e90000 (ENABLE bit 31, VCOUNT_INIT = the V blank start, rb_otg_hi = 745). The
+ * measured stage-1 writes carry the same three values, so this derivation is the control.
+ * Not wired into rb_pipe1_plan_stage1: the 1080p stage stays refused (DET1 and request size
+ * are not derivable from the headers, journal 3bnd-dx). */
+#define RB_P1_VTG_ENABLE  0x80000000u
+struct rb_pipe1_otgw {
+    uint32_t dscl_hblank, dscl_vblank, vtg_ctrl;
+};
+static inline void rb_pipe1_derive_otg(uint32_t hblank, uint32_t vblank,
+                                       struct rb_pipe1_otgw *o) {
+    o->dscl_hblank = hblank;
+    o->dscl_vblank = vblank;
+    o->vtg_ctrl    = RB_P1_VTG_ENABLE | ((rb_otg_hi(vblank) & 0x1fffu) << 16);
+}
+
 #endif /* RB_PIPE1_H */

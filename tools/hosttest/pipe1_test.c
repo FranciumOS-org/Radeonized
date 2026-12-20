@@ -297,6 +297,18 @@ static void case_part(void) {
     ck(rb_pipe1_part_action(RB_P1_PART_TOP, RB_PIPE1_PART_MAX) == 2u, "part action: cap stops the loop");
 }
 
+/* 3bnd-dx: the OTG-derived DSCL1/VTG1 words, control = the live 720p50 readback on boot 751
+ * (OTG1 H blank 0x01040604, V blank 0x001902e9) and the stage-1 values those words carry. */
+static void case_derive_otg(void) {
+    struct rb_pipe1_otgw o;
+    rb_pipe1_derive_otg(0x01040604u, 0x001902e9u, &o);
+    ck(o.dscl_hblank == 0x01040604u, "derive: DSCL1_OTG_H_BLANK copies OTG1 (720p50 control)");
+    ck(o.dscl_vblank == 0x001902e9u, "derive: DSCL1_OTG_V_BLANK copies OTG1 (720p50 control)");
+    ck(o.vtg_ctrl == 0x82e90000u, "derive: VTG1_CONTROL = ENABLE | V blank start<<16 (0x82e90000)");
+    rb_pipe1_derive_otg(0x01040604u, 0x001902e9u, &o);
+    ck(o.vtg_ctrl != 0x02e90000u, "derive: ENABLE bit is set, not dropped");
+}
+
 int pipe1_tests(void) {
     int before = fails;
     case_owned();
@@ -320,6 +332,7 @@ int pipe1_tests(void) {
     case_codes();
     case_src();
     case_part();
+    case_derive_otg();
     if (fails == before) { printf("pipe1: ok\n"); }
     return fails - before;
 }

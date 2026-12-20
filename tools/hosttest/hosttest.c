@@ -95,6 +95,7 @@ int txlog_tests(void);       /* 3bnd-db */
 int fbadopt_tests(void);     /* 3bnd-dd */
 int dalsolo_tests(void);     /* 3bnd-cw */
 int pipe1_tests(void);        /* 3bnd-dh */
+int sws_tests(void);           /* 3bnd-dx */
 int surfrec_tests(void);      /* 3bnd-dh */
 int surfres_tests(void);     /* 3bnd-dj */
 int extflip_tests(void);     /* 3bnd-dm */
@@ -1002,6 +1003,7 @@ int main(int argc, char **argv)
     failures += fbadopt_tests();      /* 3bnd-dd */
     failures += dalsolo_tests();     /* 3bnd-cw */
     failures += pipe1_tests();        /* 3bnd-dh */
+    failures += sws_tests();          /* 3bnd-dx */
     failures += surfrec_tests();      /* 3bnd-dh */
     failures += surfres_tests();      /* 3bnd-dj */
     failures += extflip_tests();      /* 3bnd-dm */

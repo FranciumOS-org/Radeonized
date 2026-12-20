@@ -84,7 +84,7 @@ OSDefineMetaClassAndStructors(RembrandtGPUPeer, IOService)
 // twice. Worst case 997 + 14 = 1011 of 1536. The NVRAM summary is NOT a copy
 // of this table: it is a fixed key list (kRbgpuNvramKeys) read by name, so a
 // larger table does not change what it writes. The 512-byte note is unaffected.
-#define RBGPU_MAX_DIAGS 1536
+#define RBGPU_MAX_DIAGS 1600
 #define RBGPU_BUF_SIZE  4096
 
 struct LogEntry {
