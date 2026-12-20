@@ -77169,3 +77169,13 @@ Boot 19:24, armed 1, plugin E5E32807. `solo_skips=1`, `fdb0_calls=1`, `fdb0_solo
 later does (not identified; normal connector detection is a guess).
 Next cheap test, no build: boot without `-rbgpudalbind` (and without solo). If Belknap@0 alone
 takes the monitor and drives it, our bind is what created the second copy.
+
+## 3bnd-cy — without -rbgpudalbind the MSI is listed once and OTG1 scans with no plane (2026-12-19)
+
+Boot 19:26, armed 1. `-rbgpudalbind` and `-rbgpudalsolo` removed: Belknap@0 alone holds the
+MSI (`port-number 2`), Belknap@1 `display-type NONE`. So our bind created the duplicate.
+After the user picked 1280x720 the monitor LED showed signal, screen black.
+RBPipe1Snap: OTG1 ADVANCING (H_TOTAL 1979, V_TOTAL 749, DP_DTO1 74.25 MHz of 600 = 720p50),
+DIG2 enabled, MPC_OUT1_MUX 0x0015e00f, HUBP1 surface address / viewport / pitch all 0:
+no plane is attached. CVDisplayLink on the MSI: 150 callbacks / 3 s, period 0.02000.
+NEXT: `-rbgpuagdcext` again, now with one MSI entry (pipe index 1 = Belknap@0).
