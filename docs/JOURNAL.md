@@ -78698,3 +78698,10 @@ Labels: CODE = read from disassembly (25G342 AMDRadeonX6000 UUID 1540D089, AMDRa
 - `ATY,fb_offset` of Belknap@0 = 0x700000, size 0x7e9000, linebytes 7680. Scanned by HUBP1 (linear, tiling regs `SW_MODE` bits 0-4; the 0x80 in 0x3b83 is DIM_TYPE, not a mode: earlier "tiling sweeps" with m<<5 set the wrong bits, ignore them). Showed MSI-like fragments, but a read of the 8 MB with the 3bnd-et floor dial (`rbvram --floor 0x700000`) while the MSI showed a full-screen x/y gradient (logs/xygrad.png) contains NO gradient: it is stale/other memory, not the MSI's live scanout.
 - The follower (fo_writes 8, HUBP1 0x19908000) did show the full-screen gradient on the MSI in the user's photo, so a full-screen window surface is picked right; a later dump at 0x19908000 no longer holds it (recycled). Composite desktop surface for the MSI still unidentified.
 - Next: capture the follower's candidate list at the moment the gradient is up (fo_* publishers) and dump the surface it picked.
+
+## 3bnd-ew — flip proven live and baked in; the MSI desktop is several layers (boot 770, plugin C3056B88)
+
+- HUBP1 SURFACE_CONFIG 0x608 (0x8 | ROTATION 180 | H_MIRROR) shows a bottom-up linear BGRA surface upright. Proven by hand on boot 769 (gradient at 0xf4_06018000), then by the plugin itself on boot 770 (fo_flip=1, fo_fmt_hubp=0x608, follower writes 0x608 to 0x3b81).
+- Boot 770: the MSI shows the Finder desktop-icons layer upright, black elsewhere. Dumped the follower's pick 0xf4_0a71a000 (rbvram, 8294400 bytes): 1920x1080 linear BGRA, ~98% pixels alpha 0, icons only. So black = transparent area, not a missing picture.
+- Conclusion: macOS composes the MSI desktop from several surfaces (RBSurfRes sizes seen: 1920x984, 1920x1080, 1683x895, all BGRA). No single composite surface found; pipe-1 flips never appear in the accelerator flip functions (3bnd-eu).
+- Next: list every surface bound to the MSI (size, address, order) read-only; then multi-plane on pipe 1 (hardware blend) vs own composite.
