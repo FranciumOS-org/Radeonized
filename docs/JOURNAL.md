@@ -77806,3 +77806,14 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 4. `--find 0x12c8d000` (or the live low dword from `rbpoke r 0x3ba6`): a PAIR hit in a mem or obj region names the base object; a hit in res names the field; `candidate base` is the MC base the helper would start from. Read `RBSurfRes` change records for the moment the address moves.
 
 **Open.** (a) Whether WindowServer's desktop is created through this path at all (the size ring will say). (b) The mem base: decode it from the mem object's dwords, then prove the vtable slot before any pipe-1 source. (c) Loading and reboot are the user's call.
+
+## 3bnd-dl: chain from the external's IOSurface to its VRAM address (boot 742, DTrace read-only)
+
+**Result: not proven. No plugin change.** Scan address moved: `rbpoke r 0x3ba6 0x3ba7` = `0xf4_14081000` (earlier notes said 0x103e0000; re-read before use).
+
+- Method check (positive control, pipe 0): `set_current_plane` cache `...9600` -> `newResourceWithIOSurfaceDeviceCache` -> `AMDAccelVidMemory::getPhysicalSegment(0)` returns `0xf4_11d25000` = live HUBP0 (`0x3aca`). The chain works for the panel.
+- Surfaces from `RBSurfRes` (`l10r` pair, `0xffffff8b6bed2f00` and `0xffffff8b6bec3c00`): each record (`+0xe0`) holds several VRAM-object pointers at fixed slots (`+0x88`, `+0x370`, `+0x388`). Three candidates (len40 0x384000, not the scan size) were watched for 60 s: 0 `getPhysicalSegment` calls.
+- Live scan address `0xf4_14081000`: zero returns from any VRAM object in 10 s or 60 s. The pipe-1 flip path (`set_current_plane`) is never called for the external; only the panel's plane caches run.
+- Heap walk (`tools/re/kpeek.py`, read-only, 3 levels) found no pointer to the scan address; too slow with per-page dtrace reads (use fewer, bigger tracemem calls next time).
+
+**Next (no load, no reboot).** Trace what writes the external buffer's surface address: MSI buffer is set by `tools/msi_up.py` (MMIO writes to HUBP1), not by Apple's flip path. Decide whether the plugin should own the buffer address instead of following Apple's object (user's call; no source yet).
