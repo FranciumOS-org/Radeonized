@@ -172,9 +172,34 @@ int fbsleep_tests(void)
         A(bad_seq == 0);
     }
 
+    /* --- 10 (3bnd-eb-2): the power driver. The table is 3 states, 0 off, 1 dim,
+     * 2 on. Off advertises nothing, on is powered and usable, and the domain
+     * mapping is AMD's: powered domain -> on, otherwise off. The decoder and
+     * the table must agree on which state is lit, or the sleep path and the PM
+     * tree would disagree about what "off" means. */
+    A(RB_FBSLEEP_PM_STATES == 3u);
+    A(RB_FBSLEEP_PM_OFF_STATE == 0u);
+    A(RB_FBSLEEP_PM_ON_STATE == 2u);
+    A(RB_FBSLEEP_PM_POWER_ON == 0x2ul);          /* kIOPMPowerOn, IOPM.h:102 */
+    A(RB_FBSLEEP_PM_DEVICE_USABLE == 0x8000ul);  /* kIOPMDeviceUsable, IOPM.h:103 */
+    A(rb_fbsleep_pm_capability(0) == 0ul);
+    A((rb_fbsleep_pm_capability(1) & RB_FBSLEEP_PM_POWER_ON) != 0ul);
+    A((rb_fbsleep_pm_capability(2) & RB_FBSLEEP_PM_POWER_ON) != 0ul);
+    A((rb_fbsleep_pm_capability(2) & RB_FBSLEEP_PM_DEVICE_USABLE) != 0ul);
+    A((rb_fbsleep_pm_capability(0) & RB_FBSLEEP_PM_DEVICE_USABLE) == 0ul);
+    A(rb_fbsleep_pm_domain_state(0ul) == RB_FBSLEEP_PM_OFF_STATE);
+    A(rb_fbsleep_pm_domain_state(0x1ul) == RB_FBSLEEP_PM_OFF_STATE);   /* not the power bit */
+    A(rb_fbsleep_pm_domain_state(0x2ul) == RB_FBSLEEP_PM_ON_STATE);
+    A(rb_fbsleep_pm_domain_state(0x3ul) == RB_FBSLEEP_PM_ON_STATE);
+    A(rb_fbsleep_pm_domain_state(0x8002ul) == RB_FBSLEEP_PM_ON_STATE);
+    /* The tie: the state the PM tree requests when the domain is on is the one
+     * that decodes as lit, and the off state decodes as off. */
+    A(rb_fbsleep_decode_power(RB_FBSLEEP_PM_ON_STATE) == RB_FBSLEEP_EV_ON);
+    A(rb_fbsleep_decode_power(RB_FBSLEEP_PM_OFF_STATE) == RB_FBSLEEP_EV_OFF);
+
 #undef A
     printf("fbsleep: decoders, boot guard, cycle, failed writes, unknown transitions, "
-           "restore count, OFF count, saved brightness, sequences%s\n",
+           "restore count, OFF count, saved brightness, sequences, power-driver table and domain mapping%s\n",
            bad ? " FAILED" : ": passed");
     return bad;
 }

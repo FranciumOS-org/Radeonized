@@ -756,6 +756,15 @@ private:
     uint64_t           fbslLightens;    /* restores that succeeded */
     uint64_t           fbslWriteFail;   /* sleep writes the gate or the chip refused */
     uint64_t           fbslWhileDark;   /* brightness requests saved while dark */
+    /* 3bnd-eb-2: the power driver this framebuffer was missing. Without it
+     * IOGraphics never sends 'pwrs' (see rb_fbsleep.h). fbPMStates is the
+     * table handed to registerPowerDriver, which keeps the pointer, so it
+     * is a member and not a local. fbslPMRet is registerPowerDriver's own
+     * return code, published whether or not it succeeded. */
+    IOPMPowerState     fbPMStates[RB_FBSLEEP_PM_STATES];
+    bool               fbslPMUp;        /* PMinit done, PMstop still owed */
+    IOReturn           fbslPMRet;
+    uint64_t           fbslPwrsCalls;   /* setAttribute('pwrs') calls */
     uint32_t           dmubInboxBase;
     uint32_t           dmubInboxSize;
     uint32_t           dmubWptr0;
@@ -1495,6 +1504,11 @@ private:
     void blWriteDuty(uint32_t cntl, uint32_t lock0, uint32_t count, uint32_t want);
     bool blSleepWrite(uint32_t count, uint32_t want);
     void fbslEvent(int ev, uint32_t attr, uint64_t raw);
+    /* 3bnd-eb-2: PMinit + registerPowerDriver before IOFramebuffer::start, so
+     * the display connects' joinPMtree lands under a registered node. */
+    void fbPMSetup(void);
+    unsigned long initialPowerStateForDomainState(IOPMPowerFlags domainState) APPLE_KEXT_OVERRIDE;
+    unsigned long maxCapabilityForDomainState(IOPMPowerFlags domainState) APPLE_KEXT_OVERRIDE;
     /* 2zn: the DMCUB inbox. dmubInit/dmubSetup/dmubTeardown bracket the
      * mapping, dmubScan is the read-only control, and dmubPush is the only
      * function in the project that writes to the ring - every send goes

@@ -588,6 +588,40 @@ void RBAMDFramebuffer::fbslEvent(int ev, uint32_t attr, uint64_t raw)
     rb_fbsleep_commit(&fbsl, act, ok ? 1 : 0);
 }
 
+/* 3bnd-eb-2: become a power driver. See rb_fbsleep.h for why: IOGraphics sends
+ * 'pwrs' only through a registered node, and this framebuffer had none. The
+ * order is AMD's - PMinit, then registerPowerDriver - and it must come before
+ * IOFramebuffer::start, which is what creates the display connects that join
+ * this node. The table is 3 states; registerPowerDriver keeps the pointer, so
+ * fbPMStates is a member. Its return code is published either way. */
+void RBAMDFramebuffer::fbPMSetup(void)
+{
+    for (unsigned i = 0; i < RB_FBSLEEP_PM_STATES; i++) {
+        IOPMPowerState st = {};
+        st.version = 1;
+        st.capabilityFlags = rb_fbsleep_pm_capability(i);
+        st.outputPowerCharacter = (i == RB_FBSLEEP_PM_OFF_STATE) ? 0ul : RB_FBSLEEP_PM_POWER_ON;
+        st.inputPowerRequirement = (i == RB_FBSLEEP_PM_OFF_STATE) ? 0ul : RB_FBSLEEP_PM_POWER_ON;
+        fbPMStates[i] = st;
+    }
+    PMinit();
+    fbslPMUp = true;
+    fbslPMRet = registerPowerDriver(this, fbPMStates, RB_FBSLEEP_PM_STATES);
+}
+
+/* The domain mapping is AMD's (see rb_fbsleep.h). The PM tree asks these when
+ * it places this node; anything else would put the panel in a state the
+ * framebuffer never agreed to. */
+unsigned long RBAMDFramebuffer::initialPowerStateForDomainState(IOPMPowerFlags domainState)
+{
+    return rb_fbsleep_pm_domain_state(domainState);
+}
+
+unsigned long RBAMDFramebuffer::maxCapabilityForDomainState(IOPMPowerFlags domainState)
+{
+    return rb_fbsleep_pm_domain_state(domainState);
+}
+
 /* 2zi: what the register holds BETWEEN our writes.
  *
  * blReadback is taken microseconds after our own store, so it can only say

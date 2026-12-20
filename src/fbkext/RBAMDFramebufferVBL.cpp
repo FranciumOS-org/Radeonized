@@ -746,6 +746,14 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBSlLastCount", (uint64_t)fbslLastCount, 32);
     setProperty("RBFBSlLastAttr", (uint64_t)fbslLastAttr, 32);
     setProperty("RBFBSlLastValue", fbslLastValue, 64);
+    /* 3bnd-eb-2: the power driver. PMUp says PMinit ran and PMstop is owed;
+     * PMRet is registerPowerDriver's own return code (0 = kIOReturnSuccess);
+     * PwrsCalls counts the 'pwrs' attribute IOGraphics sends once registered.
+     * If PwrsCalls stays 0 with PMUp 1, the node is registered and IOGraphics
+     * still does not drive it. */
+    setProperty("RBFBSlPMUp", fbslPMUp);
+    setProperty("RBFBSlPMRet", (uint64_t)(uint32_t)fbslPMRet, 32);
+    setProperty("RBFBSlPwrsCalls", fbslPwrsCalls, 64);
     /* 2y0: each of these separates a distinct outcome - see the comment on
      * the members in RBAMDFramebuffer.hpp. */
     setProperty("RBFBBlParmArmed", blParmArmed);

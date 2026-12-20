@@ -302,6 +302,9 @@ public:
     uint64_t fbslLastValue=0, fbslPowCalls=0, fbslConnCalls=0, fbslOffCalls=0;
     uint64_t fbslOnCalls=0, fbslUnknown=0, fbslIgnored=0, fbslDarkens=0;
     uint64_t fbslLightens=0, fbslWriteFail=0, fbslWhileDark=0;
+    bool     fbslPMUp=false;      /* 3bnd-eb-2 */
+    int32_t  fbslPMRet=0;
+    uint64_t fbslPwrsCalls=0;
     uint64_t blGets=0;            /* 2xs */
     uint64_t blPendTimeouts=0;    /* 2xs */
     uint64_t blDeadReads=0;       /* 3dre-b */

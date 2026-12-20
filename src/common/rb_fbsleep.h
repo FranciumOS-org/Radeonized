@@ -156,4 +156,66 @@ static inline uint32_t rb_fbsleep_count_for_level(uint32_t level, uint32_t floor
     return rb_bl_count_from_level(rb_bl_clamp(level, floor), period_cntl);
 }
 
+/* --- 3bnd-eb-2: the power driver ----------------------------------------
+ *
+ * WHY THE SLEEP PATH NEVER RAN (measured 3bnd-eb live, boot 752: every RBFBSl
+ * counter 0 across a display sleep and wake; ioreg RBAMDFramebuffer has an
+ * IOPowerManagement dict with CapabilityFlags 0 and NO MaxPowerState).
+ *
+ * IOGraphicsFamily only sends a framebuffer its power changes through a
+ * registered power driver. Read in IOGraphicsFamily (build/re/iog/):
+ *   - IOFramebuffer::setPowerState (0x14cfcb40) is the IOService power-driver
+ *     entry. It only QUEUES the change: it writes the pending state nibble
+ *     (bits 8-11 of 0x198) and the pending bit (0x1000), then wakes the
+ *     IOFBController thread.
+ *   - IOFramebuffer::checkPowerWork (0x14cef2f8), on that thread, sends the
+ *     subclass setAttribute('pwrs', state) (kIOPowerStateAttribute,
+ *     IOGraphicsTypes.h:256) and then acknowledges. State 1 is sent as 1 or 2
+ *     depending on a dark flag, 0 is off, 2 is on.
+ *   - IODisplayConnect::joinPMtree (0x14ceb39c) forwards to the framebuffer,
+ *     so the display's PM branch hangs off the framebuffer's own PM node.
+ * IOGraphicsFamily itself never calls PMinit or registerPowerDriver (no call
+ * sites in the whole extract). The framebuffer must register itself.
+ *
+ * Apple's own framebuffer does exactly that. AMDRadeonX6000_AmdRadeonFramebuffer
+ * (its live node has MaxPowerState 2, CapabilityFlags 0x8000) carries the
+ * PMinit / registerPowerDriver / joinPMtree imports, and it overrides
+ * initialPowerStateForDomainState and maxCapabilityForDomainState. Disassembled
+ * in build/re/iog/amdfb_ann.dis: both return 2 when the domain bit
+ * kIOPMPowerOn (0x2) is set and 0 when it is clear.
+ *
+ * So this file's table is 3 states, matching IOGraphics' 0/1/2 pending
+ * numbering: 0 off, 1 dim (IOGraphics' own mapping), 2 usable and on. The
+ * domain overrides follow AMD's. The PM tree never asks for state 1 here. */
+
+/* kIOPMPowerOn 0x2 and kIOPMDeviceUsable 0x8000, IOPM.h:102-103. Literal
+ * values because the host build has no Apple headers. */
+#define RB_FBSLEEP_PM_POWER_ON       0x00000002ul
+#define RB_FBSLEEP_PM_DEVICE_USABLE  0x00008000ul
+#define RB_FBSLEEP_PM_STATES         3u
+#define RB_FBSLEEP_PM_OFF_STATE      0u
+#define RB_FBSLEEP_PM_ON_STATE       2u
+
+/* capabilityFlags of table entry idx. Off advertises nothing; dim is powered
+ * but not usable; on is powered and usable. */
+static inline unsigned long rb_fbsleep_pm_capability(unsigned idx)
+{
+    if (idx == RB_FBSLEEP_PM_ON_STATE) {
+        return RB_FBSLEEP_PM_POWER_ON | RB_FBSLEEP_PM_DEVICE_USABLE;
+    }
+    if (idx == 1u) {
+        return RB_FBSLEEP_PM_POWER_ON;
+    }
+    return 0ul;
+}
+
+/* initialPowerStateForDomainState and maxCapabilityForDomainState, AMD's
+ * mapping: the domain is powered -> on; otherwise -> off. */
+static inline unsigned long rb_fbsleep_pm_domain_state(unsigned long domain)
+{
+    return (domain & RB_FBSLEEP_PM_POWER_ON) != 0ul
+               ? (unsigned long)RB_FBSLEEP_PM_ON_STATE
+               : (unsigned long)RB_FBSLEEP_PM_OFF_STATE;
+}
+
 #endif /* RB_FBSLEEP_H */

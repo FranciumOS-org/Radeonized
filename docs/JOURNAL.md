@@ -78242,3 +78242,33 @@ An external review's notes on src/common were checked claim by claim against the
 **Verification.** `make hosttest` all passed. Ten break-it mutants, one per guard (E1 to E7, blob predicate, ring window, clf bound), each caught by the suite; sources restored. `make plugin` rc 0; `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, no `com.apple.kpi.private` import, no unresolved symbols. `make fbkext` rc 0. No new private KPI imports (the new calls are IOSimpleLock, IORegistryEntry setProperty).
 
 **Not run:** any load, install, boot, sudo, EFI write, fbinstall, or MMIO. The leaf-lock change and the blob withholding have not been exercised on hardware.
+
+## 3bnd-ec (2026-12-20, built and hosttested, NOT loaded, no install, no reboot, no sudo; build/out not touched, built with OUT=build/out-eb): the framebuffer was never a power driver, so IOGraphics never sent it the sleep
+
+**Measured (boot 752, the coordinator's live run on 3bnd-eb).** `pmset`: display off 03:14:50, on 03:15:02. Every RBFBSl* counter 0, PowCalls and ConnCalls too. `ioreg` on RBAMDFramebuffer: `IOPowerManagement = {CapabilityFlags=0, ChildProxyPowerState=-1, CurrentPowerState=0}`, and no `MaxPowerState`. A registered power driver always publishes `MaxPowerState`. The Apple AMD framebuffer on the same machine publishes `MaxPowerState=2, CurrentPowerState=2, CapabilityFlags=32768, DriverPowerState=1`. So our framebuffer has a PM node but no power driver, and IOGraphics has nothing to send it.
+
+**Static (IOGraphicsFamily, from SystemKernelExtensions.kc, `tools/re/kc_extract.py`; stubs by `tools/re/kc_stubs.py map`; output build/re/IOGraphicsFamily and build/re/iog/).**
+- `IOFramebuffer::setPowerState` (0x14cfcb40) only queues the change: it writes the pending state nibble (bits 8-11 of 0x198) and the pending bit 0x1000, then wakes the IOFBController thread.
+- `IOFramebuffer::checkPowerWork` (0x14cef2f8), on that thread, calls the subclass `setAttribute('pwrs', state)` (kIOPowerStateAttribute, IOGraphicsTypes.h:256) through vtable slot 0xa28, then acknowledges. State 1 is sent as 1 or 2 depending on a dark flag; 0 is off; 2 is on.
+- `IODisplayConnect::joinPMtree` (0x14ceb39c) forwards to the framebuffer, so the display's PM branch hangs off the framebuffer's own node.
+- IOGraphicsFamily has NO call site for PMinit or registerPowerDriver in the whole extract. The subclass must register.
+- AMD's framebuffer imports PMinit, registerPowerDriver, joinPMtree and overrides initialPowerStateForDomainState and maxCapabilityForDomainState (build/re/iog/amdfb_ann.dis). Both overrides return 2 when the domain has kIOPMPowerOn (0x2) and 0 when it does not. Its start() tail-calls IOFramebuffer::start.
+
+**Inferred.** That vtable slot 0xa28 is setAttribute: its signature (attr, value) matches the call. That 'pwrs' 0 is the sleep: IOGraphics' own mapping makes 0 the off state. That registration before IOFramebuffer::start is the right order: the display connects join the node during that start. AMD's registration call site was NOT located (its imports are not resolved in the extract), so the order is inferred from joinPMtree, not copied from AMD.
+
+**Fix.**
+- `rb_fbsleep.h`: 3-state table (0 off, 1 dim, 2 on; capability 0, kIOPMPowerOn, kIOPMPowerOn|kIOPMDeviceUsable), and AMD's domain mapping. Literal values, checked against IOPM.h:102-103.
+- `RBAMDFramebufferBacklight.cpp`: `fbPMSetup()` = PMinit, then registerPowerDriver(this, fbPMStates, 3), with the return code kept. The two domain overrides.
+- `RBAMDFramebuffer.cpp`: fbPMSetup runs before IOFramebuffer::start, gated on -rbgpufbsleep. A refused start and stop() both PMstop when PMinit ran. setAttribute now takes 'pwrs' as well as 'powr', counted separately (PwrsCalls). The panel dark/lit logic is unchanged.
+- Publishes: RBFBSlPMUp (PMinit ran and PMstop is owed), RBFBSlPMRet (registerPowerDriver's return code), RBFBSlPwrsCalls.
+- Imports, `kmutil libraries -p`: PMinit, PMstop, registerPowerDriver, and the two domain overrides all from com.apple.kpi.iokit. Clean, no private or unsupported entries.
+
+**Tests.** `tools/hosttest/fbsleep_test.c` adds the power-driver table, the domain mapping, and a tie between them: the on state the PM tree requests decodes as lit, the off state as off. Break-it (rule 48): a mutant that maps a powered domain to off gives 3 FAIL FBSL lines and FAILED; the control passes. `make OUT=build/out-eb hosttest` all passed, and `make OUT=build/out-eb fbkext` built.
+
+**Risks, not tested on hardware.**
+1. The registration is framebuffer-wide, not panel-only. IOGraphics now drives 'pwrs' for every display on this framebuffer. We still write nothing to the external pipe, but IOGraphics' own power handling for it changes. Flag for the user.
+2. The first boot could start the node at state 0 (domain not yet powered). That is what the seen_on guard is for: an OFF before any ON is ignored. Check RBFBSlIgnored and RBFBSlPwrsCalls on that boot.
+3. If IOGraphics never sends 'pwrs' after registration, PMUp 1 with PwrsCalls 0 says so, and the cause moves to the display-connect side.
+4. System sleep now goes through this node too. A missed wake would leave the panel dark (the restore is on the next ON or stop). Read RBFBSlDark after a wake.
+
+**Not run:** no load, install, reboot, sudo, EFI, fbinstall. build/out was not written; the coordinator's installed kext (UUID 3DDE8299) is untouched.

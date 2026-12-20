@@ -627,6 +627,9 @@ bool RBAMDFramebuffer::start(IOService *provider)
          * armed from the backlight itself: with it off, the panel is never
          * darkened, and the events are still counted. */
         fbslArmed = argOn("-rbgpufbsleep");
+        fbslPMUp = false;
+        fbslPMRet = kIOReturnSuccess;
+        fbslPwrsCalls = 0u;
         /* 2xy: -rbgpufbbuiltin, the AppleBacklightDisplay match. Deliberately
          * NOT `&& blArmed`: arming the match with the write off is a useful
          * boot - it answers "does AppleBacklightDisplay match on this
@@ -1150,9 +1153,19 @@ bool RBAMDFramebuffer::start(IOService *provider)
     gammaCalls = 0;
     setProperty("RBFBGammaCalls", 0ULL, 64);
 
+    /* 3bnd-eb-2: register as a power driver before the superclass start, which
+     * creates the display connects that join this node (rb_fbsleep.h). Gated
+     * on -rbgpufbsleep, so disarming it restores the registration-free start. */
+    if (fbslArmed) {
+        fbPMSetup();
+    }
     crumb(4);   /* about to enter IOFramebuffer::start - the superclass */
     if (!IOFramebuffer::start(provider)) {
         LOG("IOFramebuffer::start refused");
+        if (fbslPMUp) {         /* 3bnd-eb-2: a refused start leaves no PM node */
+            PMstop();
+            fbslPMUp = false;
+        }
         crumb(5);   /* ...and it refused */
         drrTeardown();     /* 3bnd-dz: a failed start leaves no timer on a dead object */
         blParamsTeardown();
@@ -1492,6 +1505,10 @@ void RBAMDFramebuffer::stop(IOService *provider)
     rbCallRelease(&vblKickCall);
     crumb(8);   /* stop() entered - a clean teardown, not a crash */
     crumbOn = false;            /* no writes once the object is going away */
+    if (fbslPMUp) {             /* 3bnd-eb-2: no power changes past this point */
+        PMstop();
+        fbslPMUp = false;
+    }
     OSSafeReleaseNULL(nvram);
     OSSafeReleaseNULL(aperture);
     hubpTeardown();
@@ -2099,10 +2116,17 @@ IOReturn RBAMDFramebuffer::setAttribute(IOSelect attribute, uintptr_t value)
      * the power management state change with this attribute"). The panel's
      * part is done first, then the superclass as always, so the base's own
      * power bookkeeping still runs for every value. */
-    if (attribute == kIOPowerAttribute) {
-        fbslPowCalls++;
+    /* 3bnd-eb-2: 'pwrs' (kIOPowerStateAttribute) is what IOGraphics actually
+     * sends once the framebuffer is a registered power driver (checkPowerWork,
+     * rb_fbsleep.h). 'powr' is kept as the older, documented path. */
+    if (attribute == kIOPowerAttribute || attribute == kIOPowerStateAttribute) {
+        if (attribute == kIOPowerStateAttribute) {
+            fbslPwrsCalls++;
+        } else {
+            fbslPowCalls++;
+        }
         fbslEvent(rb_fbsleep_decode_power((uint64_t)value),
-                  (uint32_t)kIOPowerAttribute, (uint64_t)value);
+                  (uint32_t)attribute, (uint64_t)value);
         return IOFramebuffer::setAttribute(attribute, value);
     }
     if (attribute == kRBAttrAMDTransaction && amtrArmed) {
