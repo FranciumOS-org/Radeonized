@@ -91,6 +91,7 @@ struct rb_pipe1_in {
     uint32_t htot, hblank, hsync;
     uint32_t vtot, vblank, vsync;
     uint32_t hubp1_vp;
+    uint32_t hubp1_pitch;   /* HUBPREQ1 pitch word; sleep and modeset reset it (3bnd-dh) */
     uint32_t det1;
 };
 
@@ -159,7 +160,8 @@ static inline uint32_t rb_pipe1_geom(const struct rb_pipe1_in *in, struct rb_pip
 }
 
 /* The whole gate, in order. g is filled whenever the timing parsed. */
-static inline uint32_t rb_pipe1_preflight(const struct rb_pipe1_in *in, struct rb_pipe1_geom *g) {
+static inline uint32_t rb_pipe1_preflight(const struct rb_pipe1_in *in, struct rb_pipe1_geom *g,
+                                         uint32_t owned) {
     uint32_t why;
     if (!in->armed) return RB_P1_W_DISARMED;
     if (!in->live) return RB_P1_W_NOLIVE;
@@ -168,8 +170,21 @@ static inline uint32_t rb_pipe1_preflight(const struct rb_pipe1_in *in, struct r
     why = rb_pipe1_geom(in, g);
     if (why != RB_P1_OK) return why;
     if (!g->measured) return RB_P1_W_NOMEASURED;
-    if (in->hubp1_vp != 0u && in->hubp1_vp != g->viewport) return RB_P1_W_BUSY;
+    /* A pipe we brought up (owned) may have been reset by sleep or a modeset: its viewport
+     * is then re-applied, not treated as someone else's. */
+    if (!owned && in->hubp1_vp != 0u && in->hubp1_vp != g->viewport) return RB_P1_W_BUSY;
     return RB_P1_OK;
+}
+
+/* 1 when a bring-up we made is no longer on the pipe: any non-OK preflight (monitor off
+ * after sleep, live self gone, mode changed), HUBP1 holding another viewport, or DET1
+ * off. The kext then drops to stage 0 with force set and re-applies on the next OK
+ * refresh. up is 1 once we have written or adopted pipe 1 (sticky). */
+static inline uint32_t rb_pipe1_lost(uint32_t up, uint32_t why, const struct rb_pipe1_in *in,
+                                     const struct rb_pipe1_geom *g) {
+    if (!up) return 0u;
+    if (why != RB_P1_OK) return 1u;
+    return (in->hubp1_vp != g->viewport || in->hubp1_pitch != g->pitch_m1 || in->det1 == 0u) ? 1u : 0u;
 }
 
 /* 1 when the bring-up stage has to run: pipe 1 has no viewport or no DET1 buffer.

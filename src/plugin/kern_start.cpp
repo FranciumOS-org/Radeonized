@@ -15346,6 +15346,9 @@ static uint32_t g_pipe1_refused = 0u;   /* writes the dword table refused (stays
 static uint32_t g_pipe1_mism    = 0u;   /* exact readbacks that did not match      */
 static uint32_t g_pipe1_src_lo  = 0u;   /* last surface address the follow wrote   */
 static uint32_t g_pipe1_src_hi  = 0u;
+static uint32_t g_pipe1_up     = 0u;   /* sticky: we wrote or adopted pipe 1 */
+static uint32_t g_pipe1_force  = 0u;   /* re-apply the bring-up on the next OK refresh */
+static uint32_t g_pipe1_lost   = 0u;   /* times the bring-up was found lost (sleep, modeset) */
 
 /* The surface source. NONE is established yet (journal 3bnd-dh), so this returns 0 and
  * the surface stage never runs. tools/pipe1_src.d is the read-only recorder that settles
@@ -15383,7 +15386,8 @@ void rbgpu_pipe1_refresh(void) {
     in.live = (rbgpu_dmub_self_live() && orig_dal_w2_2ph != nullptr) ? 1u : 0u;
     in.enc_ok = (g_dal_enc != 0u) ? 1u : 0u;
     in.otg_ctrl = 0u; in.htot = 0u; in.hblank = 0u; in.hsync = 0u;
-    in.vtot = 0u; in.vblank = 0u; in.vsync = 0u; in.hubp1_vp = 0u; in.det1 = 0u;
+    in.vtot = 0u; in.vblank = 0u; in.vsync = 0u;
+    in.hubp1_vp = 0u; in.hubp1_pitch = 0u; in.det1 = 0u;
     if (in.live && in.enc_ok) {
         in.otg_ctrl = rbgpu_p1_rd(RB_P1_OTG_CTRL);
         in.htot   = rbgpu_p1_rd(RB_P1_OTG_HTOT);
@@ -15392,19 +15396,31 @@ void rbgpu_pipe1_refresh(void) {
         in.vtot   = rbgpu_p1_rd(RB_P1_OTG_VTOT);
         in.vblank = rbgpu_p1_rd(RB_P1_OTG_VBLANK);
         in.vsync  = rbgpu_p1_rd(RB_P1_OTG_VSYNC);
-        in.hubp1_vp = rbgpu_p1_rd(RB_P1_HUBP1_VP);
+        in.hubp1_vp    = rbgpu_p1_rd(RB_P1_HUBP1_VP);
+        in.hubp1_pitch = rbgpu_p1_rd(RB_P1_HUBP1_PITCH);
         in.det1   = rbgpu_p1_rd(RB_P1_DET1);
     }
     g.hact = 0u; g.vact = 0u; g.viewport = 0u; g.pitch_m1 = 0u; g.measured = 0u;
-    why = rb_pipe1_preflight(&in, &g);
+    why = rb_pipe1_preflight(&in, &g, g_pipe1_up);
+    /* Sleep, wake and modeset reset pipe 1 (3bnd-dh: pitch 0x77f and a new address after
+     * wake). Every refresh re-checks it: a lost bring-up goes back to stage 0 with force
+     * set, and the next OK refresh re-applies it. */
+    if ((g_pipe1_stage == 1u || g_pipe1_stage == 2u) && rb_pipe1_lost(g_pipe1_up, why, &in, &g)) {
+        g_pipe1_stage = 0u;
+        g_pipe1_force = 1u;
+        g_pipe1_lost++;
+    }
     rbgpu_diag_set_num("p1_why",    why);
     rbgpu_diag_set_num("p1_ctrl",   in.otg_ctrl);
     rbgpu_diag_set_num("p1_vp",     in.hubp1_vp);
+    rbgpu_diag_set_num("p1_pitch",  in.hubp1_pitch);
     rbgpu_diag_set_num("p1_det1",   in.det1);
     rbgpu_diag_set_num("p1_hact",   g.hact);
     rbgpu_diag_set_num("p1_vact",   g.vact);
     rbgpu_diag_set_num("p1_stage",  g_pipe1_stage);
     rbgpu_diag_set_num("p1_adopt",  g_pipe1_adopted);
+    rbgpu_diag_set_num("p1_lost",   g_pipe1_lost);
+    rbgpu_diag_set_num("p1_force",  g_pipe1_force);
     rbgpu_diag_set_num("p1_writes", g_pipe1_writes);
     rbgpu_diag_set_num("p1_refuse", g_pipe1_refused);
     rbgpu_diag_set_num("p1_mism",   g_pipe1_mism);
@@ -15412,14 +15428,19 @@ void rbgpu_pipe1_refresh(void) {
         return;
 
     if (g_pipe1_stage == 0u) {
-        if (rb_pipe1_stage1_needed(&in)) {
+        if (g_pipe1_force || rb_pipe1_stage1_needed(&in)) {
             n = rb_pipe1_plan_stage1(&g, plan, RB_PIPE1_MAX);
             ok = (n != 0u) ? 1u : 0u;
             for (i = 0u; i < n && ok; i++)
                 ok = rbgpu_p1_wr(plan[i].dw, plan[i].val) ? 1u : 0u;
             g_pipe1_stage = ok ? 1u : 3u;
+            if (ok) {
+                g_pipe1_force = 0u;
+                g_pipe1_up = 1u;
+            }
         } else {
             g_pipe1_adopted = 1u;
+            g_pipe1_up = 1u;
             g_pipe1_stage = 1u;
         }
     }
@@ -15446,6 +15467,7 @@ void rbgpu_pipe1_refresh(void) {
     }
     rbgpu_diag_set_num("p1_stage",  g_pipe1_stage);
     rbgpu_diag_set_num("p1_adopt",  g_pipe1_adopted);
+    rbgpu_diag_set_num("p1_force",  g_pipe1_force);
     rbgpu_diag_set_num("p1_writes", g_pipe1_writes);
     rbgpu_diag_set_num("p1_refuse", g_pipe1_refused);
     rbgpu_diag_set_num("p1_mism",   g_pipe1_mism);

@@ -77745,3 +77745,12 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 1. Surface source: the kernel recorder described under Part 1. Until it exists, `-rbgpupipe1` brings pipe 1 up at most and never points HUBP1 at the desktop.
 2. First armed boot with `-rbgpudalpipe -rbgpupipe1` (cable in at boot): expect p1_why 0, p1_adopt 1 on a programmed pipe, p1_writes 0. On an unprogrammed pipe expect stage 1 writes and p1_mism 0. Read `p1_refuse` first: it must be 0.
 3. Whether the MSI desktop shows with `-rbgpupipe1` alone is not expected: stage 2 needs the source.
+
+## 3bnd-dh addendum (2026-12-19): re-apply after sleep, wake and display changes; the address moves
+
+- Coordinator data: after sleep/wake, and after a display arrangement change, pipe 1 was reset (HUBP1 pitch 0x77f, a new address) and the two buffers moved (0x13fc0000, 0x14344000 -> 0x10c10000, 0x10f94000, later 0x16825000). The bring-up was latched once, so it did not recover. Fixed: every refresh re-checks the pipe (`rb_pipe1_lost`: any non-OK preflight, viewport, pitch or DET1 off). A lost bring-up drops to stage 0 with `force`, and the next OK refresh re-applies it. `owned` (sticky `g_pipe1_up`) lets a reset pipe be re-applied instead of refused as BUSY.
+- The surface follows every readback change: `rb_pipe1_follow` compares HUBP1's address with the source on each refresh. There is still no source (3bnd-dh Part 1), so a moved address stays stale.
+- Read-only check (boot 740, live, no write): HUBP1 read 0x10c10000 at one read and 0x11532000 a few minutes later. The address moves often, not once per wake. The 64 KB at 0x10c10000 held 8 distinct values, mostly one colour, so it is NOT a verified desktop. No pattern check was run (msipattern changes what the monitor shows).
+- Hosttest: `pipe1: ok`, with cases for owned BUSY and lost (why, viewport, pitch, DET1). Break-it: M21 owned-busy 1, M22 lost-why 2, M23 lost-pitch 1, M24 lost-viewport 2, all fire. `make plugin` rc 0, `kmutil libraries -p` rc 0.
+- Mutant M6 (busy) no longer matches its source text after the owned change; M21 covers the same guard.
+- Still open: the kernel source of the surface address (Part 1). Until it exists, the follow can only re-apply the pipe, not point it at the desktop.

@@ -22,7 +22,7 @@ static void in_1280(struct rb_pipe1_in *in) {
     in->otg_ctrl = 0x00011201u;
     in->htot = 1650u;  in->hblank = (1390u << 16) | 110u;  in->hsync = (40u << 16) | 0u;
     in->vtot = 750u;   in->vblank = (750u << 16) | 30u;    in->vsync = (5u << 16) | 0u;
-    in->hubp1_vp = 0u; in->det1 = 0u;
+    in->hubp1_vp = 0u; in->hubp1_pitch = 0u; in->det1 = 0u;
 }
 
 /* 1920x1080: the panel's measured timing (rb_otg.h, 2106 x 1129). */
@@ -70,41 +70,41 @@ static void case_geom_notiming(void) {
 static void case_pre_order(void) {
     struct rb_pipe1_in in; struct rb_pipe1_geom g;
     in_1280(&in); in.armed = 0;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_DISARMED, "guard armed: unarmed refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_DISARMED, "guard armed: unarmed refuses");
     in_1280(&in); in.live = 0;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOLIVE, "guard live: no live self refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOLIVE, "guard live: no live self refuses");
     in_1280(&in); in.enc_ok = 0;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOENC, "guard enc: unknown encoding refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOENC, "guard enc: unknown encoding refuses");
 }
 
 static void case_pre_monitor(void) {
     struct rb_pipe1_in in; struct rb_pipe1_geom g;
     in_1280(&in); in.otg_ctrl = 0u;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMONITOR, "guard monitor: OTG1 control 0 refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMONITOR, "guard monitor: OTG1 control 0 refuses");
     in_1280(&in); in.otg_ctrl = RB_OTG_OFF_VALUE;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMONITOR, "guard monitor: off value 0x300 refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMONITOR, "guard monitor: off value 0x300 refuses");
     in_1280(&in); in.otg_ctrl = 0x00011200u;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMONITOR, "guard monitor: master enable clear refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMONITOR, "guard monitor: master enable clear refuses");
 }
 
 static void case_pre_measured(void) {
     struct rb_pipe1_in in; struct rb_pipe1_geom g;
     in_1920(&in);
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_NOMEASURED, "guard measured: 1920x1080 refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMEASURED, "guard measured: 1920x1080 refuses");
 }
 
 static void case_pre_busy(void) {
     struct rb_pipe1_in in; struct rb_pipe1_geom g;
     in_1280(&in); in.hubp1_vp = 0x02d00400u;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_W_BUSY, "guard busy: foreign viewport refuses");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_BUSY, "guard busy: foreign viewport refuses");
     in_1280(&in); in.hubp1_vp = 0x02d00500u;
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_OK, "guard busy: our own viewport is not busy");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_OK, "guard busy: our own viewport is not busy");
 }
 
 static void case_pre_ok(void) {
     struct rb_pipe1_in in; struct rb_pipe1_geom g;
     in_1280(&in);
-    ck(rb_pipe1_preflight(&in, &g) == RB_P1_OK, "preflight: a clean 1280x720 pipe 1 runs");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_OK, "preflight: a clean 1280x720 pipe 1 runs");
 }
 
 static void case_stage1_needed(void) {
@@ -231,8 +231,37 @@ static void case_codes(void) {
     ck(RB_P1_A_OK == 0 && RB_P1_A_RANGE == 5, "codes: addr values as recorded");
 }
 
+static void case_owned(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in); in.hubp1_vp = 0x02d00400u;
+    ck(rb_pipe1_preflight(&in, &g, 1u) == RB_P1_OK,
+       "owned: a pipe we brought up is not BUSY after a reset (re-apply)");
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_BUSY,
+       "guard busy (not owned): a foreign viewport still refuses on first bring-up");
+}
+
+static void case_lost(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    in_1280(&in); in.hubp1_vp = 0x02d00500u; in.hubp1_pitch = 0x4ffu; in.det1 = 0x303u;
+    rb_pipe1_geom(&in, &g);
+    ck(rb_pipe1_lost(0u, RB_P1_OK, &in, &g) == 0u, "lost: nothing brought up is not lost");
+    ck(rb_pipe1_lost(1u, RB_P1_OK, &in, &g) == 0u, "lost: our pipe still on is not lost");
+    ck(rb_pipe1_lost(1u, RB_P1_W_NOMONITOR, &in, &g) == 1u, "guard lost: monitor off after sleep is lost");
+    ck(rb_pipe1_lost(1u, RB_P1_W_NOLIVE, &in, &g) == 1u, "guard lost: no live self is lost");
+    in.hubp1_vp = 0u;
+    ck(rb_pipe1_lost(1u, RB_P1_OK, &in, &g) == 1u, "guard lost: viewport cleared by wake is lost");
+    in.hubp1_vp = 0x02d00400u;
+    ck(rb_pipe1_lost(1u, RB_P1_OK, &in, &g) == 1u, "guard lost: viewport changed by a modeset is lost");
+    in.hubp1_vp = 0x02d00500u; in.det1 = 0u;
+    ck(rb_pipe1_lost(1u, RB_P1_OK, &in, &g) == 1u, "guard lost: DET1 off is lost");
+    in.det1 = 0x303u; in.hubp1_pitch = 0x77fu;
+    ck(rb_pipe1_lost(1u, RB_P1_OK, &in, &g) == 1u, "guard lost: pitch reset to 0x77f after wake is lost");
+}
+
 int pipe1_tests(void) {
     int before = fails;
+    case_owned();
+    case_lost();
     case_geom_measured();
     case_geom_other();
     case_geom_notiming();
