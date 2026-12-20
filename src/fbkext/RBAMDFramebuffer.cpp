@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* RBAMDFramebuffer: see RBAMDFramebuffer.hpp. */
 #include "RBAMDFramebuffer.hpp"
+#include "RBCallGate.h"   /* 3bnd-dz: thread-call gate (public KPI only) */
 #include "rb_backlight.h"
 #include "rb_hubp.h"
 #include "rb_defaults.h"
@@ -1089,14 +1090,16 @@ bool RBAMDFramebuffer::start(IOService *provider)
         geoW, geoH, geoRow);
     crumb(2);   /* aperture sub-range made */
 
-    vblCall = thread_call_allocate(vblFired, this);
+    /* 3bnd-dz: the callouts take the gate, not the object (see RBCallGate.h). */
+    vblGate = rbCallGateNew(this);
+    vblCall = vblGate ? thread_call_allocate(vblFiredGate, vblGate) : nullptr;
     if (!vblCall) {
         LOG("thread_call_allocate failed; the vblank will not be delivered");
     }
     /* 2wk: a separate call for the immediate kick, so it can never cancel or
      * reschedule a pending periodic tick. A failure here is reported and not
      * fatal - the periodic path still runs (rule 14). */
-    vblKickCall = thread_call_allocate(vblKicked, this);
+    vblKickCall = vblGate ? thread_call_allocate(vblKickedGate, vblGate) : nullptr;
     if (!vblKickCall) {
         LOG("kick thread_call_allocate failed; retirement will rely on the "
             "periodic tick, which boot 195 measured as always too late");
@@ -1428,24 +1431,42 @@ void RBAMDFramebuffer::crumb(uint32_t stage)
     }
 }
 
-/* 3bnd-dz: a callout is cancelled and WAITED for before its memory goes. thread_call_cancel
- * alone can return while the callout is still running on another CPU. The callers
- * clear their re-arm flag first, so a free cannot be refused for a fresh enter. */
-static void rbCallDown(thread_call_t *c)
+/* 3bnd-dz: the callouts take their object through a gate (RBCallGate.h), so the object can
+ * be released after the gate's bounded wait: a late callout sees a null target. Only public
+ * thread-call KPI is used (no cancel_wait). A call that is still running after the wait
+ * is leaked, not freed: thread_call_free refuses it, and the leak is a few bytes. */
+void RBAMDFramebuffer::vblFiredGate(thread_call_param_t p0, thread_call_param_t p1)
 {
-    if (!*c) { return; }
-    thread_call_cancel_wait(*c);
-    while (!thread_call_free(*c)) {
-        thread_call_cancel_wait(*c);
-    }
+    auto *g = static_cast<RbCallGate *>(p0);
+    auto *fb = static_cast<RBAMDFramebuffer *>(rbCallGateEnter(g));
+    if (!fb) { return; }
+    vblFired(fb, p1);
+    rbCallGateLeave(g);
+}
+
+void RBAMDFramebuffer::vblKickedGate(thread_call_param_t p0, thread_call_param_t p1)
+{
+    auto *g = static_cast<RbCallGate *>(p0);
+    auto *fb = static_cast<RBAMDFramebuffer *>(rbCallGateEnter(g));
+    if (!fb) { return; }
+    vblKicked(fb, p1);
+    rbCallGateLeave(g);
+}
+
+static void rbCallRelease(thread_call_t *c)
+{
+    if (*c) { (void)rbCallGateFreeCall(*c); }   /* false: still running, leaked on purpose */
     *c = nullptr;
 }
 
 void RBAMDFramebuffer::stop(IOService *provider)
 {
     vblRunning = false;             /* before the waits: vblFired re-arms only while set */
-    rbCallDown(&vblCall);
-    rbCallDown(&vblKickCall);
+    rbCallGateDisarm(vblGate, vblCall);     /* no new callouts reach the object */
+    rbCallGateDisarm(vblGate, vblKickCall);
+    rbCallGateWait(vblGate);                /* bounded: callouts already inside */
+    rbCallRelease(&vblCall);
+    rbCallRelease(&vblKickCall);
     crumb(8);   /* stop() entered - a clean teardown, not a crash */
     crumbOn = false;            /* no writes once the object is going away */
     OSSafeReleaseNULL(nvram);

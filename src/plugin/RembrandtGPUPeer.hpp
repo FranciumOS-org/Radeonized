@@ -110,6 +110,7 @@ private:
     const OSSymbol  *symSpecialAMDKey{nullptr};
     thread_call_t    postRegisterCall{nullptr};
     thread_call_t    refreshDiagCall{nullptr};
+    struct RbCallGate *diagGate{nullptr};   /* 3bnd-dz: argument of both calls above */
 
     static void postRegisterAction(thread_call_param_t param0, thread_call_param_t param1);
     static void refreshDiagAction(thread_call_param_t param0, thread_call_param_t param1);

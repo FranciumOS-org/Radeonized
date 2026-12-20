@@ -171,7 +171,9 @@ bool rbgpu_agdc_sample_otg(IOPCIDevice *device, struct rb_otg_timing *out) {
         IODelay(kOtgPollUs);
         const uint32_t now = rbgpuOtgRead(regs, kRbOtg0FrameCount);
         if (now != prev) {
-            frames += now - prev;        // the counter may step by more than 1
+            // 3bnd-dz: the delta is taken in the counter's own width. Normal steps are
+            // 0 or 1; the mask keeps one bad read from overflowing the mhz product below.
+            frames += (now - prev) & 0x00ffffffu;   // the counter may step by more than 1
             prev = now;
             t1 = mach_absolute_time();   // latched ON the edge, not after a sleep
         }

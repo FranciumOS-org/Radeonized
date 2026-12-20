@@ -213,6 +213,7 @@ private:
     IODeviceMemory *aperture;
     Interrupt interrupts[kMaxInterrupts];
     thread_call_t vblCall;
+    struct RbCallGate *vblGate;     /* 3bnd-dz: thread-call argument for vblCall/vblKickCall */
     bool vblRunning;
     /* 2su: setInterruptState was silent, so enabled-and-never-fired,
      * disabled, and never-registered all looked identical. These make the
@@ -1152,6 +1153,7 @@ private:
     uint32_t           drrMin0;
     uint32_t           drrMax0;
     thread_call_t      drrCall;
+    struct RbCallGate *drrGate;     /* 3bnd-dz: thread-call argument for drrCall */
 
     /* 2y6: the mode table. Opt-in via -rbgpufbmodes; on any refusal the whole
      * thing collapses back to the single mode every boot since 2sl has been
@@ -1512,6 +1514,9 @@ private:
 
     static void vblFired(thread_call_param_t self, thread_call_param_t);
     static void vblKicked(thread_call_param_t self, thread_call_param_t);
+    /* 3bnd-dz: the callouts are armed with a gate; these enter it and call the above. */
+    static void vblFiredGate(thread_call_param_t gate, thread_call_param_t);
+    static void vblKickedGate(thread_call_param_t gate, thread_call_param_t);
     void kickVBL(void);
     void disarmFB(void);
     void crumb(uint32_t stage);

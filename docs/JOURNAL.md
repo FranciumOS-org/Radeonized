@@ -78124,3 +78124,40 @@ External review of the plugin and framebuffer kexts, verified claim by claim aga
 **Verification.** `make hosttest` all passed, including the new `authz_test` (`src/common/rb_authz.h`, guards A1 to A5). Break-it: two mutants of the predicate (every key a dial; scrub never fires) each failed the test. `make fbkext`, `make plugin` (dev build, not handed out), `make kext` built. `kmutil libraries -p` on the plugin: rc 0, no unresolved.
 
 **Not run:** any load, boot, or sudo. No hardware test of the gate, the scrub, or the new teardown order. The iterator semantics (`OSCollectionIterator` on an `OSDictionary` yields keys) and the admin check under sudo are from the kernel SDK, not run.
+
+## 3bnd-ea (2026-12-20, second hardening pass on the plugin; built and hosttested, NOT loaded, no install, no reboot, no sudo, no MMIO; no display path changed)
+
+Second external review, covering the plugin's boot-time hooks. Each claim was checked against the source. Verdicts are in the commit message and the final report.
+
+**Changed (default boot):**
+- **Thread-call teardown without `thread_call_cancel_wait`.** That symbol is `com.apple.kpi.private` and was a load-refusal risk for both kexts (3bnd-dz open risk). Both kexts now allocate each call with a small gate (`rbgpu_callgate.h` in the plugin, `RBCallGate.h` in the fb kext, identical copies) as the thread-call argument, not the object. The callback enters the gate and gets the object only while the gate's target is set, and it holds an in-flight count across the work. Teardown clears the target (`OSCompareAndSwapPtr`), cancels the call, waits a bounded 2 s for callbacks inside (`IOSleep`), then frees the call only if `thread_call_free` accepts it (a refused call is leaked, never freed while running). The gate is never freed. Wrappers: `RBAMDFramebuffer::vblFiredGate`/`vblKickedGate` (fb), `drrThunk` (fb DRR), `RembrandtGPUPeer::postRegisterAction`/`refreshDiagAction` (plugin). The callback bodies (`vblFired`, `vblKicked`, `drrRun`, `handlePostRegister`, `performRefreshDiag`) are unchanged, so the hosttest that calls `vblFired` directly still exercises the same code.
+- **MTLK patch buffers per call.** `rbgpu_mtlk_place` and `rbgpu_mtlk_probe` used `static` 256-byte read buffers shared by every process's exec and newUserClient hooks; one process's bytes could be compared against another's find pattern. Both are stack locals now.
+- **Pid tables claimed atomically.** `g_mtlk2Pids` and `g_glcPids` were filled by check-then-increment, so two entries at the last slot could write one past the array. `rbgpu_pid_slot_take` is a compare-and-swap loop; the count cannot exceed the table.
+- **newUserClient hook.** The patchers act on `current_task()`'s map and read its dyld info, but the hook ignored `owningTask`. They now run only when `owningTask` is that task (or the task symbol is unsolved, which keeps the old path). Other tasks are counted in `mtlk2_uc_other`.
+- **Address-valued diagnostics are presence-only by default.** `mtlk_slide`, `mtlk_place` and `glc_base` (shared-cache slide and another process's image base, both user-band or small, so the kernel-band redaction did not catch them) publish 1 or 0 unless `-rbgpudbgptr` is set (`rbgpu_diag_set_addr`). Kernel-band values were already zeroed (3bnd-dz). No file under `tools/` reads these keys (grep).
+- **Trace buffers.** `rbgpu_dal_trace`, the aux2 trace and `rbgpu_dal_mark` re-read their cursor after the bounds check; a concurrent writer could push it past the buffer and the remaining size underflowed. Each writer now takes one local copy of the cursor and clamps the new length to the buffer.
+- **Fence dump.** `rbgpu_fencedump_2hy` read 12 dwords from a one-page mapping starting at `off_dw` (up to 1023). The loop stops at 1024.
+- **Logging wrappers.** `wrap_kprintf` and `wrap_iolog` passed an uninitialised buffer on a failed `vsnprintf`. The buffer is cleared, and a negative return passes an empty string.
+- **Ext list (`-rbgpuagdcext`).** `extRebuild` cleared `extBusy` before `extCapReply` read `extList`, so a concurrent rebuild could release the pointers mid-read. `extBusy` is now cleared by the caller after the reply is built.
+- **OTG frame delta.** `frames += now - prev` takes the delta in the counter's width (`& 0x00ffffff`). Normal steps are 0 or 1, so the measured refresh is unchanged; one bad read cannot overflow the mhz product.
+
+**Not changed, with reasons:**
+- MTLK/GLC patch on live pages and the caller-controlled dyld list: the fix needs a kernel-side check that the target is the file-backed, read-only GL driver image (no public KPI here), or a decision to make the patch default-off. This is a code-signing weakening for any process that opens an accelerator, and it is the user's call.
+- GLC pid table full: every later process is walked on each open (bounded at 4096 entries). Changing the policy changes which processes get the GL patch.
+- `g_mtlkLastMatch` is still a shared global. It feeds `mtlk_moved` and `mtlk2_moved` counters only; patch decisions use the local result.
+- `g_mtlkProbed` is a non-atomic flag: a race probes twice at worst.
+- `g_hw.ctx` is not cleared in `slot_internal_sw_exit`: any later `g_hw` caller would then make a null call. Needs a caller audit first.
+- `g_ext_pipe`, `g_vblp_fb`/`g_vbli_target`, `g_dlp_buf`, `g_fo_c`: real races, opt-in features. `g_rb_2xg_sched` (default-on) is the same class and is the next candidate for the gate pattern.
+- `rbgpu_acpi_vbios_3vb` offset 0x150: per-OS gate and kernel-band check already in place; no class-size check added.
+- Patch-site checks (`stop()`, the 6-byte stubs, `0xDEADCAFE`): boot-verified on this OS; changing them changes boot.
+- `vramrange` mapping bound: opt-in; the bound is BAR0 size, which the plugin does not hold.
+- `-rbgpuiop` name check: opt-in; a uid check needs a KPI not used here.
+- Pointer-raw claims not verified in this pass: `rbgpu_dmub_self_live`, `rbgpu_dls_dial` unretained, CGS callbacks under `IOSimpleLock`, `rbgpu_dal_rd64` frame walk, `hooked_IpiSetFwEntry`, `pm4`/`ch_count` indices, `RBSurfRes`/`RBSurfRec`/`RBFlipRaw` raw blobs.
+
+**Dial gate status.** Every dial handler in the report is reached only from `RembrandtGPUPeer::setProperties`, which refuses RB-prefixed keys without the administrator privilege (3bnd-dz). The "unprivileged" premise of the report's dial findings is therefore false since 3bnd-dz; what remains is listed above.
+
+**Kexts.** `kmutil libraries -p` before and after: `com.apple.kpi.private` `_thread_call_cancel_wait` removed from both kexts. Added public imports only: `IOMalloc`, `IOSleep` (kpi.iokit), `OSIncrementAtomic`, `OSDecrementAtomic`, `OSCompareAndSwapPtr` (kpi.libkern). Pre-existing and not changed: `_vm_protect` is `com.apple.kpi.unsupported` in the plugin (the MTLK and GLC patches use it).
+
+**Verification.** `make hosttest` all passed. `make fbkext`, `make plugin` rc 0, `kmutil libraries -p` rc 0 for both kexts, no unresolved. The plugin's warnings are sign-conversion and shadow notes on lines this pass did not touch. Break-it: none run. The gate and the trace clamps are kernel-only code, not in the host build; they need a live check.
+
+**Not run:** any load, boot, or sudo. The gate's teardown order and the bounded wait have not been exercised on hardware. The first live check is a load and an unload of the framebuffer kext with `-rbgpudal`, which is the user's decision.

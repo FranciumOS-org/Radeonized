@@ -23,6 +23,7 @@
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSCollection.h>
 #include <kern/task.h>
+#include "rbgpu_callgate.h"   /* 3bnd-dz: thread-call gate, public KPI only */
 #include <libkern/OSAtomic.h>   /* 3bnd-af: OSBitOrAtomic, OSBitAndAtomic */
 extern void rbgpu_pub_run(void);   /* 3bnd-af: kern_start.cpp, refresh thread */
 extern void rbgpu_pipe1_refresh(void);   /* 3bnd-dh: kern_start.cpp, -rbgpupipe1, refresh thread */
@@ -695,12 +696,15 @@ bool RembrandtGPUPeer::init(OSDictionary *dictionary) {
     }
 
     g_rbgpu_ptr_redact = checkKernelArgument("-rbgpudbgptr") ? 0 : 1;   /* 3bnd-dz */
-    postRegisterCall = thread_call_allocate(postRegisterAction, this);
+    /* 3bnd-dz: both calls take the gate, not the object (rbgpu_callgate.h). */
+    diagGate = rbCallGateNew(this);
+    postRegisterCall = diagGate ? thread_call_allocate(postRegisterAction, diagGate) : nullptr;
     /* 3bnd-dz: ONCE, so the refresh never runs on two threads at once. Without it a
      * re-enter while a run is in flight starts a second worker over the static snapshot. */
-    refreshDiagCall  = thread_call_allocate_with_options(refreshDiagAction, this,
-                                                         THREAD_CALL_PRIORITY_HIGH,
-                                                         THREAD_CALL_OPTIONS_ONCE);
+    refreshDiagCall  = diagGate ? thread_call_allocate_with_options(refreshDiagAction, diagGate,
+                                                                    THREAD_CALL_PRIORITY_HIGH,
+                                                                    THREAD_CALL_OPTIONS_ONCE)
+                                : nullptr;
 
     return postRegisterCall != nullptr && refreshDiagCall != nullptr;
 }
@@ -709,19 +713,16 @@ void RembrandtGPUPeer::free() {
     if (g_peer == this) {
         g_peer = nullptr;
     }
-    /* 3bnd-dz: cancel AND wait, then free. A callout can still be running on another CPU
-     * after a plain cancel, and it would then use freed memory. The wait is here, not
-     * in stop(): free() runs with no framework lock held. */
-    if (postRegisterCall) {
-        thread_call_cancel_wait(postRegisterCall);
-        while (!thread_call_free(postRegisterCall)) { thread_call_cancel_wait(postRegisterCall); }
-        postRegisterCall = nullptr;
-    }
-    if (refreshDiagCall) {
-        thread_call_cancel_wait(refreshDiagCall);
-        while (!thread_call_free(refreshDiagCall)) { thread_call_cancel_wait(refreshDiagCall); }
-        refreshDiagCall = nullptr;
-    }
+    /* 3bnd-dz: a callout can still be running on another CPU after a plain cancel. The gate
+     * stops new entries, and the bounded wait lets callouts already inside finish. The wait
+     * is here, not in stop(): free() runs with no framework lock held. */
+    /* 3bnd-dz: public KPI only. Disarm (gate target null, cancel pending), bounded wait for
+     * callouts already inside, then free the calls only if idle (a refused free is leaked). */
+    rbCallGateDisarm(diagGate, postRegisterCall);
+    rbCallGateDisarm(diagGate, refreshDiagCall);
+    rbCallGateWait(diagGate);
+    if (postRegisterCall) { (void)rbCallGateFreeCall(postRegisterCall); postRegisterCall = nullptr; }
+    if (refreshDiagCall)  { (void)rbCallGateFreeCall(refreshDiagCall);  refreshDiagCall = nullptr; }
     OSSafeReleaseNULL(symSpecialAMDKey);
     OSSafeReleaseNULL(accelerator);
     super::free();
@@ -1672,9 +1673,11 @@ void RembrandtGPUPeer::refreshDiagSoon() {
 }
 
 void RembrandtGPUPeer::refreshDiagAction(thread_call_param_t param0, thread_call_param_t param1) {
-    auto self = static_cast<RembrandtGPUPeer *>(param0);
+    auto g = static_cast<RbCallGate *>(param0);   /* 3bnd-dz: gate, see rbgpu_callgate.h */
+    auto self = static_cast<RembrandtGPUPeer *>(g ? rbCallGateEnter(g) : nullptr);
     if (self) {
         self->performRefreshDiag();
+        rbCallGateLeave(g);
     }
 }
 
@@ -4016,9 +4019,11 @@ void RembrandtGPUPeer::performRefreshDiag() {
 }
 
 void RembrandtGPUPeer::postRegisterAction(thread_call_param_t param0, thread_call_param_t param1) {
-    auto self = static_cast<RembrandtGPUPeer *>(param0);
+    auto g = static_cast<RbCallGate *>(param0);   /* 3bnd-dz: gate, see rbgpu_callgate.h */
+    auto self = static_cast<RembrandtGPUPeer *>(g ? rbCallGateEnter(g) : nullptr);
     if (self) {
         self->handlePostRegister();
+        rbCallGateLeave(g);
     }
 }
 

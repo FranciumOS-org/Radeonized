@@ -1,3 +1,4 @@
+#include <libkern/OSAtomic.h>   /* 3bnd-dz: OSCompareAndSwap for the pid tables */
 #include <Headers/plugin_start.hpp>
 #include <Headers/kern_api.hpp>
 #include <Headers/kern_util.hpp>
@@ -484,6 +485,32 @@ static inline const char *getCallerTag(mach_vm_address_t ret_addr) {
     return nullptr;
 }
 
+/* 3bnd-dz: an address-valued diag (a shared-cache slide, another process's image base) is
+ * published as presence only, unless -rbgpudbgptr is set. The peer's publisher already zeroes
+ * kernel-band values; these are user-band or slide values it cannot tell apart. */
+static bool rbgpu_ptr_dbg_on(void) {
+    static volatile int s = -1;
+    if (s < 0) { s = checkKernelArgument("-rbgpudbgptr") ? 1 : 0; }
+    return s == 1;
+}
+static void rbgpu_diag_set_addr(const char *key, uint64_t v) {
+    rbgpu_diag_set_num(key, rbgpu_ptr_dbg_on() ? v : (v ? 1u : 0u));
+}
+
+/* 3bnd-dz: claim the next slot of a pid table. A compare-and-swap, not a check and then an
+ * increment: two processes entering together could both pass the check at the last slot. */
+static bool rbgpu_pid_slot_take(volatile int *count, int cap, int *slot) {
+    for (;;) {
+        const int n = *count;
+        if (n >= cap) { return false; }
+        if (OSCompareAndSwap(static_cast<UInt32>(n), static_cast<UInt32>(n + 1),
+                             reinterpret_cast<volatile UInt32 *>(count))) {
+            *slot = n;
+            return true;
+        }
+    }
+}
+
 static void wrap_kprintf(const char *fmt, ...) {
     void *ret_addr = __builtin_return_address(0);
     const char *tag = getCallerTag(reinterpret_cast<mach_vm_address_t>(ret_addr));
@@ -493,7 +520,8 @@ static void wrap_kprintf(const char *fmt, ...) {
         rbgpu_log_captured_va(tag, fmt, va, orig_kprintf);
     } else if (orig_kprintf) {
         char buf[256];
-        vsnprintf(buf, sizeof(buf), fmt, va);
+        buf[0] = '\0';   /* 3bnd-dz: a failed format must not pass stack bytes on */
+        if (vsnprintf(buf, sizeof(buf), fmt, va) < 0) { buf[0] = '\0'; }
         orig_kprintf("%s", buf);
     }
     va_end(va);
@@ -508,7 +536,8 @@ static void wrap_iolog(const char *fmt, ...) {
         rbgpu_log_captured_va(tag, fmt, va, orig_iolog);
     } else if (orig_iolog) {
         char buf[256];
-        vsnprintf(buf, sizeof(buf), fmt, va);
+        buf[0] = '\0';   /* 3bnd-dz: as wrap_kprintf */
+        if (vsnprintf(buf, sizeof(buf), fmt, va) < 0) { buf[0] = '\0'; }
         orig_iolog("%s", buf);
     }
     va_end(va);
@@ -7785,7 +7814,7 @@ static bool rbgpu_mtlk_place(vm_map_t map, mach_vm_address_t place,
                              const char *kWrite, const char *kVerify,
                              bool report) {
 #define RB_MTLK_SET(k, v) do { if (report) rbgpu_diag_set_num((k), (v)); } while (0)
-    static uint8_t buf[RBGPU_MTL_MAXLEN];
+    uint8_t buf[RBGPU_MTL_MAXLEN];   /* 3bnd-dz: per call; two processes share no bytes */
     if (len > sizeof(buf)) {
         return false;
     }
@@ -7858,7 +7887,7 @@ static int wrap_rbMtlkSharedRegionSlide(uint32_t slide, uint64_t a, uint64_t b,
 // matters about the addresses: are the expected bytes at unslid + slide?
 static void rbgpu_mtlk_probe(task_t task) {
     g_mtlkProbed = true;
-    rbgpu_diag_set_num("mtlk_slide", g_mtlkSlide);
+    rbgpu_diag_set_addr("mtlk_slide", g_mtlkSlide);
 
     if (!g_mtlkGetTaskMap || !g_mtlkVmMapReadUser) {
         rbgpu_diag_set_num("mtlk_probe_read", 0xFFFF);
@@ -7879,9 +7908,9 @@ static void rbgpu_mtlk_probe(task_t task) {
     const size_t clen = g_mtlRow->cave_len;
     mach_vm_address_t place =
         (g_mtlRow->cave_vm - g_mtlRow->cave_anchor) + g_mtlkSlide;
-    rbgpu_diag_set_num("mtlk_place", place);
+    rbgpu_diag_set_addr("mtlk_place", place);
 
-    static uint8_t pbuf[RBGPU_MTL_MAXLEN];
+    uint8_t pbuf[RBGPU_MTL_MAXLEN];   /* 3bnd-dz: per call */
     kern_return_t r = g_mtlkVmMapReadUser(map, place, pbuf, clen);
     rbgpu_diag_set_num("mtlk_probe_read", static_cast<uint64_t>(r));
     if (r != KERN_SUCCESS) {
@@ -8045,7 +8074,7 @@ static void rbgpu_mtlk_on_exec(task_t task) {
         g_mtlkReportBudget--;
         rbgpu_diag_set_str("mtlk_self", selfname);
         rbgpu_diag_set_str("mtlk_task", taskname);
-        rbgpu_diag_set_num("mtlk_slide", g_mtlkSlide);
+        rbgpu_diag_set_addr("mtlk_slide", g_mtlkSlide);
     }
 
     if (!g_mtlkSlideSeen || !g_mtlkGetTaskMap || !g_mtlkVmMapReadUser || !g_mtlkVmMapWriteUser) {
@@ -8089,7 +8118,7 @@ static void rbgpu_mtlk_on_exec(task_t task) {
         (g_mtlRow->cave_vm - g_mtlRow->cave_anchor) + g_mtlkSlide;
     mach_vm_address_t fnPlace = g_mtlRow->fn_vm + g_mtlkSlide;
     if (report) {
-        rbgpu_diag_set_num("mtlk_place", cavePlace);
+        rbgpu_diag_set_addr("mtlk_place", cavePlace);
     }
 
     bool caveOk = rbgpu_mtlk_place(map, cavePlace,
@@ -8305,8 +8334,9 @@ static void rbgpu_mtlk_try_late(void) {
     // recording rather than evicting: a forgotten pid would be re-patched on
     // every surface, and place() would answer "already placed" (isRepl) every
     // time - correct, but a read and a memcmp per surface forever.
-    if (g_mtlk2NPids < (int)arrsize(g_mtlk2Pids)) {
-        g_mtlk2Pids[g_mtlk2NPids++] = pid;
+    int slot2 = -1;
+    if (rbgpu_pid_slot_take(&g_mtlk2NPids, (int)arrsize(g_mtlk2Pids), &slot2)) {
+        g_mtlk2Pids[slot2] = pid;   /* 3bnd-dz: slot claimed atomically */
     }
     g_mtlk2LastPid = pid;
 
@@ -8549,9 +8579,8 @@ static void rbgpu_glc_try(void)
     if (slot >= 0) {
         if (g_glcTries[slot] >= 4) { return; }
         g_glcTries[slot]++;
-    } else if (g_glcNPids < (int)arrsize(g_glcPids)) {
-        slot = g_glcNPids++;
-        g_glcPids[slot] = pid;
+    } else if (rbgpu_pid_slot_take(&g_glcNPids, (int)arrsize(g_glcPids), &slot)) {
+        g_glcPids[slot] = pid;      /* 3bnd-dz: slot claimed atomically */
         g_glcTries[slot] = 1;
     }
 
@@ -8569,7 +8598,7 @@ static void rbgpu_glc_try(void)
     }
     g_glcFound++;
     rbgpu_diag_set_num("glc_found", g_glcFound);
-    rbgpu_diag_set_num("glc_base", base);
+    rbgpu_diag_set_addr("glc_base", base);
 
     const bool report = g_glcPatched == 0 && g_glcFailed < 8;
     mach_vm_address_t cavePlace = base + RB_GLCAVE_CAVE_OFF - RB_GLCAVE_ANCHOR;
@@ -9954,12 +9983,15 @@ static void rbgpu_dal_trace(char kind, uint32_t reg, uint32_t val) {
         return;                       // full; the counters still total
     char *buf = g_dal_tr[idx];
     uint32_t *len = &g_dal_tr_len[idx];
-    if (*len >= sizeof(g_dal_tr[0]) - 1)
+    const uint32_t cur = *len;   /* 3bnd-dz: one read; another writer may move *len */
+    if (cur >= sizeof(g_dal_tr[0]) - 1)
         return;
-    int n = snprintf(buf + *len, sizeof(g_dal_tr[0]) - *len, "%c%x=%x ",
+    int n = snprintf(buf + cur, sizeof(g_dal_tr[0]) - cur, "%c%x=%x ",
                      kind, reg, val);
-    if (n > 0)
-        *len += static_cast<uint32_t>(n);
+    if (n > 0) {
+        const uint32_t room = static_cast<uint32_t>(sizeof(g_dal_tr[0]) - 1 - cur);
+        *len = cur + (static_cast<uint32_t>(n) < room ? static_cast<uint32_t>(n) : room);
+    }
     g_dal_tr_n++;
     char key[16];
     snprintf(key, sizeof(key), "dal_tr%u", idx);
@@ -10231,14 +10263,16 @@ static void rbgpu_daw_note_rvr(uint32_t reg, uint32_t val) {
             g_dal_aux2_tr_log++;
             rbgpu_log("3daw: AUX2 read reg %#x = %#x", dw, val);
         }
+        const uint32_t cur2 = g_dal_aux2_tr_len;   /* 3bnd-dz: one read, clamped below */
         if (dw != 0x544au && g_dal_aux2_tr_n < 16u &&
-            g_dal_aux2_tr_len + 20u < sizeof(g_dal_aux2_tr)) {
+            cur2 + 20u < sizeof(g_dal_aux2_tr)) {
             const char tag = (dw == 0x544cu) ? 'S' : 'D';
-            const int n = snprintf(g_dal_aux2_tr + g_dal_aux2_tr_len,
-                                   sizeof(g_dal_aux2_tr) - g_dal_aux2_tr_len,
+            const int n = snprintf(g_dal_aux2_tr + cur2,
+                                   sizeof(g_dal_aux2_tr) - cur2,
                                    "%c=%x ", tag, val);
             if (n > 0) {
-                g_dal_aux2_tr_len += static_cast<uint32_t>(n);
+                const uint32_t room2 = static_cast<uint32_t>(sizeof(g_dal_aux2_tr) - 1 - cur2);
+                g_dal_aux2_tr_len = cur2 + (static_cast<uint32_t>(n) < room2 ? static_cast<uint32_t>(n) : room2);
                 g_dal_aux2_tr_n++;
                 rbgpu_diag_set_str("dal_aux2_tr", g_dal_aux2_tr);
             }
@@ -13589,9 +13623,10 @@ static uint32_t g_dal_trail_cap = 0;
 static void rbgpu_dal_mark(uint32_t mark) {
     char one[8];
     const int n = snprintf(one, sizeof(one), "%u ", mark);
-    if (n > 0 && g_dal_trail_len + (size_t)n + 1 < sizeof(g_dal_trail)) {
-        memcpy(g_dal_trail + g_dal_trail_len, one, (size_t)n);
-        g_dal_trail_len += (size_t)n;
+    const size_t cur = g_dal_trail_len;   /* 3bnd-dz: one read, so the check and the copy agree */
+    if (n > 0 && cur + (size_t)n + 1 < sizeof(g_dal_trail)) {
+        memcpy(g_dal_trail + cur, one, (size_t)n);
+        g_dal_trail_len = cur + (size_t)n;
         g_dal_trail[g_dal_trail_len] = '\0';
     } else {
         g_dal_trail_cap = 1;   /* reported, never silently truncated */
@@ -24461,15 +24496,23 @@ void (*g_rb_enableAccelerator_2hg)(void *) = nullptr;
 // routed anywhere else in this plugin.
 static IOReturn (*orig_newuc_2xu)(void *, task_t, void *, uint32_t, void **) = nullptr;
 
+static uint64_t g_mtlk2UCOther = 0;   /* 3bnd-dz: newUserClient calls for another task */
+
 static IOReturn hooked_newuc_2xu(void *self, task_t owningTask, void *sid,
                                  uint32_t type, void **handler) {
     g_mtlk2UCCalls++;
     rbgpu_diag_set_num("mtlk2_uc", g_mtlk2UCCalls);
     // BEFORE the original: the point of this hook is to be ahead of anything
     // the new user client does.
-    rbgpu_mtlk_try_late();
-    // 3gl-d: the OpenGL half, same context, same reason to be early.
-    rbgpu_glc_try();
+    // 3bnd-dz: both patchers work on current_task()'s map, so they run only when that is
+    // the task being given the client. In every ordinary open it is; any other is skipped.
+    if (!g_glcCurrentTask || owningTask == g_glcCurrentTask()) {
+        rbgpu_mtlk_try_late();
+        // 3gl-d: the OpenGL half, same context, same reason to be early.
+        rbgpu_glc_try();
+    } else {
+        rbgpu_diag_set_num("mtlk2_uc_other", ++g_mtlk2UCOther);
+    }
     return orig_newuc_2xu ? orig_newuc_2xu(self, owningTask, sid, type, handler)
                           : kIOReturnUnsupported;
 }
@@ -25504,7 +25547,7 @@ static void rbgpu_fencedump_2hy(uint64_t ring_pa) {
     n = (w > 0) ? static_cast<size_t>(w) : 0;
 
     int found = 0, anynz = 0;
-    for (unsigned i = 0; i < 12; i++) {
+    for (unsigned i = 0; i < 12 && off_dw + i < 1024u; i++) {   /* 3bnd-dz: one page only */
         uint32_t v = dw[off_dw + i];
         if (v) anynz = 1;
         if (g_rb_2hy_seq != 0 && v == static_cast<uint32_t>(g_rb_2hy_seq)) found = 1;

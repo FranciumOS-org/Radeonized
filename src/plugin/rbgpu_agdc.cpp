@@ -372,7 +372,8 @@ bool extRebuild() {
     rbgpu_diag_set_num("agdc_ext_overflow",overflow ? 1u : 0u);
     extListed=1u+extN;
     rbgpu_diag_set_num("agdc_ext_count",extListed);
-    extBusy=0;
+    /* 3bnd-dz: extBusy stays set on success. The caller reads extList and then clears it,
+     * so a concurrent rebuild cannot release the pointers mid-read. */
     return true;
 }
 
@@ -384,6 +385,7 @@ int extCapReply(void *out,unsigned long *outSize) {
     const int r=rb_agdc_capability_ext(out,outSize ? *outSize : 0,
         reinterpret_cast<uint64_t>(pci),reinterpret_cast<uint64_t>(framebuffer),
         extList,n);
+    if (built) extBusy=0;   /* 3bnd-dz: released only after the list has been read */
     return r<0 ? RB_AGDC_BAD_ARGUMENT : 0;
 }
 

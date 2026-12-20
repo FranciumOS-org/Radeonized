@@ -49,6 +49,7 @@
 
 extern "C" {
 #include "rb_drr.h"
+#include "RBCallGate.h"   /* 3bnd-dz */
 }
 
 /* Same BAR5 map and same segment base the backlight proved with
@@ -211,10 +212,14 @@ void RBAMDFramebuffer::drrRun(void)
     if (drrRefuse == 0u) { drrDone = true; }
 }
 
+/* 3bnd-dz: the argument is the gate; the object comes out of it only while it is live. */
 static void drrThunk(thread_call_param_t p0, thread_call_param_t)
 {
-    RBAMDFramebuffer *fb = static_cast<RBAMDFramebuffer *>(p0);
-    if (fb) { fb->drrRun(); }
+    RbCallGate *g = static_cast<RbCallGate *>(p0);
+    RBAMDFramebuffer *fb = static_cast<RBAMDFramebuffer *>(rbCallGateEnter(g));
+    if (!fb) { return; }
+    fb->drrRun();
+    rbCallGateLeave(g);
 }
 
 void RBAMDFramebuffer::drrReset(void)
@@ -273,7 +278,8 @@ bool RBAMDFramebuffer::drrSetup(void)
      * than discovering it in the callout. */
     if (!blReady || !blRegs) { drrRefuse = DRR_REFUSE_NO_MAP; return false; }
 
-    drrCall = thread_call_allocate(drrThunk, this);
+    drrGate = rbCallGateNew(this);      /* 3bnd-dz */
+    drrCall = drrGate ? thread_call_allocate(drrThunk, drrGate) : nullptr;
     if (!drrCall) { drrRefuse = DRR_REFUSE_NO_BASE; return false; }
 
     uint64_t deadline = 0;
@@ -290,7 +296,8 @@ void RBAMDFramebuffer::drrTeardown(void)
     /* 3bnd-dz: drrRun re-arms only while drrArmed, so clear it first and then wait for
      * any run in flight. A plain cancel could return with drrRun still running. */
     drrArmed = false;
-    thread_call_cancel_wait(drrCall);
+    rbCallGateDisarm(drrGate, drrCall);     /* 3bnd-dz: no new run, cancel pending */
+    rbCallGateWait(drrGate);                /* bounded wait for a run in flight */
 
     /* Rule 37, asked of a half-finished experiment: if step 1 had written the
      * timing and step 2 had not yet put it back, cancelling the callout would
@@ -306,8 +313,6 @@ void RBAMDFramebuffer::drrTeardown(void)
         drrStep = 3u;
     }
 
-    while (!thread_call_free(drrCall)) {     /* 3bnd-dz: refused while pending */
-        thread_call_cancel_wait(drrCall);
-    }
+    rbCallGateFreeCall(drrCall);            /* 3bnd-dz: false = still running, leaked */
     drrCall = nullptr;
 }
