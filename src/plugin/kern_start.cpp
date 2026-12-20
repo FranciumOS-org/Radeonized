@@ -60,6 +60,7 @@
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_pipelog.h" /* 3bnd-cu: -rbgpudalbind, which framebuffer is framebufferIndex N (recording only) */
+#include "rb_txlog.h"   /* 3bnd-db: -rbgputxlog, per-transaction step recorder (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
@@ -12198,6 +12199,207 @@ static void rbgpu_pipelog_apply(KernelPatcher &patcher, size_t id,
               (why == RB_PIPELOG_WHY_OK) ? "ARMED" : "FAILED", why);
 }
 
+/* 3bnd-db: -rbgputxlog, the per-transaction step recorder (src/common/rb_txlog.h).
+ * RECORDING ONLY. Four routes on the AMD display pipe (25G342): submitTransaction,
+ * performTransaction, executeTransaction and isTransactionComplete. Each hook reads its
+ * own arguments and two pipe fields (pointer-checked), calls the original with the same
+ * arguments and returns its value unchanged. A hook never calls a virtual gate (those
+ * may have side effects), so the gate values are not recorded; the exec return code
+ * and the completion bool are. Staging only: rb_txlog_enter/leave, rbgpu_log (staged)
+ * and rbgpu_pub_request. The refresh thread (rbgpu_txlog_publish) writes the blob
+ * RBTxLog, the txlog_* diag keys and, when the last state moved, one NVRAM note
+ * rbgpu-txlog (rule 10: the note is what a hard reset leaves behind). g_tx is updated
+ * without a lock (no lock under a hook); a lost increment is possible and is a count,
+ * not a result. */
+typedef IOReturn (*t_txSub)(void *self, void *txn);
+typedef IOReturn (*t_txExec)(void *self, void *txn, bool flag);
+typedef bool (*t_txCmp)(void *self, void *txn);
+
+static t_txSub    orig_tx_submit  = nullptr;
+static t_txSub    orig_tx_perform = nullptr;
+static t_txExec   orig_tx_exec    = nullptr;
+static t_txCmp    orig_tx_cmp     = nullptr;
+static rb_txlog_t g_tx;                        /* rb_txlog_init sets it at apply time */
+static const char *const kTxStep[RB_TXLOG_STEPS] = { "submit", "perform", "exec", "cmp" };
+
+/* Pointer-checked reads only: the txn ID, the pipe's current txn and fbIdx. */
+static void rbgpu_txlog_read(void *self, void *txn, int *idOk, uint32_t *id,
+                             uint32_t *extra, uint32_t *fbix) {
+    *idOk = 0;
+    *id = RB_TXLOG_ID_NONE;
+    *extra = 0u;
+    *fbix = RB_TXLOG_ID_NONE;
+    if (rb_txlog_ptr_ok(reinterpret_cast<uint64_t>(txn), RB_FBSTUBS_HEAP_FLOOR)) {
+        *id = *reinterpret_cast<const uint32_t *>(reinterpret_cast<const uint8_t *>(txn) + RB_TXLOG_OFF_TXN_ID);
+        *idOk = 1;
+    }
+    if (rb_txlog_ptr_ok(reinterpret_cast<uint64_t>(self), RB_FBSTUBS_HEAP_FLOOR)) {
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(self);
+        const uint64_t cur = *reinterpret_cast<const uint64_t *>(p + RB_TXLOG_OFF_PIPE_CUR);
+        *fbix = *reinterpret_cast<const uint32_t *>(p + RB_TXLOG_OFF_PIPE_FBIX);
+        *extra |= RB_TXLOG_F_PIPE | rb_txlog_cur_flag(reinterpret_cast<uint64_t>(txn), cur);
+    }
+}
+
+static void rbgpu_txlog_enter_note(uint32_t step, int idOk, uint32_t id, uint32_t extra,
+                                   uint32_t fbix) {
+    const uint32_t seen = rb_txlog_enter(&g_tx, step, idOk, id, extra);
+    if (rb_txlog_want_line(&g_tx, step, seen, 0, 0u)) {
+        rbgpu_log("3bnd-db: %s in txn=%u fbix=%u flags=0x%x (#%u)", kTxStep[step], id, fbix,
+                  extra, seen);
+        rbgpu_pub_request(RB_TXLOG_PUB_BIT);
+    } else if ((seen & 63u) == 0u) {
+        rbgpu_pub_request(RB_TXLOG_PUB_BIT);   /* counts, periodically */
+    }
+}
+
+static void rbgpu_txlog_leave_note(uint32_t step, int idOk, uint32_t id, uint32_t fbix,
+                                   uint32_t ret) {
+    const uint32_t seen = rb_txlog_leave(&g_tx, step, idOk, id, ret);
+    if (rb_txlog_want_line(&g_tx, step, seen, 1, ret)) {
+        rbgpu_log("3bnd-db: %s out txn=%u fbix=%u ret=0x%08x cls=%u (#%u)", kTxStep[step], id,
+                  fbix, ret, rb_txlog_exec_class(ret), seen);
+        rbgpu_pub_request(RB_TXLOG_PUB_BIT);
+    } else if ((seen & 63u) == 0u) {
+        rbgpu_pub_request(RB_TXLOG_PUB_BIT);
+    }
+}
+
+static IOReturn hooked_tx_submit(void *self, void *txn) {
+    int idOk;
+    uint32_t id, extra, fbix;
+    rbgpu_txlog_read(self, txn, &idOk, &id, &extra, &fbix);
+    rbgpu_txlog_enter_note(RB_TXLOG_SUBMIT, idOk, id, extra, fbix);
+    const IOReturn ret = orig_tx_submit(self, txn);
+    rbgpu_txlog_leave_note(RB_TXLOG_SUBMIT, idOk, id, fbix, static_cast<uint32_t>(ret));
+    return ret;
+}
+
+static IOReturn hooked_tx_perform(void *self, void *txn) {
+    int idOk;
+    uint32_t id, extra, fbix;
+    rbgpu_txlog_read(self, txn, &idOk, &id, &extra, &fbix);
+    rbgpu_txlog_enter_note(RB_TXLOG_PERFORM, idOk, id, extra, fbix);
+    const IOReturn ret = orig_tx_perform(self, txn);
+    rbgpu_txlog_leave_note(RB_TXLOG_PERFORM, idOk, id, fbix, static_cast<uint32_t>(ret));
+    return ret;
+}
+
+static IOReturn hooked_tx_exec(void *self, void *txn, bool flag) {
+    int idOk;
+    uint32_t id, extra, fbix;
+    rbgpu_txlog_read(self, txn, &idOk, &id, &extra, &fbix);
+    if (flag)
+        extra |= RB_TXLOG_F_FLAG;
+    rbgpu_txlog_enter_note(RB_TXLOG_EXEC, idOk, id, extra, fbix);
+    const IOReturn ret = orig_tx_exec(self, txn, flag);
+    rbgpu_txlog_leave_note(RB_TXLOG_EXEC, idOk, id, fbix, static_cast<uint32_t>(ret));
+    return ret;
+}
+
+static bool hooked_tx_cmp(void *self, void *txn) {
+    int idOk;
+    uint32_t id, extra, fbix;
+    rbgpu_txlog_read(self, txn, &idOk, &id, &extra, &fbix);
+    rbgpu_txlog_enter_note(RB_TXLOG_CMP, idOk, id, extra, fbix);
+    const bool ret = orig_tx_cmp(self, txn);
+    rbgpu_txlog_leave_note(RB_TXLOG_CMP, idOk, id, fbix, ret ? 1u : 0u);
+    return ret;
+}
+
+/* The refresh thread's publisher: the blob, the counters, and one NVRAM note when the
+ * last state moved (rb_txlog_note_due: unchanged while a stall repeats). */
+static void rbgpu_txlog_publish(void) {
+    rbgpu_publish_blob("RBTxLog", &g_tx, static_cast<uint32_t>(sizeof(g_tx)));
+    rbgpu_diag_set_num("txlog_armed",    g_tx.armed);
+    rbgpu_diag_set_num("txlog_why",      g_tx.why);
+    rbgpu_diag_set_num("txlog_sub",      g_tx.total[RB_TXLOG_SUBMIT]);
+    rbgpu_diag_set_num("txlog_perf",     g_tx.total[RB_TXLOG_PERFORM]);
+    rbgpu_diag_set_num("txlog_exec",     g_tx.total[RB_TXLOG_EXEC]);
+    rbgpu_diag_set_num("txlog_cmp",      g_tx.total[RB_TXLOG_CMP]);
+    rbgpu_diag_set_num("txlog_exec_out", g_tx.out[RB_TXLOG_EXEC]);
+    rbgpu_diag_set_num("txlog_cmp_out",  g_tx.out[RB_TXLOG_CMP]);
+    rbgpu_diag_set_num("txlog_exec_cls", g_tx.last_exec_cls);
+    rbgpu_diag_set_num("txlog_exec_ret", g_tx.last_exec_ret);
+    rbgpu_diag_set_num("txlog_cmp_ret",  g_tx.last_cmp_ret);
+    rbgpu_diag_set_num("txlog_lines",    g_tx.lines);
+    rbgpu_diag_set_num("txlog_drop",     g_tx.lines_dropped);
+    if (rb_txlog_note_due(&g_tx)) {
+        char note[300];
+        snprintf(note, sizeof(note),
+                 "id=%u s=%u p=%u e=%u c=%u eo=%u co=%u x=%u:%08x m=%u n=%u",
+                 g_tx.last_id, g_tx.total[RB_TXLOG_SUBMIT], g_tx.total[RB_TXLOG_PERFORM],
+                 g_tx.total[RB_TXLOG_EXEC], g_tx.total[RB_TXLOG_CMP],
+                 g_tx.out[RB_TXLOG_EXEC], g_tx.out[RB_TXLOG_CMP],
+                 g_tx.last_exec_cls, g_tx.last_exec_ret, g_tx.last_cmp_ret, g_tx.lines);
+        rbgpu_nvram_note("rbgpu-txlog", note);
+        rb_txlog_note_done(&g_tx, 1);      /* rbgpu_nvram_note returns no status */
+    }
+}
+
+/* Route the four AMD pipe functions (one RouteRequest each, one routeMultiple call).
+ * Armed only by -rbgputxlog and never on a stock boot. Each symbol is solved here (rule
+ * 4), and its first five bytes are checked before the route (rule 2). A refusal is a
+ * code, published as txlog_why. Called from processX6000, ahead of the Trap 3 guard
+ * return, so it runs on every boot that loads the X6000 kext. */
+__attribute__((noinline))
+static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
+                              mach_vm_address_t address, size_t size) {
+    static const char *const kSub =
+        "__ZN34AMDRadeonX6000_AMDAccelDisplayPipe17submitTransactionEP30IOAccelDisplayPipeTransaction2";
+    static const char *const kPerf =
+        "__ZN34AMDRadeonX6000_AMDAccelDisplayPipe18performTransactionEP30IOAccelDisplayPipeTransaction2";
+    static const char *const kExec =
+        "__ZN34AMDRadeonX6000_AMDAccelDisplayPipe18executeTransactionEP30IOAccelDisplayPipeTransaction2b";
+    static const char *const kCmp =
+        "__ZN34AMDRadeonX6000_AMDAccelDisplayPipe21isTransactionCompleteEP30IOAccelDisplayPipeTransaction2";
+    const char *const names[RB_TXLOG_STEPS] = { kSub, kPerf, kExec, kCmp };
+    const uint32_t arm = rb_txlog_armed(checkKernelArgument("-rbgputxlog") ? 1 : 0,
+                                        rbgpu_stock() ? 1 : 0);
+    rb_txlog_init(&g_tx, arm, 0u, arm ? RB_TXLOG_WHY_REFUSED : RB_TXLOG_WHY_DISARMED);
+    rbgpu_diag_set_num("txlog_armed", arm);
+    rbgpu_diag_set_num("txlog_routed", 0);
+    rbgpu_diag_set_num("txlog_why", g_tx.why);
+    if (!arm) {
+        rbgpu_log("3bnd-db: AMD pipe transaction recorder NOT armed (needs -rbgputxlog, not stock)");
+        return;
+    }
+
+    uint32_t why = RB_TXLOG_WHY_REFUSED;
+    bool ok = true;
+    for (uint32_t k = 0u; k < RB_TXLOG_STEPS && ok; k++) {
+        const mach_vm_address_t fn = patcher.solveSymbol(id, names[k], address, size);
+        if (!fn) {
+            patcher.clearError();
+            ok = false;
+        } else if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn)) ||
+                   !rb_txlog_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)),
+                                         RB_TXLOG_PRO_N)) {
+            ok = false;
+        }
+    }
+    if (ok) {
+        KernelPatcher::RouteRequest reqs[RB_TXLOG_STEPS] = {
+            KernelPatcher::RouteRequest(kSub,  hooked_tx_submit,  orig_tx_submit),
+            KernelPatcher::RouteRequest(kPerf, hooked_tx_perform, orig_tx_perform),
+            KernelPatcher::RouteRequest(kExec, hooked_tx_exec,    orig_tx_exec),
+            KernelPatcher::RouteRequest(kCmp,  hooked_tx_cmp,     orig_tx_cmp),
+        };
+        if (patcher.routeMultiple(id, reqs, RB_TXLOG_STEPS, address, size)) {
+            why = RB_TXLOG_WHY_OK;
+        } else {
+            patcher.clearError();
+            why = RB_TXLOG_WHY_ROUTE;
+        }
+    }
+    g_tx.routed = (why == RB_TXLOG_WHY_OK) ? 1u : 0u;
+    g_tx.why = why;
+    rbgpu_diag_set_num("txlog_routed", g_tx.routed);
+    rbgpu_diag_set_num("txlog_why", why);
+    rbgpu_log("3bnd-db: AMD pipe transaction recorder %s (why %u)",
+              (why == RB_TXLOG_WHY_OK) ? "ARMED" : "FAILED", why);
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
@@ -12213,6 +12415,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RBGPU_PUB_FLIPRAW))   rbgpu_flipraw_publish();    /* 3bnd-cb */
     if (want & (1u << RB_WR_PUB_BIT))       rbgpu_wrangler_publish();    /* 3bnd-ck */
     if (want & (1u << RB_PIPELOG_PUB_BIT))  rbgpu_pipelog_publish();     /* 3bnd-cu */
+    if (want & (1u << RB_TXLOG_PUB_BIT))    rbgpu_txlog_publish();       /* 3bnd-db */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -22215,6 +22418,10 @@ void RGPU::processX6000(KernelPatcher &patcher, size_t id, mach_vm_address_t add
     // function because processX6000's frame is already near the 1024-byte
     // limit and a RouteRequest is large.
     rbgpu_arm_flip_probe_2pe(patcher, id, address, size);
+
+    // 3bnd-db: the AMD pipe transaction recorder (-rbgputxlog). Its own function
+    // for the same frame-size reason; ahead of the guard return, like the probe.
+    rbgpu_txlog_apply(patcher, id, address, size);
 
     if (noTrap3Guard) {
         return;

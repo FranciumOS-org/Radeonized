@@ -91,6 +91,7 @@ int vramdump_tests(void);    /* 3bnd-bz */
 int flipraw_tests(void);     /* 3bnd-cb */
 int wrangler_tests(void);     /* 3bnd-ck */
 int pipelog_tests(void);     /* 3bnd-cu */
+int txlog_tests(void);       /* 3bnd-db */
 int dalsolo_tests(void);     /* 3bnd-cw */
 int agdcext_tests(void);     /* 3bnd-cq */
 int dlpref_tests(void);      /* 3dlp */
@@ -990,6 +991,7 @@ int main(int argc, char **argv)
     failures += flipraw_tests();      /* 3bnd-cb */
     failures += wrangler_tests();     /* 3bnd-ck */
     failures += pipelog_tests();      /* 3bnd-cu */
+    failures += txlog_tests();        /* 3bnd-db */
     failures += dalsolo_tests();     /* 3bnd-cw */
     failures += agdcext_tests();      /* 3bnd-cq */
     failures += dlpref_tests();       /* 3dlp */

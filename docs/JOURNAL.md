@@ -77266,3 +77266,153 @@ Safe-to-try order: (a) first. It needs no kext change. (b) only after the user a
 - Whether the DAL writes OTG1 interrupt enables at all (needs a per-address write log, a code change).
 - Flip programming on pipe 1: whether `getDisplayPipeTransactionFlip` writes HUBP1 under the MSI-only configuration.
 - `2xe` (desktop at one frame per ten seconds when retire stops) is the consequence if the panel's VBL-driven retire goes quiet; `rb_retire.h` already demotes the timer to a watchdog on that rule. Relevant only as the existing pattern for option (b).
+
+## 3bnd-db — which step of a pipe transaction is reached, and what the completion checks return: static reading and -rbgputxlog recorder (2026-12-19, built, not booted)
+
+No load, no sudo, no reboot. Read: `logs/hang-3bnd-cz/log.txt`, the journal entries 3bnd-ct, cs, cz, da, cu,
+`IOAcceleratorFamily2` and `AMDRadeonX6000` extracted from `SystemKernelExtensions.kc` (kc_extract to the
+scratchpad; AMD UUID 1540D089-EE2D-3339-B5A8-2024F9E38581 matches `build/re`, offsets are 25G342). Labels:
+MEASURED = read from a file, log, header or disassembly here; CODE = read in source; GUESS = inference.
+
+### Task 1: the code path (MEASURED disassembly unless marked)
+
+Local getters inside IOAcceleratorFamily2 (not exported, so `nm` has no name): `0x14baf0fa` = pipe+0x284 (fbIdx);
+`0x14baf120` = pipe+0x98 (the framebuffer the pipe is bound to); `0x14bb256a` = txn+0x54 (txn ID);
+`0x14bb2574` / `0x14bb257e` = txn+0x48 (dirty bits) / txn+0x50 (options).
+
+- **Base `IOAccelDisplayPipe::isTransactionComplete` (0x14bb2dac)**: `txn.ID < current.ID`, current = pipe+0x248,
+  else pipe+0x250. Not what AMD runs for this case.
+- **AMD `isTransactionComplete` (0xbdd1cdc)**, the three gates in order:
+  1. `(pipe+0x328)->vt[0x2a0]()` false -> complete (returns 1).
+  2. `(pipe+0x330)->vt[0x190](fbIdx)` false -> returns 0 (no framebuffer call).
+  3. txn == pipe+0x248 (current): `fb->vt[0xa30](fb, 'amtr', &buf) == 0` -> complete. A non-current txn is
+     handed to a global's `vt[0x8c0](pipe, txn)` instead (CODE; global at AMD VA 0xbf1e1b0, `__DATA __const`,
+     not resolved).
+- **Base `submitTransaction` (0x14bb218c)** is a stub: returns txn+0x58 if non-zero, else `0xe0014042`. So
+  `submittedReturn 0xe0014042` (3bnd-cz) is the base default for "no status recorded", not a rejection. Confirms 3bnd-ct.
+- **Base `performTransaction` (0x14bb2da0)** returns `0xe00002c7` (unsupported). The AMD override is the one used.
+- **Base `transaction_queue` (0x14bb01aa)** tail-jumps to `transaction_queue_gated` through the workloop
+  (`vt[0x1c8]`). This is the queue side, upstream of the pipe.
+- **AMD `submitTransaction` (0xbdd1fae)**: `++[pipe+0x3b68]`; if byte `pipe+0x3940` is set, flush the channel at
+  `pipe+0x88[pipe+0x320]` via `vt[0x210]` and clear it; then tail-jump to the same global's `vt[0x8c8]`.
+- **AMD `performTransaction` (0xbdd1dbe)** calls `executeTransaction(pipe, txn, true)`.
+- **AMD `executeTransaction` (0xbdd109c)**, the gates in order:
+  - A: `fbIdx = pipe+0x284`; `(pipe+0x330)->vt[0x190](fbIdx)` must be true, else return `0xe00002c7`
+    (kIOReturnUnsupported, txn non-NULL) or `0xe00002c2` (kIOReturnBadArgument, txn NULL).
+  - B: when the flag (performTransaction passes 1) is set, `fb->vt[0xa30](fb,'amtr',&buf)`; any non-zero
+    return leaves at once with that code. This is the "outstanding transactions" answer (journal 45600).
+  - C: `(pipe+0x330)->vt[0x198](fbIdx, txn, ...)` must be true, else return `0xe00002bc` (kIOReturnError).
+  - D: after the stamp setup, `fb->vt[0xa28](fb,'amtr',pipe+0x410)`: `0xe00002d8` (NotReady) takes a special
+    path at 0xbdd1c75, other non-zero returns leave.
+  - Nothing on this path writes the HW stamp. The HW submit (`AMDHWChannel::submitCommandBuffer`, 0xbe0c724)
+    is reached from the stamp path after D; its caller was not traced.
+- **Header check (MEASURED, SDK `IOReturn.h`)**: kIOReturnError 0x2bc, BadArgument 0x2c2, Unsupported 0x2c7,
+  Timeout 0x2d6, NotReady 0x2d8. So the log's `ret 0xe00002d6` is kIOReturnTimeout (the 5100 ms stamp wait).
+- **HW channel timestamps (MEASURED)**: `getCommandSubmitTimestamp` (0xbe0c5d6) = `[hwch+0x80] + 1`;
+  `getCommandLastReadTimestamp` (0xbe0c5e4) = `[hwch+0x84]`. `[+0x80]` is set to 0 in `init` (0xbe0bd53) and
+  written only by `submitCommandBuffer` (0xbe0c724), `preemptionPending`, `reset`. So after init the submit getter
+  reads 1, not 0.
+- **Unresolved (GUESS, not measured)**: the log's `sent 0x0` is a print in AMDRadeonX6000 whose format string
+  `strxref` did not find (`__os_log`). The getter above does not explain `sent 0` at idle, so the meaning of
+  `sent` in the stall line is NOT established. Do not read `sent 0x0` as "no submit" until the print site is found.
+- **Stale offset**: `src/common/rb_agdc.h` cites executeTransaction at 0xbe49b54 (2wd). That is another build.
+  25G342 is 0xbdd109c. Its numbers are not valid for this OS.
+
+### What the stall says, with the code (MEASURED log, 3bnd-cz 19:30:50)
+
+`pendingTransaction ID=1, isTransactionComplete()=0`, `submittedReturn=0xe0014042`, and the stamp line
+`Timestamp 0x3 on channel 60 DisplayPipe1 ... sent 0x0 ... ret 0xe00002d6`. The complete check was false
+with the txn either current (gate 2 false, or the amtr answer non-zero) or non-current (the unresolved global).
+The log cannot say which. The recorder below answers it.
+
+### Task 2: the recorder (CODE, tested here, not booted)
+
+- `src/common/rb_txlog.h` (pure), `tools/hosttest/txlog_test.c` (wired into `make hosttest`, 11 break-it guards
+  run by mutating a copy of the header: every one failed the test, see the list in the test header).
+- `src/plugin/kern_start.cpp`: four routes on the AMD kext (submit, perform, execute, isTransactionComplete),
+  one `routeMultiple` call with four RouteRequests, each symbol solved by hand, each prologue checked
+  (`55 48 89 e5 41`, verified against the 25G342 bytes at all four addresses), `rb_dalbind_text_ok` on each.
+  Applied from `processX6000` ahead of the Trap 3 guard return. Boot-arg `-rbgputxlog`, armed only when not stock.
+  No existing route on these four functions. Boot-arg prefix: none (the only `-rbgpu` token that prefixes it is
+  the bare `RB_PREFIX`, which is not an argument).
+- Hooks: read the txn ID and the pipe's current txn and fbIdx (pointer-checked: heap floor 0xffffff8000000000),
+  record an enter, call the original with the same arguments, record the leave (return value), return it. No
+  virtual gate is called, so the gate VALUES are not recorded. Recorded: which hooks were entered and left, the
+  exec return and its class, the completion bool, and whether the txn was current. A hook entered and never left
+  is a result (stuck inside the original).
+- Log lines: `rbgpu_log` only (staged, drained by the refresh). First 16 events per step always, then a line only
+  when a step's return changes; cap 160 lines per boot.
+- Persistence: the refresh thread writes blob `RBTxLog` (ioreg), diag `txlog_*` (14 keys when armed, 3 when
+  disarmed), and one NVRAM note `rbgpu-txlog` when the last state (last ID, last exec return and class, last
+  completion bool) moved, at most 40 notes per boot. The note is the only record that survives a hard reset
+  (rule 10). The signature does not include counters, so a repeating stall writes one note, not one per second.
+
+### Persistence: `log show` does NOT carry the plugin's lines (MEASURED, why the readout is NVRAM)
+
+The task asked for the lines to reach `log show` after a reboot. They do not. In `logs/hang-3bnd-cz/log.txt`
+(the 19:30 boot, a unified-log capture of 26420 lines) there are no `3bnd-` lines. The matching lines are
+`softwareupdated` sandbox denials reading `rbgpu-gate` and one PCIe `childPublished` line. The AMD and IOAccel
+lines (`IOAccelDisplayPipe ... time out`, `AMDRadeonX6000 ... Timestamp 0x3`) DO reach it, as os_log. This matches
+rule 36 (journal 74595) and 3rgr-b. So `rbgpu_log` lines are readable live (dmesg, ioreg while the boot lives),
+not after a reboot.
+
+### How to read it
+
+- After a forced reboot (the readout that survives): `nvram rbgpu-txlog`. Format:
+  `b=<boot> id=<last txn> s=<submit enters> p=<perform enters> e=<exec enters> c=<complete enters>
+  eo=<exec leaves> co=<complete leaves> x=<exec class>:<exec ret hex> m=<complete bool> n=<lines>`.
+  Classes: 1 PASS, 2 NULLTXN, 3 NOTREADY (gate A), 4 VT198 (gate C), 5 FBRAW (gate B or D), 6 OTHER, 0 never left.
+- Live, while the boot is up: `ioreg -rl -c RembrandtGPUPeer | grep -E 'txlog_'` and the blob
+  `ioreg -rl -c RembrandtGPUPeer | grep '"RBTxLog"'` (hex; field order = `rb_txlog_t`).
+- `log show` for the plugin lines (expected EMPTY, rule 36; run once to confirm): `log show --last boot --info
+  --predicate 'process == "kernel" AND eventMessage CONTAINS "3bnd-db"'`. Not run here (no archive for this boot).
+- `log show` for the stall's own lines (these DO reach it, measured in logs/hang-3bnd-cz/log.txt): `log show
+  --last boot --info --predicate 'process == "kernel" AND (eventMessage CONTAINS "IOAccelDisplayPipe" OR
+  eventMessage CONTAINS "Timestamp 0x")'`. The predicate is not executed on a live archive here.
+
+### How to interpret each outcome (CODE reading above; the outcome is what the recorder shows)
+
+- `txlog_why` 2 = solve or prologue refused; 3 = routeMultiple refused. Neither = no recording at all.
+- `txlog_sub` and `txlog_perf` 0 while the stall runs: the pipe's transactions are not reaching
+  `submitTransaction` or `performTransaction`. The stall is upstream (queue, workloop), not in the gates.
+- `txlog_exec` > `txlog_exec_out`: execute entered and never returned (stuck inside the original, after the gate
+  reads). This is a different result from every other row.
+- `x=3:e00002c7` (NOTREADY): gate A false. `(pipe+0x330)->vt[0x190](fbIdx)` refuses fbIdx. The object at pipe+0x330
+  is not identified yet. That is the next static target.
+- `x=5` with `e00002d8` or `e00002d6`: the framebuffer's outstanding count (gate B amtr, or D) is not clear. Its
+  decrement is the DAL presenter's vblank (journal 3bnd-ct, 3bnd-da). That is the hypothesis in 3bnd-da, and
+  it is now testable.
+- `x=4` (VT198, `e00002bc`): gate C false, `(pipe+0x330)->vt[0x198]` refused the transaction.
+- `x=1` (PASS) and the stall still on: execute returned 0 but no stamp reached the channel. Then look at the
+  stamp path and `submitCommandBuffer` (AMD HW channel `+0x80`). `sent` is still not defined (see above).
+- `co` > 0 and `m=0` with the last txn current: gate 2 false, or amtr non-zero. `m=0` on a non-current txn: the
+  unresolved global `vt[0x8c0]`.
+- `x=0` (never left) with `co` 0: the first call of the stall has not returned at all. Read the `ret` of the
+  stamp wait before trusting any other row.
+- `txlog_lines` at its cap with `txlog_drop` > 0: the log was truncated (raise the cap only with a reason).
+
+### Budget and risk (rule 14, rule 10)
+
+- `diag_max` 1536; last live `diag_used` read was 1467 (3bnd-cw); projected ~1480 before this change. This adds
+  14 keys when armed (3 when disarmed), so ~1494 at most. Read `diag_used` on the first armed boot; it must stay below
+  `diag_max`.
+- NVRAM: at most 40 `rbgpu-txlog` writes per boot, each a forced sync (the 2fo flash-write concern). Writes only on a
+  change of the last state.
+- Hooks: no lock, no IOLog, no allocation under them. `rbgpu_log` and `rbgpu_pub_request` only (CLAUDE.md
+  "Hooks never block", 3bnd-af). Counters are updated without a lock: a lost increment is possible (a count, not a result).
+
+### Verified here / not verified
+
+- Verified: `make hosttest` (passed, `txlog: ok (0 failures)`); the 11 break-it mutations (each failed the test);
+  `make plugin` (no new warnings in the new code; the first build failed `-Wframe-larger-than` and the apply
+  function is now `noinline`, as `rbgpu_arm_flip_probe_2pe` is); `kmutil libraries -p build/out/RembrandtGPU.kext`
+  exit 0, no unresolved line; plugin UUID E32E6B7C-79C3-3C6B-92A6-EC5B0043010B; the four prologues against 25G342.
+- Not verified: the boot (not loaded; the user runs the load); the NVRAM note is written (`rbgpu_nvram_note` returns no
+  status, so `notes` counts attempts); the `log show` predicates (not run on a live archive); what `sent` means
+  (the print site is not found); the global at 0xbf1e1b0 and gate 2's object at pipe+0x330 (not identified);
+  whether the four routes are hit by a live stall (none measured yet).
+- The two readings of `ret 0xe00002d6`: kIOReturnTimeout by the SDK header (MEASURED); that it is the stamp
+  wait's own timeout (the log line says `wait time 5100ms`, so GUESS-free as a reading of the log line).
+
+**Next (for the user to decide):** one armed boot with `-rbgputxlog` (the normal arm, not stock), then
+`nvram rbgpu-txlog` and `ioreg` after the stall. Then identify the object at pipe+0x330 (gate 2 and gate C use it).
