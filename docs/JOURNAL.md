@@ -77565,3 +77565,15 @@ capabilities, through the user client. The routes below record exactly those ker
 
 **Next (user's decision):** one armed boot with `-rbgpudalbind` or `-rbgputxlog` and `-rbgpuagdcext`, then the readout
 above. No restart, no load, no install from Claude.
+
+## 3bnd-dd (2026-12-19, boot 735): external pipes created; transaction 1 passes every step and never completes
+
+Boot 20:25, `-rbgputxlog -rbgpuagdcext`, froze; captured over SSH (`logs/stuck-20261219-202657`).
+(The boot before it failed to create the external pipes, 0x2002, once; this one did not.)
+- `rbgpu-pipelog`: P0..P5 all ret 1. Pipe creation fine.
+- `RBTxLog`: fbix 1 txn 1 submit, perform (0), execute (0), isTransactionComplete (0), current txn.
+  Txns 2, 3 queued (submit, execute 0, no perform). So execute's gates A..D all passed.
+- By 3bnd-db's static reading the remaining zero is gate 3: framebuffer `amtr` not ready, which
+  clears from the DAL presenter's vblank. OTG1 interrupt enables were all 0 in 3bnd-cy.
+  GUESS until `tools/stuck_poke.sh` (read, then set VSTARTUP/VUPDATE INT_EN 5 s) runs in a stuck boot.
+- Recorder gap: the stuck note is only published on a later event, so it never fires in this stall.
