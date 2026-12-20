@@ -77861,3 +77861,35 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 - Second boot with -rbgpuagdcext -rbgpuextflip (850A548B), after Econized was removed from the aux collection: did not come up (user). Args removed from Windows; boot 748 is fine.
 - MEASURED after: no rbgpu-extflip note, rbgpu-txlog still b=735. So the failed boot left nothing about transactions, and the watchdog note never appeared. Where it stopped is NOT known.
 - Do not ask for this boot again until the failing boot can be observed (SSH capture during the stall, or a periodic NVRAM note independent of transaction events).
+
+## 3bnd-dp (2026-12-20, boot 748, live; read-only: dtrace tracemem, rbvram, rbpoke r; no load, no reboot, no MMIO write, msi_up not run): the external desktop's chain FOUND
+
+**Result: the chain from the RBSurfRes resource to the scanout address is found and measured on both l10r buffers. The buffer swap is not yet observed.**
+
+Chain (25G342; offsets are per OS). Start: `res` of a 1280x720 l10r MATCH entry (RBSurfRes, 3bnd-dh/dj):
+- `res +0x70` = p1 (an object of the IOSurface resource). `p1 +0x40` = alloc size = 0x384000 (1280x720x4), which is the check.
+- `p1 +0x118` = p2 (segment object). `p2 +0x20` = segment address `0xf4_<lo>` (high dword 0xf4), `p2 +0x28` = 0xfff (page mask).
+- The low dword of `p2 +0x20` is the HUBP1 scanout low dword (`rbpoke r 0x3ba6`, high `0x3ba7` = 0xf4).
+
+Tool: `tools/re/desk_chain.py` (new, read-only): `python3 -I tools/re/desk_chain.py <res> [<res>] [--png DIR]`.
+
+MEASURED (boot 748):
+- res 0xffffff9043b3f500 (surface id 0x6, fmt 'l10r'): p1 0xffffff99e18de880, p2 0xffffff8b7b5ec000, `p2 +0x20` = 0xf4_10385000 = HUBP1 scanout, exact. Stable over 8 polls in 30 s (HUBP1 did not move on a static screen).
+- res 0xffffff9043b3fb00 (surface id 0xc, 'l10r'): p1 0xffffff99e25b7100, p2 0xffffff8b7b5f0780, `p2 +0x20` = 0xf4_12ffa000. Not scanned at the time (HUBP1 stayed on 0x10385000).
+- Found by `tools/re/kpeek.py 10385000 <res> <res>` (depth 2, 4.8 s): the only hit on the lo dword is this path.
+- Both res carry vtable 0xffffff7fa9213618; the match-time copy has `res +0x88` = 0 (MEMBAD), and it is still 0 later. The mem-object route (3bnd-dj) is not needed for this chain.
+
+VALIDATED BY CONTENT (rbvram full frame, 0x384000 bytes each, rendered to PNG):
+- 0x10385000: the MSI's own desktop (wallpaper, menu bar, Finder menu, clock 00:39), fully opaque, linear, pitch 5120. Contiguous over the whole 0x384000 frame.
+- 0x12ffa000: the same desktop, clock 00:38. Only 1617 of 921600 pixels differ from the other frame, all in the clock area (rows 4..49, cols 101..1279). So the pair is the two buffers of one double-buffered surface, one minute apart.
+- Also read: `p2 +0xa0` (0xf4_0af5e000 and 0xf4_167a2000, mostly zero): NOT the desktop. Ruled out as the scanout.
+
+NOT established:
+- That HUBP1 switches to the 0x12ffa000 buffer (B) at some flip: no swap in 30 s on a static screen. B's scanout is the open check (a clock minute change or a window move should flip it; read `p2+0x20` and HUBP1 across a flip).
+- Whether the other 1280x720 matches (surface ids 0x11, 0x12e, 0x153, fmt 'ARGB' 0x42475241) are also display buffers: not checked for content.
+- Who writes `p2 +0x20` (not traced: an fbt trace on the res pointers was not run, the chain reads did not need it).
+- The msi_up ground truth was not run (it writes HUBP1). The scanout readback and the content check above are the evidence used instead.
+
+For the plugin (no code changed, src/ not touched): the follow is `res` (from the match ring, checked: size 1280x720, fmt l10r, `res` vtable 0xffffff7fa9213618, GONE not set) -> `res+0x70` -> check `p1+0x40 == 0x384000` -> `p1+0x118` -> `p2+0x20`. Each refresh re-reads the chain (pointers move with resource life; treat a failed read or a size mismatch as "no source"). The pipe-1 source can then use the low dword of `p2+0x20` with high 0xf4, the same form `rb_pipe1_src_verdict` expects. These are kernel-object reads from the plugin: they need a nofault copy (as in `rbgpu_surfres_*`) and no allocation or lock under a hook.
+
+Next (no reboot): (1) read the chain for both res every 1-2 s while the screen changes (the clock minute is enough: at 00:40 the other buffer should update); (2) confirm `p2+0x20` follows HUBP1 when the swap happens; (3) only then wire `rb_pipe1` (user's call on the source change).
