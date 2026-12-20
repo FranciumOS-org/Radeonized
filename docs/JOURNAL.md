@@ -77647,3 +77647,14 @@ no reboot. The cause is NOT established. Labels: MEASURED (log, disassembly, dia
 - The fix, if the token is the gate, is to make the framebuffers index before the accelerator's
   start walk, which is not a plugin change we have yet. Do not hook the framebuffer index without
   reading who writes it.
+
+## 3bnd-de (2026-12-19, boot 739) [external-display][first-second-desktop]: the MSI shows its OWN desktop
+
+- Boot without -rbgpuagdcext (plugin C56FD693): pipes P0..P5 all 1, MSI online, extended, no freeze. n=1; why this boot differed from 736..738 is not established.
+- Pipe 1 was unprogrammed (HUBP1 address/pitch/viewport 0) and no flips arrive for it (RBFlipRaw: slot a=0 only), so WindowServer draws straight into a VRAM surface.
+- Steps: `sh tools/pipe1_up.sh` (mirror of pipe 0), then found the surface with `msipattern` + `rbvram` scan of 16 MB..512 MB (10-bit hits), then:
+  `rbpoke w 0x42fa 0xa 0x3b81 0xa 0x3ba3 0x4ff 0x3ba7 0xf4 0x3ba6 0x118da000`.
+- MEASURED: surface is ARGB2101010, LINEAR, pitch 1280, at VRAM +0x118da000 this boot (all 921600 pattern coords; y step 0x1400). A second copy near 0x148xxxxx (role unknown). The address is per boot.
+- User observed: own desktop on the MSI (brief red/green while format and address changed).
+- Why 3bnd-bx/bz missed it: assumed 8-bit and tiled, and the modeset address 0x08380000.
+- Next: plugin does this itself (program pipe 1 from the MSI surface address Apple gives the framebuffer, not a memory scan).
