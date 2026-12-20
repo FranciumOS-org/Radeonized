@@ -125,6 +125,44 @@ int rangelog_tests(void) {
         ck(rb_rangelog_prologue_ok(0) == 0, "prologue: a null pointer is refused");
     }
 
+    /* 10 (3bnd-ej): the lift. Only a 1920x1080 timing with pclk <= 150 MHz and original 0 becomes 1. */
+    {
+        uint32_t t_1080_50[RB_RANGELOG_TIMING_DW], t_1200[RB_RANGELOG_TIMING_DW];
+        uint32_t t_1080_cap[RB_RANGELOG_TIMING_DW], t_1080_over[RB_RANGELOG_TIMING_DW];
+        uint32_t t_1080_198[RB_RANGELOG_TIMING_DW], t_1080_228[RB_RANGELOG_TIMING_DW];
+        timing_set(t_1080_50, 1920u, 1080u, 148500000ull);   /* 1080p50 shares the 148.5 MHz clock */
+        t_1080_50[0x44 / 4u] = 0x1234u;                       /* a different blank field: not the same timing */
+        timing_set(t_1200, 1920u, 1200u, 154000000ull);
+        timing_set(t_1080_cap, 1920u, 1080u, RB_RANGELOG_LIFT_PCLK_MAX);
+        timing_set(t_1080_over, 1920u, 1080u, RB_RANGELOG_LIFT_PCLK_MAX + 1u);
+        timing_set(t_1080_198, 1920u, 1080u, 198500000ull);
+        timing_set(t_1080_228, 1920u, 1080u, 228000000ull);
+
+        ck(rb_rangelog_lift(0u, t1080) == 1u, "lift: 1080p60 at 148.5 MHz, original 0, becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_50) == 1u, "lift: 1080p50 at 148.5 MHz, original 0, becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_cap) == 1u, "lift: 1080p at exactly 150 MHz (inclusive cap) becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_over) == 0u, "lift: 1080p at 150 MHz + 1 Hz is not lifted");
+        ck(rb_rangelog_lift(0u, t_1080_198) == 0u, "lift: 1080p at 198.5 MHz is not lifted");
+        ck(rb_rangelog_lift(0u, t_1080_228) == 0u, "lift: 1080p at 228 MHz is not lifted");
+        ck(rb_rangelog_lift(0u, t720) == 0u, "lift: 720p at 74.25 MHz, original 0, is not lifted");
+        ck(rb_rangelog_lift(0u, t_1200) == 0u, "lift: 1920x1200 at 154 MHz is not lifted (other size)");
+        ck(rb_rangelog_lift(1u, t1080) == 1u, "lift: a result already 1 stays 1");
+        ck(rb_rangelog_lift(1u, t_1080_228) == 1u, "lift: a result already 1 at 228 MHz stays 1, not cleared");
+        ck(rb_rangelog_lift(1u, t720) == 1u, "lift: a result already 1 at 720p stays 1");
+        ck(rb_rangelog_lift(0u, 0) == 0u, "lift: a null timing is not lifted");
+        {
+            /* the decision reads the same fields the record does: H, V and pclk at the same offsets */
+            uint32_t tx[RB_RANGELOG_TIMING_DW];
+            timing_set(tx, 1920u, 1080u, 148500000ull);
+            ck(rb_rangelog_pclk(tx) == 148500000ull, "lift: pclk helper reads the 64-bit value at +0x28");
+            tx[RB_RANGELOG_OFF_HACT / 4u] = 1280u;
+            ck(rb_rangelog_lift(0u, tx) == 0u, "lift: H is read from +0x40 (1280 is not lifted)");
+            tx[RB_RANGELOG_OFF_HACT / 4u] = 1920u;
+            tx[RB_RANGELOG_OFF_VACT / 4u] = 720u;
+            ck(rb_rangelog_lift(0u, tx) == 0u, "lift: V is read from +0x50 (720 is not lifted)");
+        }
+    }
+
     if (fails == before) { printf("rangelog: ok\n"); }
     return fails - before;
 }

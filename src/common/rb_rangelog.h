@@ -23,8 +23,15 @@
  *   The caller passes rdi = the framebuffer's timing entry (fb+0x82b0+idx*0x190+0x20) and
  *   rsi = a range the display object filled into the caller's frame (vt+0x1c8, -0x258(%rbp)).
  *
- * THE HOOK (kern_start.cpp) calls the original first, returns its value unchanged, and stages
- * one offer here under the leaf lock. Nothing in this file allocates, logs or publishes.
+ * THE HOOK (kern_start.cpp) calls the original first, stages one offer here under the leaf
+ * lock with the ORIGINAL result, and returns rb_rangelog_lift(original, timing). Nothing in this
+ * file allocates, logs or publishes.
+ *
+ * 3bnd-ej, THE LIFT. On this board validateTimingRange returns 0 for every 1920x1080 offer
+ * (boot 759: the range's max pixel clock is 100 MHz x n, n == 1, and 1080p at 148.5, 198.5 and
+ * 228 MHz is offered). rb_rangelog_lift turns that 0 into 1 for a 1080p timing with pclk <= 150 MHz
+ * and nothing else. The record keeps the original 0, so the evidence still says what the
+ * function returned.
  *
  * KEY. A record is one distinct offer: (active H, active V, pclk, ret, n). The first offer of a
  * key keeps the raw range and timing bytes; later offers of the same key add to count. A failing
@@ -76,6 +83,27 @@ typedef struct {
 
 static inline uint32_t rb_rangelog_dw(const uint32_t *raw, uint32_t off) {
     return raw[off / 4u];
+}
+
+static inline uint64_t rb_rangelog_pclk(const uint32_t *timing) {
+    return (uint64_t)rb_rangelog_dw(timing, RB_RANGELOG_OFF_PCLK) |
+           ((uint64_t)rb_rangelog_dw(timing, RB_RANGELOG_OFF_PCLK + 4u) << 32);
+}
+
+/* 3bnd-ej: the lift. Largest pixel clock lifted (inclusive), in Hz. */
+#define RB_RANGELOG_LIFT_PCLK_MAX  150000000ull
+
+/* Returns the value the hook hands back. orig is validateTimingRange's result as it returned.
+ * Lifted (1) only when orig is 0, the timing is 1920x1080 and its pclk is <= the cap. Every other
+ * case returns orig unchanged, including a result already 1. timing: the copied prefix. */
+static inline uint8_t rb_rangelog_lift(uint8_t orig, const uint32_t *timing)
+{
+    if (orig != 0u) return orig;
+    if (timing == 0) return orig;
+    if (rb_rangelog_dw(timing, RB_RANGELOG_OFF_HACT) != RB_RANGELOG_TGT_W) return orig;
+    if (rb_rangelog_dw(timing, RB_RANGELOG_OFF_VACT) != RB_RANGELOG_TGT_H) return orig;
+    if (rb_rangelog_pclk(timing) > RB_RANGELOG_LIFT_PCLK_MAX) return orig;
+    return 1u;
 }
 
 /* Stage one offer. timing and range are the raw prefixes (timing: RB_RANGELOG_TIMING_DW

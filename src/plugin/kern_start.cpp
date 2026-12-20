@@ -12111,11 +12111,12 @@ static void rbgpu_train_publish(void) {
 }
 
 /* 3bnd-eh: validateTimingRange record (src/common/rb_rangelog.h), armed by -rbgpu1080 under the
- * same gate as the 3bnd-dx verdict. RECORDING ONLY: the hook returns the original value. The
- * refresh thread runs rbgpu_rangelog_publish(); the hook stages through rb_rangelog_offer. */
+ * same gate as the 3bnd-dx verdict. The record keeps the original result; the hook returns
+ * rb_rangelog_lift(original) (3bnd-ej: 1080p at <= 150 MHz lifted from 0 to 1). The refresh thread
+ * runs rbgpu_rangelog_publish(); the hook stages through rb_rangelog_offer. */
 static rb_rangelog_t g_rng = {};
 static uint32_t      g_rng_blob[RB_RANGELOG_BLOB_DW];
-static uint32_t      g_rng_armed = 0u, g_rng_routed = 0u, g_rng_refused = 0u;
+static uint32_t      g_rng_armed = 0u, g_rng_routed = 0u, g_rng_refused = 0u, g_rng_lifted = 0u;
 
 static void rbgpu_rangelog_publish(void) {
     rb_rangelog_pack(&g_rng, g_rng_blob);
@@ -12127,6 +12128,7 @@ static void rbgpu_rangelog_publish(void) {
     rbgpu_diag_set_num("rng_kept",       g_rng.n);
     rbgpu_diag_set_num("rng_dropped",    g_rng.dropped);
     rbgpu_diag_set_num("rng_refused",    g_rng_refused);
+    rbgpu_diag_set_num("rng_lifted",     g_rng_lifted);
 }
 
 /* 3bnd-bg: -rbgpudal mode-validation log (src/common/rb_modelog.h). RECORDING ONLY.
@@ -17042,9 +17044,10 @@ static void rbgpu_sws_apply(KernelPatcher &patcher, size_t id,
 
 /* 3bnd-eh: validateTimingRange(const timing*, const range*, uint32 n) -> uint8 (0xbf7119e,
  * 25G342), a static member of AmdTimingUtilities. Called from validateDetailedTiming (0xbf9c674).
- * The hook calls the original first and returns its value unchanged. It copies the timing and range
- * prefixes (kernel-address checked; the range is the caller's frame local, which is mapped), and
- * stages one offer under the leaf lock. Nothing allocates, logs or publishes here. */
+ * The hook calls the original first, copies the timing and range prefixes (kernel-address checked;
+ * the range is the caller's frame local, which is mapped), records the ORIGINAL result under the leaf
+ * lock, and returns rb_rangelog_lift(original, timing) (3bnd-ej). Nothing allocates, logs or publishes
+ * here. */
 typedef uint8_t (*t_rng)(const void *timing, const void *range, uint32_t n);
 static t_rng orig_rng = nullptr;
 
@@ -17085,13 +17088,17 @@ static uint8_t hooked_rng(const void *timing, const void *range, uint32_t n) {
         g_rng_refused++;
         return orig;
     }
+    /* 3bnd-ej: the lift (rb_rangelog_lift, pure). The record below keeps the ORIGINAL result. */
+    const uint8_t out = rb_rangelog_lift(orig, tr);
+    if (out != orig)
+        g_rng_lifted++;
     if (!rbgpu_leaf_lock_ok())
-        return orig;
+        return out;
     rbgpu_leaf_lock();
     (void)rb_rangelog_offer(&g_rng, orig ? 1u : 0u, n, rbgpu_uptime_ms32(), tr, rr);
     rbgpu_leaf_unlock();
     rbgpu_pub_request(RB_RANGELOG_PUB_BIT);   /* 3bnd-af: never publish from a hook */
-    return orig;
+    return out;
 }
 
 /* Rule 4: solveSymbol by hand; rule 2 through rb_rangelog_prologue_ok (the entry is 55 48 89 e5
@@ -17128,7 +17135,7 @@ static void rbgpu_rng_apply(KernelPatcher &patcher, size_t id,
         if (!ok) patcher.clearError();
         g_rng_routed = ok ? 1u : 0u;
         rbgpu_diag_set_num("rng_routed", g_rng_routed);
-        rbgpu_log("3bnd-eh: validateTimingRange routed %u (-rbgpu1080: record only)", g_rng_routed);
+        rbgpu_log("3bnd-eh: validateTimingRange routed %u (-rbgpu1080: record + 3bnd-ej lift)", g_rng_routed);
     } else {
         rbgpu_log("3bnd-eh: validateTimingRange refused (prologue or solve); no RBRangeLog");
     }

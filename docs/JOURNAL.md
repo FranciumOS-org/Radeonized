@@ -78375,3 +78375,27 @@ Hosttest: rangelog suite ok (layout, counters, merge, capacity, pack, prologue).
 ## 3bnd-ei: brightness minimum published as 0
 
 macOS steps down to 9840 and then jumps to the top when the published minimum is the floor (user report). `RB_BL_PUBLISH_MIN` (rb_backlight.h) is 0 and now sets the minimum for "brightness", "linear-brightness" and "usable-linear-brightness" (RBAMDBacklightParams.cpp publish) and value[1] of the 'brig' attribute (RBAMDFramebuffer.cpp getAttributeForConnection). That is the only publish of this range. blSetLevel still clamps to RB_BL_LEVEL_FLOOR (0x1400), so a request for 0 lands on the floor and the panel never goes dark. The reported value is still the applied level. RBFBBlFloor still shows the floor. hosttest backlight asserts the clamp. Built, hosttested, NOT loaded: the first boot with it should show whether the slider steps down smoothly.
+
+## 3bnd-ej: validateTimingRange lift for 1920x1080 at <= 150 MHz (-rbgpu1080)
+
+Boot 759 (RBRangeLog, reported by the user): validateTimingRange returns 0 for every 1920x1080 offer. The range's max pixel clock is 100 MHz x n (n == 1), and the offers include 1080p at 148.5 MHz (60 and 50 Hz), 198.5 MHz and 228 MHz. 720p at 74.25 MHz passes. So P3 of 3bnd-eh (validateTimingRange returns 0 -> c7) is the 1080p refusal. This entry lifts that one case and nothing else.
+
+Offsets are read from the existing record header (`src/common/rb_rangelog.h`, RB_RANGELOG_OFF_*), not from the boot note: pclk u64 at +0x28, active H at +0x40, active V at +0x50 (timing prefix copied by the hook).
+
+Change (built, hosttested, NOT loaded):
+- `rb_rangelog_lift(orig, timing)` in `src/common/rb_rangelog.h` (pure): returns 1 only when orig is 0, H == 1920, V == 1080 and pclk <= RB_RANGELOG_LIFT_PCLK_MAX (150000000, inclusive). Every other case returns orig, including a result already 1 and a null timing.
+- `hooked_rng` (kern_start.cpp, still under -rbgpu1080 + -rbgpupipe1 + DAL): calls the original, copies the prefixes (refused copies return the original, so no lift without the timing), computes the lift, then records the ORIGINAL result under the leaf lock. The record keeps ret = what the function returned, so `rng_fail_1080` and the RBRangeLog ret field still show the refusal; the lift is counted by `rng_lifted`. The hook still never blocks, logs or allocates.
+- Decoder unchanged: `tools/re/rangelog_decode.py` replays on the recorded (original) result, so it stays in agreement.
+- Blob layout unchanged (RBRangeLog v1).
+
+Hosttest: `tools/hosttest/rangelog_test.c` section 10, 15 checks: 1080p60 and 1080p50 at 148.5 MHz lift; 150 MHz lifts and 150 MHz + 1 Hz does not; 198.5 MHz and 228 MHz do not; 720p 74.25 MHz and 1920x1200 at 154 MHz do not; orig 1 stays 1; null timing does not lift; H at +0x40 and V at +0x50 are each read (a 1280 or 720 timing does not lift). `env -u DYLD_INSERT_LIBRARIES make hosttest`: rc 0, 0 FAIL.
+Break-it (each guard removed or changed, restored, cmp clean):
+- pclk cap removed: 3 FAIL (150 MHz + 1 Hz, 198.5 MHz, 228 MHz) -> "hosttest: 3 FAILED".
+- cap made exclusive (>=): FAIL "1080p at exactly 150 MHz (inclusive cap)".
+- H guard removed: FAIL "H is read from +0x40".
+- V guard removed: FAIL "V is read from +0x50".
+- The orig != 0 guard has no break-it: orig is a bool, so a result of 1 passes through the rest of the function unchanged. Not separately observable.
+
+Build: `make plugin` rc 0, no errors. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 384 symbols, all from BootKernelExtensions.kc (same as 3bnd-ei). Plugin UUID B05D7DE2-06E0-3AE9-B248-D3345BEC8D4E. Framebuffer kext not rebuilt by this change.
+
+Read on the next armed boot: `rng_lifted` (should be the count of 1080p offers at <= 150 MHz that were refused), then `c7` in the mode log. A lift that moves the path past P3 and still ends in c7 points at P1 (interlace) or P2 (down-scale), which the record does not reach. Not loaded; loading needs the user's approval.
