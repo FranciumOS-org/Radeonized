@@ -111,6 +111,14 @@
  * enough to be useful and high enough to read the screen in a dark room. */
 #define RB_BL_LEVEL_FLOOR            0x1400u      /* 5120 == 7.8 % */
 
+/* 3bnd-ei: the minimum PUBLISHED for "brightness", "linear-brightness", "usable-linear-brightness"
+ * and in the 'brig' attribute. Zero, because macOS steps down to the floor and then jumps to the
+ * top when the published minimum is the floor (boot 758 history). The floor is still enforced on
+ * the write: rb_bl_clamp in blSetLevel lifts any request below it, so a client that asks for the
+ * published minimum lands on RB_BL_LEVEL_FLOOR and the panel never goes dark. The value reported
+ * back is the applied level. */
+#define RB_BL_PUBLISH_MIN            0u
+
 /* --- decoding ---------------------------------------------------------- */
 
 static inline uint32_t rb_bl_period(uint32_t period_cntl)

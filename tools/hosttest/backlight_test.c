@@ -195,6 +195,12 @@ int backlight_tests(void)
     A(rb_bl_set_gate(BL_CNTL_MEASURED & ~RB_BL_CNTL_PWM_EN, BL_PERIOD_MEASURED,
                      BL_LOCK_MEASURED) == RB_BL_REFUSE_GATE);
     A(rb_bl_set_gate(BL_CNTL_MEASURED, 0x000c0000u, BL_LOCK_MEASURED) == RB_BL_REFUSE_GATE);
+    /* 3bnd-ei: the published minimum is zero, and a request for it still lands on the floor. */
+    A(RB_BL_PUBLISH_MIN == 0u);
+    A(rb_bl_clamp(RB_BL_PUBLISH_MIN, RB_BL_LEVEL_FLOOR) == RB_BL_LEVEL_FLOOR);
+    A(rb_bl_clamp(0u, RB_BL_LEVEL_FLOOR) == RB_BL_LEVEL_FLOOR);
+    A(rb_bl_clamp(RB_BL_LEVEL_FLOOR, RB_BL_LEVEL_FLOOR) == RB_BL_LEVEL_FLOOR);
+    A(rb_bl_clamp(RB_BL_LEVEL_FULL + 1u, RB_BL_LEVEL_FLOOR) == RB_BL_LEVEL_FULL);
 #undef A
     printf("backlight: 2os's 22784 reproduced by Linux's formula, gate, "
            "round trip, clamp and the derived 'brig'%s\n",

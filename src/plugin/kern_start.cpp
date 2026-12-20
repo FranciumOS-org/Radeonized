@@ -56,6 +56,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_tps3.h"      /* 3bnd-aa: -rbgpudaltps3, TPS4 bit hidden from the DAL */
 #include "rb_npz.h"       /* 3bnd-bm: -rbgpudalnopipe0, free-pipe picker patch */
 #include "rb_sws.h"       /* 3bnd-dx: -rbgpu1080, index-1 1920x1080 software-scaler verdict */
+#include "rb_rangelog.h"  /* 3bnd-eh: -rbgpu1080, validateTimingRange record (RBRangeLog), pure logic */
 #include "rb_pipesnap.h"  /* 3bnd-bn: pipe-1 read-only register snapshot (RBPipe1Snap) */
 #include "rb_wrangler.h"  /* 3bnd-ck: AppleGPUWrangler reply recorder (RBWrangler), pure logic */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
@@ -12109,6 +12110,25 @@ static void rbgpu_train_publish(void) {
     rbgpu_diag_set_num("train_badreq", g_train.badreq);
 }
 
+/* 3bnd-eh: validateTimingRange record (src/common/rb_rangelog.h), armed by -rbgpu1080 under the
+ * same gate as the 3bnd-dx verdict. RECORDING ONLY: the hook returns the original value. The
+ * refresh thread runs rbgpu_rangelog_publish(); the hook stages through rb_rangelog_offer. */
+static rb_rangelog_t g_rng = {};
+static uint32_t      g_rng_blob[RB_RANGELOG_BLOB_DW];
+static uint32_t      g_rng_armed = 0u, g_rng_routed = 0u, g_rng_refused = 0u;
+
+static void rbgpu_rangelog_publish(void) {
+    rb_rangelog_pack(&g_rng, g_rng_blob);
+    rbgpu_publish_blob("RBRangeLog", g_rng_blob, (uint32_t)sizeof(g_rng_blob));
+    rbgpu_diag_set_num("rng_routed",     g_rng_routed);
+    rbgpu_diag_set_num("rng_calls",      g_rng.total);
+    rbgpu_diag_set_num("rng_calls_1080", g_rng.calls_1080);
+    rbgpu_diag_set_num("rng_fail_1080",  g_rng.fail_1080);
+    rbgpu_diag_set_num("rng_kept",       g_rng.n);
+    rbgpu_diag_set_num("rng_dropped",    g_rng.dropped);
+    rbgpu_diag_set_num("rng_refused",    g_rng_refused);
+}
+
 /* 3bnd-bg: -rbgpudal mode-validation log (src/common/rb_modelog.h). RECORDING ONLY.
  *
  * Four routes, one RouteRequest each (rule 3). Each hook calls the original and
@@ -13301,6 +13321,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RB_SURFREC_PUB_BIT))  rbgpu_surfrec_publish();    /* 3bnd-dh */
     if (want & (1u << RB_SURFRES_PUB_BIT))  rbgpu_surfres_publish();    /* 3bnd-dj */
     if (want & (1u << RB_EXTFLIP_PUB_BIT))  rbgpu_extflip_publish();   /* 3bnd-dm */
+    if (want & (1u << RB_RANGELOG_PUB_BIT)) rbgpu_rangelog_publish();  /* 3bnd-eh */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -17019,6 +17040,101 @@ static void rbgpu_sws_apply(KernelPatcher &patcher, size_t id,
     }
 }
 
+/* 3bnd-eh: validateTimingRange(const timing*, const range*, uint32 n) -> uint8 (0xbf7119e,
+ * 25G342), a static member of AmdTimingUtilities. Called from validateDetailedTiming (0xbf9c674).
+ * The hook calls the original first and returns its value unchanged. It copies the timing and range
+ * prefixes (kernel-address checked; the range is the caller's frame local, which is mapped), and
+ * stages one offer under the leaf lock. Nothing allocates, logs or publishes here. */
+typedef uint8_t (*t_rng)(const void *timing, const void *range, uint32_t n);
+static t_rng orig_rng = nullptr;
+
+static uint32_t rng_copy_range(const void *p, uint32_t *raw) {
+    const uintptr_t r = reinterpret_cast<uintptr_t>(p);
+    uint32_t i;
+    for (i = 0u; i < RB_RANGELOG_RANGE_DW; i++)
+        raw[i] = 0u;
+    if (!mlog_ptr_ok(r) || !mlog_ptr_ok(r + RB_RANGELOG_RANGE_BYTES - 4u))
+        return 0u;
+    for (i = 0u; i < RB_RANGELOG_RANGE_DW; i++)
+        raw[i] = *reinterpret_cast<const volatile uint32_t *>(r + 4u * i);
+    return 1u;
+}
+
+/* validateTimingRange reads timing bytes up to +0x5b, past the 0x58 the mode log copies, so this
+ * copy is 0x60 bytes. The timing is an entry inside the framebuffer object (heap, mapped); the
+ * 4 KB span rule of rb_modelog.h is not applied because the read is per dword inside that object. */
+static uint32_t rng_copy_timing(const void *p, uint32_t *raw) {
+    const uintptr_t t = reinterpret_cast<uintptr_t>(p);
+    uint32_t i;
+    for (i = 0u; i < RB_RANGELOG_TIMING_DW; i++)
+        raw[i] = 0u;
+    if (!mlog_ptr_ok(t) || !mlog_ptr_ok(t + 0x60u - 4u))
+        return 0u;
+    for (i = 0u; i < RB_RANGELOG_TIMING_DW; i++)
+        raw[i] = *reinterpret_cast<const volatile uint32_t *>(t + 4u * i);
+    return 1u;
+}
+
+static uint8_t hooked_rng(const void *timing, const void *range, uint32_t n) {
+    const uint8_t orig = orig_rng(timing, range, n);
+    if (!g_rng_armed)
+        return orig;
+    uint32_t tr[RB_RANGELOG_TIMING_DW];
+    uint32_t rr[RB_RANGELOG_RANGE_DW];
+    if (!rng_copy_timing(timing, tr) || !rng_copy_range(range, rr)) {
+        g_rng_refused++;
+        return orig;
+    }
+    if (!rbgpu_leaf_lock_ok())
+        return orig;
+    rbgpu_leaf_lock();
+    (void)rb_rangelog_offer(&g_rng, orig ? 1u : 0u, n, rbgpu_uptime_ms32(), tr, rr);
+    rbgpu_leaf_unlock();
+    rbgpu_pub_request(RB_RANGELOG_PUB_BIT);   /* 3bnd-af: never publish from a hook */
+    return orig;
+}
+
+/* Rule 4: solveSymbol by hand; rule 2 through rb_rangelog_prologue_ok (the entry is 55 48 89 e5
+ * 83, and the mode-log check of 5 bytes ending in 41 does not fit this function). */
+static bool rng_prologue_at(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size, const char *sym) {
+    const mach_vm_address_t fn = patcher.solveSymbol(id, sym, address, size);
+    if (!fn) {
+        patcher.clearError();
+        return false;
+    }
+    if (!rb_dalbind_text_ok(fn))
+        return false;
+    return rb_rangelog_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn))) != 0;
+}
+
+__attribute__((noinline))
+static void rbgpu_rng_apply(KernelPatcher &patcher, size_t id,
+                            mach_vm_address_t address, size_t size) {
+    static const char *const kRNG =
+        "__ZN18AmdTimingUtilities19validateTimingRangeEPK28AmdDetailedTimingInformationPK22IODisplayTimingRangeV2j";
+    /* Same gate as rbgpu_sws_apply (3bnd-dx), evaluated here so the order of the two does not matter. */
+    g_rng_armed = (g_dal_on && checkKernelArgument("-rbgpu1080") &&
+                   rbgpu_arg("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
+    g_rng_routed = 0u;
+    rbgpu_diag_set_num("rng_armed",  g_rng_armed);
+    rbgpu_diag_set_num("rng_routed", 0u);
+    if (!g_rng_armed) {
+        return;
+    }
+    if (rng_prologue_at(patcher, id, address, size, kRNG)) {
+        KernelPatcher::RouteRequest rq(kRNG, hooked_rng, orig_rng);
+        const bool ok = patcher.routeMultiple(id, &rq, 1, address, size);
+        if (!ok) patcher.clearError();
+        g_rng_routed = ok ? 1u : 0u;
+        rbgpu_diag_set_num("rng_routed", g_rng_routed);
+        rbgpu_log("3bnd-eh: validateTimingRange routed %u (-rbgpu1080: record only)", g_rng_routed);
+    } else {
+        rbgpu_log("3bnd-eh: validateTimingRange refused (prologue or solve); no RBRangeLog");
+    }
+    rbgpu_pub_request(RB_RANGELOG_PUB_BIT);
+}
+
 __attribute__((noinline))
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
@@ -17125,6 +17241,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     rbgpu_modelog_apply(patcher, id, address, size);   /* 3bnd-bg: after the -rbgpudal gate */
     rbgpu_modeallow_apply(patcher, id, address, size);  /* 3bi: after the same gate */
     rbgpu_sws_apply(patcher, id, address, size);  /* 3bnd-dx: -rbgpu1080, after 3bi */
+    rbgpu_rng_apply(patcher, id, address, size);  /* 3bnd-eh: -rbgpu1080, validateTimingRange record */
     rbgpu_smf_apply(address, size);
     /* 3nwt: the register waits, after the 3smf patch and under the same
      * -rbgpudal gate. Independent of -rbgpudalsmufast. */

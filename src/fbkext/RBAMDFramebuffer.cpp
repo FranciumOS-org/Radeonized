@@ -1956,14 +1956,16 @@ IOReturn RBAMDFramebuffer::getAttributeForConnection(IOIndex connectIndex,
     case RB_BL_ATTR_BRIGHTNESS:
         /* { value, min, max }, the layout displayModeChange reads at
          * 0x14fc92fa: -0xb8 is a lower bound it raises the value to and
-         * -0xb0 an upper bound it lowers it to. The minimum is our floor,
-         * not zero, so the UI cannot ask for a dark panel (rule 12). */
+         * -0xb0 an upper bound it lowers it to. 3bnd-ei: the published min is
+         * RB_BL_PUBLISH_MIN (0), the same as the "brightness" parameters. A set
+         * below the floor is lifted to the floor by blSetLevel, so the panel
+         * still never goes dark (rule 12). */
         if (!blReady) {
             return kIOReturnUnsupported;
         }
         if (value) {
             value[0] = blCurrentLevel();
-            value[1] = blFloor;
+            value[1] = RB_BL_PUBLISH_MIN;
             value[2] = RB_BL_LEVEL_FULL;
         }
         return kIOReturnSuccess;

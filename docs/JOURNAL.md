@@ -78351,3 +78351,27 @@ An external review's notes on src/common were checked claim by claim against the
 
 Boot 757 (defaults worked: board_ok 1, board_how 2): sws_armed 1, sws_routed 1, sws_calls 30, sws_idx1 0, sws_hit 0; MSI on ATY,Belknap@0 at 74.25 MHz (720p60). Index 1 is only the monitor's home under -rbgpudalbind, which is not set. rb_sws_decide now accepts index 0 or 1 (our panel is RBAMDFramebuffer, never an Apple fb). hosttest passed; built, NOT loaded.
 Same boot, brightness history: macOS writes usable-linear-brightness 65536 (declined) at start; keys not yet captured.
+
+## 3bnd-eh: validateTimingRange record (RBRangeLog) and the c7 paths, 25G342
+
+Boot 758 (-rbgpu1080): sws_hit 0 for 1920x1080 and DT ret c7 at 148.5 MHz. populate never reaches isSoftwareScalerTiming when validateDetailedTiming returns c7 first, so sws_hit 0 is consistent with a DT-side refusal.
+
+Signature, read from `nm -m` (defined, external) and the disassembly at 0xbf7119e: `uint8 validateTimingRange(timing rdi, range rsi, uint32 n edx)`. The call at 0xbf9c674 passes rdi = the fb timing entry (fb+0x82b0+idx*0x190+0x20), rsi = the range the display filled into the caller frame (vt+0x1c8, -0x258(%rbp)), and edx = n (1, or a ceil() at 0xbf9c656). Reads: timing +0x28 pclk, +0x40 H, +0x44..+0x58 (last dword is bytes 0x58-0x5b, so the timing prefix is 0x60 bytes); range +0x20/+0x28 min/max pclk (x n), +0x60/+0x64 granularity bytes, bound pairs (hi/lo) 0x74/0x70, 0x7c/0x78, 0x84/0x80, 0x8c/0x88, 0x94/0x90, 0x9c/0x98, 0xa4/0xa0. n == 0 reads as 1.
+
+c7 (0xe00002c7) paths in validateDetailedTiming (0xbf9c2a6):
+- P1 0xbf9c3e3-0xbf9c3e7: isTimingInterlaced(timing) true. Before any range check. For progressive 1080p, the interlace flag in the RBModeLog timing bytes must be checked first.
+- P2 0xbf9c51f-0xbf9c559: caller flag at -0x2a is 0, vt+0x118(0xd) false, isTimingDownScaled true, and fb+0x89a4 bit 0x20 clear. Jumps to the block at 0xbf9c538.
+- P3 0xbf9c674-0xbf9c67b: validateTimingRange returns 0, `je` to 0xbf9c538. That block logs id 0x14 and returns c7. P2 and P3 share it.
+- Not c7 by themselves: vt+0x8b8 at 0xbf9c449 and vt+0x138 at 0xbf9c6a4 return their own codes.
+
+Reading: a 1920x1080 RBRangeLog offer with ret 0 CONFIRMS P3. rng_calls_1080 0 with c7 still present RULES P3 OUT, leaving P1, P2 or the vt+0x8b8 return. A passing 1080p offer followed by c7 points at P2 or P1.
+
+Code (built, hosttested, NOT loaded): `src/common/rb_rangelog.h` (pure; key = active H, active V, pclk, result, third argument; first offer keeps the raw bytes; cap 16); hook `hooked_rng` in kern_start.cpp, routed under -rbgpu1080 with the same gate as the 3bnd-dx verdict, returns the original value, stages one offer under the leaf lock, publishes on RB_RANGELOG_PUB_BIT 14. Blob `RBRangeLog` v1. Diag: rng_armed, rng_routed, rng_calls, rng_calls_1080, rng_fail_1080, rng_kept, rng_dropped, rng_refused. Route prologue: 55 48 89 e5 then 83 (rb_rangelog_prologue_ok; the mode-log 5-byte check ends in 41 and does not fit this function).
+
+Decode: `ioreg -rl -c RembrandtGPUPeer -w0 > peer.txt; python3 tools/re/rangelog_decode.py peer.txt` (--summary, --self-test). It replays validateTimingRange on the recorded bytes, names the first failing check, and says DISAGREES when the replay and the recorded result differ (rule 16).
+
+Hosttest: rangelog suite ok (layout, counters, merge, capacity, pack, prologue). Break-it: key without `ret` gives six FAIL lines in the rangelog suite; restored, clean run 0 FAIL. Build: `make fbkext plugin` clean; `kmutil libraries -p build/out/RembrandtGPU.kext` exit 0. UUIDs: RembrandtGPU.kext A126330C-3B0A-30B5-A2E8-969EA5B7595D; RBAMDFramebuffer.kext A08DABB0-E9C5-3DE9-B0BD-AE977EFD009C.
+
+## 3bnd-ei: brightness minimum published as 0
+
+macOS steps down to 9840 and then jumps to the top when the published minimum is the floor (user report). `RB_BL_PUBLISH_MIN` (rb_backlight.h) is 0 and now sets the minimum for "brightness", "linear-brightness" and "usable-linear-brightness" (RBAMDBacklightParams.cpp publish) and value[1] of the 'brig' attribute (RBAMDFramebuffer.cpp getAttributeForConnection). That is the only publish of this range. blSetLevel still clamps to RB_BL_LEVEL_FLOOR (0x1400), so a request for 0 lands on the floor and the panel never goes dark. The reported value is still the applied level. RBFBBlFloor still shows the floor. hosttest backlight asserts the clamp. Built, hosttested, NOT loaded: the first boot with it should show whether the slider steps down smoothly.

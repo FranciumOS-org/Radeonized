@@ -177,14 +177,17 @@ bool RBAMDBacklightParams::publish(void)
         return false;
     }
 
-    const uint32_t floor = fb->blFloor;
     const uint32_t level = fb->blCurrentLevel();
 
     /* The SAME bounds 2xs answers for 'brig', deliberately: two parameters
      * naming one register must agree about its range or a client that reads
      * one and writes the other moves the panel somewhere neither asked for.
-     * The minimum is the floor and not zero, so no client can ask for a dark
-     * panel (rule 12 - a state we cannot diagnose from). */
+     * 3bnd-ei: the published minimum is RB_BL_PUBLISH_MIN (0), not the floor.
+     * macOS stepped down to the floor and then jumped to the top, so a floor
+     * minimum made the slider look broken. The floor is still enforced on the
+     * WRITE: blSetLevel clamps through rb_bl_clamp, so a request for 0 lands on
+     * RB_BL_LEVEL_FLOOR and the panel never goes dark (rule 12). The value a
+     * client reads back is the applied level (blCurrentLevel). */
     /* 2y2: THREE names for one register, because the UI does not use the
      * obvious one.
      *
@@ -203,7 +206,7 @@ bool RBAMDBacklightParams::publish(void)
      *
      * The SCALE is an assumption and is stated as one: neither header nor
      * disassembly documents the units of "linear-brightness", so it is
-     * published on the same [floor, RB_BL_LEVEL_FULL] scale as "brightness".
+     * published on the same [RB_BL_PUBLISH_MIN, RB_BL_LEVEL_FULL] scale as "brightness".
      * That is defensible for this panel rather than merely convenient - the
      * PWM duty cycle is linear in our level by construction
      * (level / 0x10000 == duty fraction, rb_bl_count_from_level), so our
@@ -216,18 +219,18 @@ bool RBAMDBacklightParams::publish(void)
      * and counted, because a capability being treated as a control is worth
      * knowing rather than silently obeying. */
     bool ok = publishOne(next, gIODisplayBrightnessKey,
-                         static_cast<SInt32>(floor),
+                         static_cast<SInt32>(RB_BL_PUBLISH_MIN),
                          static_cast<SInt32>(RB_BL_LEVEL_FULL),
                          static_cast<SInt32>(level));
     if (ok) {
         ok = publishOne(next, gIODisplayLinearBrightnessKey,
-                        static_cast<SInt32>(floor),
+                        static_cast<SInt32>(RB_BL_PUBLISH_MIN),
                         static_cast<SInt32>(RB_BL_LEVEL_FULL),
                         static_cast<SInt32>(level));
     }
     if (ok) {
         ok = publishOne(next, gIODisplayUsableLinearBrightnessKey,
-                        static_cast<SInt32>(floor),
+                        static_cast<SInt32>(RB_BL_PUBLISH_MIN),
                         static_cast<SInt32>(RB_BL_LEVEL_FULL),
                         static_cast<SInt32>(RB_BL_LEVEL_FULL));
     }
