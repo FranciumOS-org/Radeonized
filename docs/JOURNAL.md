@@ -77708,3 +77708,8 @@ pipe 1 is showing the desktop. A match gives the source and the resource ID to f
 
 Not implemented. Its address must come from a source that is read, not scanned, and that source is not yet
 established. Programming pipe 1 from a guessed address would be the guess the rules forbid.
+
+## 3bnd-dg (2026-12-19, boot 740): tools/msi_up.py works live
+
+- One run: surfaces 0x13fc0000 and 0x14344000 (adjacent, 0x384000 = one 1280x720x4 frame apart), HUBP1 set to the first; user observed the MSI own desktop (mirror shown first, during the search).
+- Before it: two boots (22:36, 22:37) stopped about 10 s into the log, no panic report; cause unknown. n=2 failed, 1 good.
