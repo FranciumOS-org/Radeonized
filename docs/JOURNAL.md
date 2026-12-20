@@ -78562,3 +78562,77 @@ Break-it (scratch copy of `rb_follow.h`, BGRA accepted at 720p, the 1080p gate d
 - The 2 'l10r' may be the scanout buffer of pipe 0 (the desktop at 720p was the 'l10r'). Whether they are the MSI's buffers is not proven: the next boot shows it through `fo_l10r<i>_seq` and the monitor, not from the code.
 
 **Not checked.** Any load or boot. Whether the two 1080p 'l10r' are the laptop's or the external's buffers.
+
+## 3bnd-er (2026-12-20, static only: no load, no sudo, no boot, no MMIO write, no src change): the pipe-1 flip path, and where the final address is readable
+
+Labels: CODE = read from disassembly (25G342 AMDRadeonX6000 UUID 1540D089, AMDRadeonX6000Framebuffer UUID F527F501, both as in 3bnd-cb/db/dw); MEASURED = journal entry, cited; INFERRED = by signature or call-site, vtable slot not dumped; OPEN = not answered here.
+
+**Answer in one paragraph.** The flip for a framebuffer index is built from a WindowServer transaction, not from a guess. `executeTransaction` takes the resource that the transaction names (plane 0, resource 0) and calls `getDisplayPipeTransactionFlip(fbIdx, resource, ...)` on the pipe's display object. That function writes a flip record with the surface address (base + offset) and a segment list. The record is copied into the framebuffer presenter, then into an AmdFalconUpdatePlane, then to AmdDalHelper::updateSurfaceInfo, then to the DAL core. The address is a memory-object base plus offset, not a GCVM virtual address (CODE; the panel's own VRAM object gave 0xF4_ MC addresses in 3bnd-dl). Nothing measured shows DAL ever writing HUBP1 for index 1 with the MSI attached, so the write site and the reachability of this chain for index 1 are OPEN. The existing RBFlipRaw hook (3bnd-cb) is already the readout that answers it, once it is run with the cable in at boot and decoded at the right offsets (see Ranking).
+
+### 1. What the journal already holds (MEASURED, cited)
+- 3bnd-bv/bx (boot 717/718): DAL's HUBP1 address 0x1_08380000 (modeset path) does not fetch. Scanning VRAM 0xF4_08380000 once showed desktop content. 3bnd-ca (later boot) found no pattern at 0x08380000. The two disagree; OPEN.
+- 3bnd-ca/cc: RBFlipRaw on a no-monitor boot saw flips only in slot 0 (panel, 1920x1080, address 0xF4_110E2000). No slot-1 (external) flip has been recorded with the MSI attached.
+- 3bnd-cy/dd: HUBP1 surface address 0 and viewport 0 with the external up, no DAL write to 0x3ba6/0x3ba7 seen. The transaction queue for fbix 1 does submit (txn 1 pending, 3bnd-dd).
+- 3bnd-dl: positive control. The panel's `set_current_plane` cache -> `newResourceWithIOSurfaceDeviceCache` -> `AMDAccelVidMemory::getPhysicalSegment(0)` returns 0xF4_11D25000 = live HUBP0. So the panel's flip chain yields a 0xF4_ MC address.
+- 3bnd-dm: extflip completes the pipe-1 transaction; completion does not program HUBP1.
+- 3bnd-dp/dr: the l10r pair 0x10385000 (surface 0x6) and 0x12FFA000 (surface 0xc) is the chain res -> p1 (+0x70) -> p2 (+0x118) -> segment (+0x20). This is the IOSurface path (RBSurfRes), not the flip path. Newest-by-complete is a guess (dr): no kernel field said which buffer is newest.
+- Boot 767 (coordinator, this session): HUBP1 pointed at pipe 0's address 0x1100B000 shows the laptop desktop at 1080p with correct colours on the MSI. So format words, pitch and viewport are right; only the source address is wrong. The follower candidates (0x04F2F000, 0x03172000, 0x14BA0000) are not the desktop. Stop using newest-completed as the source.
+
+### 2. The flip path (CODE)
+
+**a. executeTransaction (AMDAccelDisplayPipe, 0xbdd109c).** The transaction is in r14 (inferred from the getter's receiver). `0x14bb4044` in IOAcceleratorFamily2 is `IOAccelDisplayPipeTransaction2::getPlaneResource`: returns `*(*(txn+0x38) + 0x70*plane + 0x30 + 8*k)`. The call at bdd1210 passes plane 0, k 0, so the resource is txn plane 0, resource 0. This is named by the transaction, not by us.
+- Gate A (bdd10dc): `(pipe+0x330)->vt[0x190](fbIdx)`, else return E00002C7.
+- Flip call (bdd12bd-bdd12eb): `(pipe+0x330)->vt[0x198]` with (this, fbIdx, resource, 0, swapInterval, flip, bool, txn, rotation...). The flip record is `pipe+0x36b0` when the bool at -0x254 is set; `pipe+0x420` then holds its address (bdd131a).
+- Gate and ordering match the symbol `AMDHWDisplay::getDisplayPipeTransactionFlip(j, res1, res2, swap, flip*, bool, ...)` (0xbe0f706). Its first call is `this->vt[0x190](j)`, the same gate A. So slot 0x198 is that function (INFERRED from call-site args and the matching 0x190 gate; no vtable dump).
+
+**b. getDisplayPipeTransactionFlip (0xbe0f706, CODE).** The flip record is `rbx` = the flip argument. Its stores:
+- `flip+0x04`, `+0x05`: bytes from the bool/flag arguments.
+- `flip+0x28`, `+0x2c`: floats = resource +0xb0, +0xb2 (width, height).
+- `flip+0x58` = `vt[0x158](mem, 0, 0) + qword(desc+0x80)`, where `mem` = resource+0x88, or +0x80 if null, and `desc` = resource+0x1a0. This is the address base+offset. It matches 3bnd-cb.
+- `flip+0x60` = (dword desc+0x14 << 32) | dword desc+0x10 (pitch/size pair). `flip+0x68` = dword desc (format). `flip+0x6d` = byte desc+0x34.
+- Segment list: `flip+0x08` is a count (max 0x42), entries are 8-byte values at `flip+0x10 + 8*i`, filled from a callee's buffer at -0x138 via `vt[0x228]` on the display object.
+- CONFLICT: 3bnd-cc read RBFlipRaw `out+0x08/0x0c` as the address (0xF4_110E2000). The code above reads `+0x08` as a count. One of the two is wrong. Do not trust either until the next dump is decoded with both (rule 13).
+
+**c. Callers.** `getDisplayPipeTransactionFlip` has no direct caller (grep of the whole AMDRadeonX6000 disassembly). It is reached only through the vtable slot in (b). The flip record's only consumer found is the presenter (below).
+
+**d. AmdFbPresenter (framebuffer kext, F527F501).**
+- `saveFlipTransaction` (0xbf7f99a): `addq $0x168,%rdi; movl $0x220,%edx; call memcpy`. The flip record (0x220 bytes) is copied to **presenter+0x168**. Direct callers: none (virtual).
+- `processFlipTransaction(j)` (0xbf80412), direct caller `applyTransactionToHardware` (0xbf8024b). Gate: presenter byte `0xd8` bit 0 (`testq $1`), else E00002C2.
+- It memsets a 0xc8-byte AmdFalconUpdatePlane at `-0xf0(%rbp)` and fills it from the presenter copy. Offsets match the flip record exactly (0x168 + flip offset): plane+0x60 = presenter+0x1c0 (= flip+0x58, base+offset); plane+0x68 = +0x1c8 (= flip+0x60); plane+0x70 = dword +0x1d0 (= flip+0x68, format); plane+0x58 = byte +0x1d4 (= flip+0x6c); plane+0x59 = byte +0x1d5 (= flip+0x6d); plus +0x18 (dword +0x180), +0x20 (dword +0x17c), and a rect at plane+0x24 from `translateIopRect(+0x188)`.
+- The plane is then passed to the DAL helper: `(presenter+0x1660)->vt[0x190](plane, presenter+0xb0)` (0xbf80685-0xbf8069d). Signature match: `AmdDalHelper::updateSurfaceInfo(const AmdFalconUpdatePlane*, const AmdFbDisplayPath*)`, so slot 0x190 = updateSurfaceInfo (INFERRED).
+- Presenter+0xb0 is the display path, so the display identity comes from the path, not from fbIdx.
+
+**e. AmdDalHelper::updateSurfaceInfo (0xbf9e190, CODE).** A leaf. If plane is null: E00002C2. If `dalhelper+0x2cc` bit 0 is clear: E00002D8. Otherwise it tail-jumps to `(dalhelper+0x48)->vt[0x180](plane, path)`. That is the DAL core entry. It is not an exported symbol of the framebuffer kext.
+
+**f. The DC HUBP write (OPEN).** The DC function names are strings in AMDRadeonX6000Framebuffer (`hubp1_program_surface_flip_and_addr`, 52 'hubp' strings), but the functions are unexported and not in `nm`. Immediates: `$0x3ba7` appears only in a register-id switch (`0x8000000 -> 0x3ba7`, c13d780 and c13db0d), and that switch shares its IDs with the interrupt table of 3bnd-db. `$0x3ba6` has no immediate hit. `$0x6e7` appears once, in a log call (c06d88a). The site that writes `DCSURF_PRIMARY_SURFACE_ADDRESS` for pipe 1 is NOT located.
+
+**g. Headers.** `dcn_3_0_2_offset.h` and `dcn_3_1_2_offset.h` both give HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS = 0x06E6 (+0x34C0 = 0x3BA6), _HIGH = 0x06E7 (0x3BA7). Same number, so no remap for this register (INFERRED from the headers; rb_dcn_remap.h not checked for this dword). `third_party/linux-ref` holds headers only: no Linux DC source is in the repo, so the hub translation rules cannot be checked against Linux here.
+
+### 3. Coordinator questions
+**Q1. Is the DAL address for pipe 1 a GPU VA of the desktop?** From the code, no, by construction: `flip+0x58` = memory-object base + offset, and that base is the resource's own memory object (`res+0x88/+0x80`). The only measured instance of this base is the panel's `getPhysicalSegment(0)` = 0xF4_11D25000 (3bnd-dl), which is an MC address. The 0x1_08380000 value (3bnd-bv/bx) comes from the modeset path, not from this flip path, and its high word 1 is unexplained (OPEN). So a GCVM translation is not indicated by any evidence here. Writing DCN_VM_CONTEXT0 (poke policy allows it, 3bnd-bw) would change the display hub's context for every display, including the panel, and has no measured reason. Not recommended.
+
+**Q2. Where does DAL write HUBP1 DCSURF_PRIMARY_SURFACE_ADDRESS, and is the write passed or dropped?**
+- Pipe 1 dwords 0x3BA6/0x3BA7 are on the pipe allow list (rb_pipe_allow.h lines 77-78), so the gate would pass them when the pipe is armed (3bnd-cy). The filter is not the blocker as far as the list goes.
+- No measured DAL write to 0x3BA6/0x3BA7 for pipe 1 with the MSI up: 3bnd-cy and 3bnd-dd read HUBP1 address 0 with the external up; 3bnd-ca found no write after a flip. Our own writes (bring-up 739, follower) are the only ones seen.
+- `RBDMUBFLast` is the DMCUB command ring only. HUBP MMIO is not in it. DAL MMIO writes go through `writeReg32` (vt +0x138, 74732), counted by `dal_writes`/`dal_passed`, which are global counters with no per-dword split. So the counters cannot answer "did DAL write 0x3BA6". OPEN until a per-dword counter exists.
+- Proposal (not built; plugin change, needs approval): count DAL writes to 0x3BA6, 0x3BA7, 0x3BB7, 0x3BBC in `rbgpu_dal_allow` (counter only, no allocation, no lock), plus last value. Break-it: count must rise for the panel's 0x3ACA writes in the same boot (positive control).
+- Does the write carry a VA? Not established; by Q1 it carries MC/physical (inferred).
+
+**Q3. Translate or program the DCN VM?** Not supported by the evidence (Q1). Read first (no write): DCN_VM_CONTEXT0 (0x3A19..0x3A1F), DCN_VM_FB_LOCATION_BASE (0x3935), GCVM context 0 (3bnd-bw). Those reads are already permitted by the poke policy.
+
+### 4. Ranking: where to read the final address (none built)
+1. **RBFlipRaw on getDisplayPipeTransactionFlip (0xbe0f706), post-return, slot = fbIdx.** Proof: the gate is code (`vt[0x190](j)`), the resource is the transaction's own (getPlaneResource), and the record is the code above. This hook already exists (3bnd-cb, `rb_flipraw.h`, `-rbgpuflipprobe`). What is missing: (i) a boot with the MSI at boot (3bnd-cc); (ii) a decoder that reads `out+0x58` (base+offset) and the list at `out+0x10`, and resolves the `out+0x08` conflict. Proof test: for slot 1, `out+0x58` must equal, or lie in, the segment chain of one of the l10r resources (3bnd-dp chain) or a resource seen in RBSurfRes, and the content check (msipattern/rbvram) decides which is the desktop. Break-it: swap `+0x58` for `+0x60` in a copy; the decoder must fail. Risk: low (existing hook, nofault copy, no lock).
+2. **updateSurfaceInfo entry (0xbf9e190), wrap, plane = rsi, path = rdx.** Proof: the plane is built from the same record (offsets above), so plane+0x60 must equal flip+0x58 from #1 for the same flip; the path identifies the display. Risk: per-flip hot path for every display; a leaf that tail-jumps, so the wrap must not change the return value; no allocation or lock.
+3. Not recommended now: a hook on the DC HUBP writer. It is not located (2f), and its risk is higher.
+
+### 5. Evidence limit, stated plainly
+- The chain from WindowServer's transaction to the DAL is CODE. Whether index 1 ever reaches it with the MSI attached is UNMEASURED.
+- The resource in the transaction is a flip resource. Whether it came from an IOSurface (`newResourceWithIOSurface`, as the panel's does in 3bnd-dl) is UNMEASURED for the MSI. If the MSI's resource is not IOSurface-backed, RBSurfRes (which tracks IOSurface resources) will never see it, and that would confirm the coordinator's guess was wrong by construction.
+- OPEN conflicts: (a) 0x08380000 desktop (3bnd-bx) vs no pattern (3bnd-ca); (b) RBFlipRaw `out+0x08` address (3bnd-cc) vs flip+0x08 count (this entry).
+
+### 6. Next (user runs; no restart needed beyond one boot)
+- One armed boot, cable in at boot, `-rbgpuflipprobe` (existing). Read `RBFlipRaw` slot 1 (`a=1`) and slot 0 together with `msipattern` on the MSI. Decode `out+0x58` and `out+0x10..` with the layout in rb_flipraw.h, not `out+0x08`.
+- Read the presenter's `0xd8` byte and AmdDalHelper `0x2cc` byte if a read path exists; both gate the chain for index 1 (CODE). Their absence in any measured boot would say the flip stops before DAL.
+- Claude does not load, install or reboot; the user runs the boot.
+
+**Checks.** No source, build or hosttest change in this entry. Disassembly: `objdump -d --no-show-raw-insn` of build/re/AMDRadeonX6000 and AMDRadeonX6000Framebuffer into the session scratchpad (not committed). Symbol addresses from `nm -m` on the same extracts.
