@@ -78036,3 +78036,10 @@ Why codes: 0 OK, 1 disarmed (boot), 2 dial off, 3 not routed, 4 pipe 1 not in st
 4. The external picture: colours right and no re-run after sleep means the step holds; the remaining issues are in the journal 3bnd-ds list (TOP, MUX, buffer contents).
 
 **Changed (no load).** `src/common/rb_dpstream.h` (new), `tools/hosttest/dpstream_test.c` (new), `src/plugin/kern_start.cpp` (include, `g_dps_*`, `rbgpu_dps_read`, `rbgpu_dps_diag`, `rbgpu_dps_step`, `rbgpu_dps_dial`, the boot arm, the call in the stage 1/2 block), `src/plugin/RembrandtGPUPeer.cpp` (extern and the RBGPUDpStream setProperties key), `tools/hosttest/hosttest.c`, `Makefile` (HOSTTEST_SRCS).
+
+## 3bnd-du (2026-12-20, boot 751, plugin F70DE290, fb AC2588C1): external own desktop at boot, no scripts, colours right
+
+- User: MSI shows its own desktop with right colours after boot; turns red exactly twice during startup, then stays normal.
+- Readout: fo_why 0, fo_match 1, fo_flips 61, dps_runs 2, dps_fail 0, dps_capped 0, p1_part 1. dps_runs 2 matches the two red flashes (INFERRED: each stream restart is one flash).
+- diag_used 1523 of 1536: raise diag_max before adding keys (rule 14).
+- Open: flashes (cosmetic), sleep/wake and replug not tested on this build, 1280x720 only, one boot (rule 44).
