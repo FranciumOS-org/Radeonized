@@ -166,6 +166,9 @@ External display set (opt-in): `-rbgpudal -rbgpudalfb rbgpudalenc=dword
 - `-rbgpunomodelog` (3bnd-bg, default ON under `-rbgpudal`): disarms the RBModeLog recorder (validateDetailedTiming / addTimingInfo / validateTimingForSafeMode log; `tools/re/modelog_decode.py`).
 - `-rbgpumodeallow` (3bi, needs `-rbgpudal`): routes notifyModeValidation and returns 0 for 0xe00002e6 only (`src/common/rb_modeallow.h`); counters `modeallow_*`.
 - `-rbgpuagdcext` (3bnd-cq, needs `-rbgpuagdc`): 0x980 lists every `AMDRadeonX6000_AmdRadeonFramebuffer` on this GPU (panel first, then ascending registry ID); 0x711 accepts an index naming a listed entry; readouts `agdc_ext_*` (`src/common/rb_agdc_ext.h`).
+- `-rbgpudisplaypipe` (default ON; 3bnd-dd): the 2ct found_framebuffer hook stages the first four calls as
+  `fbadopt_1..4` = ms<<16 | count_before<<4 | ret<<1 | passed (`src/common/rb_fbadopt.h`). Bad-boot question
+  (journal 3bnd-dd): are the GPUWrangler `fb0..fb5` tokens -1 at accelerator start, and when do the calls land.
 - `-rbgpuhevc` hardware HEVC · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.
 - Other `-rbgpufb*` experiment args: see the long card (git) or grep the journal.

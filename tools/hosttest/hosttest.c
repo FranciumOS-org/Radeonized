@@ -92,6 +92,7 @@ int flipraw_tests(void);     /* 3bnd-cb */
 int wrangler_tests(void);     /* 3bnd-ck */
 int pipelog_tests(void);     /* 3bnd-cu */
 int txlog_tests(void);       /* 3bnd-db */
+int fbadopt_tests(void);     /* 3bnd-dd */
 int dalsolo_tests(void);     /* 3bnd-cw */
 int agdcext_tests(void);     /* 3bnd-cq */
 int dlpref_tests(void);      /* 3dlp */
@@ -992,6 +993,7 @@ int main(int argc, char **argv)
     failures += wrangler_tests();     /* 3bnd-ck */
     failures += pipelog_tests();      /* 3bnd-cu */
     failures += txlog_tests();        /* 3bnd-db */
+    failures += fbadopt_tests();      /* 3bnd-dd */
     failures += dalsolo_tests();     /* 3bnd-cw */
     failures += agdcext_tests();      /* 3bnd-cq */
     failures += dlpref_tests();       /* 3dlp */

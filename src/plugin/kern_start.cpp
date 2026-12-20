@@ -60,6 +60,7 @@
 #include "rb_physnap.h"   /* 3bnd-ac: PHY snapshots around the phyid-2 transmitter walks */
 #include "rb_modelog.h"  /* 3bnd-bg: the display-mode validation log (recording only) */
 #include "rb_pipelog.h" /* 3bnd-cu: -rbgpudalbind, which framebuffer is framebufferIndex N (recording only) */
+#include "rb_fbadopt.h" /* 3bnd-dd: found_framebuffer timing, first four calls (recording only) */
 #include "rb_txlog.h"   /* 3bnd-db: -rbgputxlog, per-transaction step recorder (recording only) */
 #include "rb_modeallow.h" /* 3bi: -rbgpumodeallow, the 0xe00002e6 refusal override */
 #include "rb_aux2rec.h"   /* 3bnd-t: the AUX2 conversation (recording only) */
@@ -23193,16 +23194,44 @@ static void rbgpu_route_disp_2kt(KernelPatcher &patcher, size_t id,
     }
 }
 
+// 3bnd-dd: the first RB_FBADOPT_CAP calls, timed (src/common/rb_fbadopt.h). Staged
+// through rbgpu_diag_set_num only; the count is read before the forwarded call.
+static volatile uint32_t g_rb_fba_n = 0;
+static const char *const kRbFbaKeys[RB_FBADOPT_CAP] = {
+    "fbadopt_1", "fbadopt_2", "fbadopt_3", "fbadopt_4"
+};
+
+static uint32_t rbgpu_fba_count_before(void *machine) {
+    // IOAccelDisplayMachine::getFramebufferCount reads +0x108 (the pipe count).
+    if (reinterpret_cast<uintptr_t>(machine) < 0xffffff8000000000ULL) {
+        return 0;
+    }
+    return *reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(machine) + 0x108u);
+}
+
+static void rbgpu_fba_record(uint32_t cnt_before, int passed, int ret) {
+    const uint32_t slot = g_rb_fba_n;
+    if (!rb_fbadopt_wants(slot)) {
+        return;
+    }
+    rbgpu_diag_set_num(kRbFbaKeys[slot],
+                       rb_fbadopt_pack(rbgpu_uptime_ms32(), cnt_before, passed, ret));
+    g_rb_fba_n = slot + 1;
+}
+
 static bool hooked_accel_found_framebuffer_2ct(void *machine, void *framebuffer) {
     g_rb_2ct_found_fb_calls++;
+    const uint32_t cnt_before = rbgpu_fba_count_before(machine);
     if (rbgpu_arg("-rbgpudisplaypipe")) {
         bool ret = orig_accel_found_framebuffer_2ct
                        ? orig_accel_found_framebuffer_2ct(machine, framebuffer)
                        : false;
+        rbgpu_fba_record(cnt_before, 1, ret ? 1 : 0);
         rbgpu_log("2ct: found_framebuffer(fb=%p) passed through (-rbgpudisplaypipe) -> %d",
                   framebuffer, ret ? 1 : 0);
         return ret;
     }
+    rbgpu_fba_record(cnt_before, 0, 0);
     g_rb_2ct_found_fb_refused++;
     rbgpu_diag_set_num("found_fb_calls", static_cast<uint64_t>(g_rb_2ct_found_fb_calls));
     rbgpu_diag_set_num("found_fb_refused", static_cast<uint64_t>(g_rb_2ct_found_fb_refused));

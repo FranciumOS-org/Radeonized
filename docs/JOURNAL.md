@@ -77577,3 +77577,73 @@ Boot 20:25, `-rbgputxlog -rbgpuagdcext`, froze; captured over SSH (`logs/stuck-2
   clears from the DAL presenter's vblank. OTG1 interrupt enables were all 0 in 3bnd-cy.
   GUESS until `tools/stuck_poke.sh` (read, then set VSTARTUP/VUPDATE INT_EN 5 s) runs in a stuck boot.
 - Recorder gap: the stuck note is only published on a later event, so it never fires in this stall.
+
+## 3bnd-dd — why external pipes are not created on -rbgpuagdcext boots: timing and the framebuffer index token (2026-12-19, built, not booted)
+
+Static reads of IOAcceleratorFamily2 (25G342) and the plugin, plus `log show` of boots 735, the
+20:31, 20:33 and 20:37 boots (738 current), plus live `ioreg` diag of boot 738. No load, no sudo,
+no reboot. The cause is NOT established. Labels: MEASURED (log, disassembly, diag), INFERENCE.
+
+### MEASURED
+
+- Good boot 735 (boot args at 20:25:24, uptime 0 about 20:25:18): AMD accelerator dump at 20:25:27.45
+  lists `fb0:1 ... fb4:5` for ATY,Belknap@0..4 and `fb5:0` for RBAMDFramebuffer. Then P0..P5 init
+  (pipelog) before the first user-client call, then `Creating FB 1 of 6` at 27.905.
+- Bad boots 20:31:08, 20:33:06, 20:37:46 (738): the same dump lists `fb0:-1 ... fb5:-1` (all six
+  -1). `Pipe creation failed` / `Unable to create IOAccelDisplayPipe` / `0x2002` from WindowServer
+  at 17.8 (20:31), 20.6 (20:33), 56.53 (20:37). First display_change event in each bad boot is at the
+  same millisecond as its first failure.
+- Boot 738 pipelog NVRAM note: the first 16 kept calls are U,T,S1=c2 .. S5=c2 (x5 with U/T), then
+  P0/0=1 as the 16th; total 28, 12 dropped. So the panel's init came AFTER the S calls.
+- Boot 738 live diag (read after 56 s): `rbgpu-disp b=738 hk=1 on=1 calls=8 true=8 false=0
+  first=10236ms | pipe: fb_calls=6 refused=0`. The 2ct hook forwarded all six found_framebuffer calls
+  (`-rbgpudisplaypipe` is default ON in rb_defaults.h:51; it is absent from NVRAM, which is correct).
+  `ax0_fbs`, `ax1_fbs`, `ax2_fbs` = 6 at the last read: the pipe count (+0x108) was 6 at some point.
+- 10236 ms is the first set_display_mode_and_vram call, and it matches the WindowServer failure at
+  56.53 on the 46.27 boot base. So WindowServer's pipe attempts (S calls) came before the adoption of
+  the framebuffers into pipes in 738.
+- Disassembly: `initializeConfigStructure` (0x14b9f36a) stores 0x100000001 at +0xcb0 (limit 1).
+  `found_framebuffer` (0x14b72ffa) compares `cmpl 0xcb0(accel), count` and, at or over it, logs
+  `trying to init too many framebuffers` and returns false. No other writer of +0xcb0 exists in
+  IOAcceleratorFamily2 (grep). No writer in the AMDRadeonX6000 extract either (grep of `0xcb0(`/`$0xcb0`).
+- `IOAccelDisplayMachine::start` (0x14b72c52) calls `found_framebuffer` (vtable 0x8d8) for each
+  framebuffer it finds; `setPipeIndex` returns c2 when index >= the pipe count (+0x108).
+- The dump's second token and `RBAMDFramebuffer` (fbkext) index 0 in the good boot match 3bnd-ct's note:
+  the token is not shown to be the pipe index.
+
+### INFERENCE (not measured)
+
+- In the bad boots the framebuffers are not yet indexed (-1) when the accelerator starts (about 0.3 s
+  after publish), and the pipes are adopted only after WindowServer's first attempt (10.2 s). The good
+  boot's indexes are assigned before the accelerator dump at 27.45 s. What assigns the token is not read.
+- The `+0xcb0 = 1` limit cannot explain the good boot (six pipes) and the bad boot's later six pipes
+  together, unless the limit is changed by a path not found by grep. Not resolved.
+- `-rbgpuagdcext` lists the GPU in the 0x980 AGDC reply (rbgpu_agdc.cpp:435). In boot 738 the arm is on
+  and `agdc_ext_count` is 6. Whether the 0x980 answer, not the pipe, decides the token: not tested.
+
+### RECORDER ADDED (3bnd-dd, recording only, no fix)
+
+- `src/common/rb_fbadopt.h` + `tools/hosttest/fbadopt_test.c` ("fbadopt: all checks passed").
+  Break-it guards F1..F4 (cap off by one; count not clamped; ms truncated to 16 bits; passed/ret swapped)
+  each mutated in a copy of the header and caught; the control passes.
+- The 2ct hook (`hooked_accel_found_framebuffer_2ct`, kern_start.cpp) stages the first four calls as
+  diag keys `fbadopt_1`..`fbadopt_4`, value = ms<<16 | count_before<<4 | ret<<1 | passed (count is read
+  before the forwarded call). Budget: 4 keys (diag_used 1451 -> about 1455 of 1536).
+- Build: `make plugin` exit 0 (pipelog and fbadopt checks pass); `kmutil libraries -p` exit 0; new UUID
+  C56FD693-F476-344F-B37B-A0F32F512C3B (was EDB00C5C-F566-333C-9FEB-5E2760D05754).
+- Pre-existing hosttest failures unchanged by this entry: smu13, dpdto, dcio need the discovery dump
+  (tests/data/rembrandt-680m-*.bin), so `hosttest` exits 1 on this clone.
+
+### READ NEXT BOOT (no fix is in this change)
+
+1. `ioreg -rl -c RembrandtGPUPeer`: `fbadopt_1..4` (decode ms, count, ret, passed), `found_fb_calls`,
+   `ax0_fbs`. If `fbadopt_1` ms is below the 10236 ms first display call, adoption precedes WindowServer.
+2. `log show` of the boot window, predicate `eventMessage CONTAINS "fb0:"` (the GPUWrangler dump; default
+   level shows it): is the second token -1 or assigned at the accelerator start?
+3. Both together with `nvram rbgpu-pipelog` (its first 16 calls).
+
+### GUESS (stated as a guess)
+
+- The fix, if the token is the gate, is to make the framebuffers index before the accelerator's
+  start walk, which is not a plugin change we have yet. Do not hook the framebuffer index without
+  reading who writes it.
