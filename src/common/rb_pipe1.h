@@ -347,6 +347,11 @@ static inline uint32_t rb_pipe1_plan_surface(uint32_t lo, uint32_t hi, uint32_t 
                                         * 0x08 on macOS's ARGB8888 scanout (journal 2os), and the pipe-1
                                         * readback 8 under the DAL's own 8-bit 1920x1080 scanout (boot 762,
                                         * p1_fmt 8, journal 3bnd-eo). Not a pattern measurement. */
+/* 3bnd-ev: the vertical flip OR'd into the HUBP1 format word by the follower. A WindowServer
+ * surface is stored bottom-up; ROTATION_ANGLE 180 (bits 9:8 = 2, 0x200) with H_MIRROR_EN (bit 10,
+ * 0x400) shows it upright (rotate-180 + horizontal mirror == vertical flip). Live proof: boot 769,
+ * HUBP1 DCSURF_SURFACE_CONFIG 0x608 (journal 3bnd-ev). Header: dcn_3_1_2_sh_mask.h. */
+#define RB_P1_FMT_VFLIP    0x600u
 #define RB_PIPE1_PIXFMT    0x6c313072u   /* 'l10r' IOSurface pixel format (3bnd-dj) */
 #define RB_PIPE1_PIXFMT_BGRA 0x42475241u /* 'BGRA' IOSurface pixel format, 8-bit (3bnd-eo) */
 

@@ -16,7 +16,7 @@ static void ck(int cond, const char *what) {
 
 static struct rb_fo_fmt ffm(uint32_t val, uint32_t cur, uint32_t need) {
     struct rb_fo_fmt f;
-    f.val = val; f.cur = cur; f.need = need;
+    f.val = val; f.cur = cur; f.need = need; f.flip = 0u;
     return f;
 }
 
@@ -120,10 +120,10 @@ static void case_fmt(void) {
     n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
     ck(n == 4u && o[0].val == 0x8u && o[1].val == 0x8u && o[2].dw == 0x3ba7u,
        "eo plan: a new BGRA segment writes the pair with the surface (format, format, hi, lo)");
-    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0u, 0u }) == 1u, "eo stale: never written is stale");
-    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0x8u, 0u }) == 0u, "eo stale: the same word is not stale");
-    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0x8u, 1u }) == 1u, "eo stale: a forced pair is stale");
-    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0xau, 0u }) == 1u, "eo stale: another candidate's word is stale");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0u, 0u, 0u }) == 1u, "eo stale: never written is stale");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0x8u, 0u, 0u }) == 0u, "eo stale: the same word is not stale");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0x8u, 1u, 0u }) == 1u, "eo stale: a forced pair is stale");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0xau, 0u, 0u }) == 1u, "eo stale: another candidate's word is stale");
     ck(rb_fo_plan_word(o, n, 0x3b81u) == 0x8u && rb_fo_plan_word(o, n, 0x42fau) == 0x8u
        && rb_fo_plan_word(o, n, 0x9020u) == 0u, "eo plan word: reads the format words, 0 when absent");
 }
@@ -585,6 +585,73 @@ static void case_l10r_unseen(void) {
        && why == RB_FO_OK && unseen == 1u, "eq unseen 720: the unseen 720p l10r is used and flagged");
 }
 
+/* 3bnd-ev: RBGPUFollowFlip. The HUBP1 word is the format with the vertical flip 0x600 ORed in
+ * (0x608 BGRA, 0x60a l10r) when the dial is on; the DPP word stays the bare format. Only the exact
+ * words 0x8, 0xa, 0x608, 0x60a are allowed for HUBP1; anything else writes nothing. */
+static void case_flip(void) {
+    struct rb_fo_fmt f;
+    struct rb_pipe1_w o[RB_PIPE1_MAX];
+    uint32_t n, v = 7u;
+    ck(RB_P1_FMT_VFLIP == 0x600u, "flip: the vertical flip is 0x600 (ROTATION 180 | H_MIRROR)");
+    /* the word: flip on ORs 0x600 in, flip off is the bare format */
+    f = (struct rb_fo_fmt){ 0x8u, 0u, 0u, 1u };
+    ck(rb_fo_fmt_word(&f) == 0x608u, "flip on: BGRA is word 0x608");
+    f = (struct rb_fo_fmt){ 0xau, 0u, 0u, 1u };
+    ck(rb_fo_fmt_word(&f) == 0x60au, "flip on: l10r is word 0x60a");
+    f = (struct rb_fo_fmt){ 0x8u, 0u, 0u, 0u };
+    ck(rb_fo_fmt_word(&f) == 0x8u, "flip off: BGRA is unchanged 0x8");
+    f = (struct rb_fo_fmt){ 0xau, 0u, 0u, 0u };
+    ck(rb_fo_fmt_word(&f) == 0xau, "flip off: l10r is unchanged 0xa");
+    f = (struct rb_fo_fmt){ 0u, 0u, 0u, 1u };
+    ck(rb_fo_fmt_word(&f) == 0u, "flip on: a candidate with no format has no word");
+    /* the plan: a new BGRA segment writes DPP 0x8 and HUBP1 0x608, then hi and lo */
+    f = (struct rb_fo_fmt){ 0x8u, 0x8u, 0u, 1u };
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    ck(n == 4u && o[0].dw == 0x42fau && o[0].val == 0x8u && o[1].dw == 0x3b81u && o[1].val == 0x608u,
+       "flip plan: BGRA writes DPP 0x8 and HUBP1 0x608");
+    ck(n == 4u && rb_fo_plan_word(o, n, 0x3b81u) == 0x608u && rb_fo_plan_word(o, n, 0x42fau) == 0x8u,
+       "flip plan word: HUBP1 reads 0x608, DPP reads 0x8");
+    f = (struct rb_fo_fmt){ 0xau, 0xau, 0u, 1u };
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    ck(n == 4u && o[0].val == 0xau && o[1].val == 0x60au, "flip plan: l10r writes DPP 0xa and HUBP1 0x60a");
+    /* flip off: the bare word, and the flip-on word already written is stale (rewritten) */
+    f = (struct rb_fo_fmt){ 0x8u, 0x8u, 0u, 0u };
+    ck(rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 4u
+       && o[1].val == 0x8u, "flip off: a segment writes HUBP1 0x8");
+    f = (struct rb_fo_fmt){ 0x8u, 0x608u, 0u, 0u };
+    ck(rb_fo_fmt_stale(&f) == 1u, "flip off: a 0x608 left on HUBP1 is stale and rewritten");
+    ck(rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 2u
+       && o[1].val == 0x8u, "flip off: the stale 0x608 is restored to 0x8 with no surface change");
+    /* flip on: the same word is not stale (no rewrite), a bare word is stale */
+    f = (struct rb_fo_fmt){ 0x8u, 0x608u, 0u, 1u };
+    ck(rb_fo_fmt_stale(&f) == 0u, "flip on: a 0x608 already on HUBP1 is not stale");
+    ck(rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 0u,
+       "flip on: 0x608 already written at the same address writes nothing");
+    f = (struct rb_fo_fmt){ 0x8u, 0x8u, 0u, 1u };
+    ck(rb_fo_fmt_stale(&f) == 1u, "flip on: a bare 0x8 on HUBP1 is stale");
+    /* adoption (3bnd-eo): the readback keeps the flip, so it is the word it is */
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0xau, 0x60au, 0u, 1u }) == 0u, "flip adopt: 0x60a is the l10r flip word");
+    /* the allowlist: exact words only */
+    ck(rb_fo_hubp_word_ok(0x8u) == 1u && rb_fo_hubp_word_ok(0xau) == 1u, "allow: 0x8 and 0xa are allowed");
+    ck(rb_fo_hubp_word_ok(0x608u) == 1u && rb_fo_hubp_word_ok(0x60au) == 1u, "allow: 0x608 and 0x60a are allowed");
+    ck(rb_fo_hubp_word_ok(0x1608u) == 0u, "allow: 0x1608 is refused");
+    ck(rb_fo_hubp_word_ok(0x300u) == 0u, "allow: 0x300 (the rotation alone) is refused");
+    ck(rb_fo_hubp_word_ok(0x408u) == 0u && rb_fo_hubp_word_ok(0x208u) == 0u, "allow: 0x408 and 0x208 are refused");
+    ck(rb_fo_hubp_word_ok(0x0u) == 0u && rb_fo_hubp_word_ok(0x9u) == 0u, "allow: 0 and 0x9 are refused");
+    /* a plan whose HUBP1 word is outside the allowed set writes nothing */
+    f = (struct rb_fo_fmt){ 0x300u, 0u, 0u, 0u };
+    ck(rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 0u,
+       "allow plan: a 0x300 word is refused, nothing written");
+    f = (struct rb_fo_fmt){ 0x8u, 0x8u, 1u, 0u };
+    ck(rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 2u
+       && o[1].val == 0x8u, "allow plan: a forced pair with flip off writes 0x8");
+    /* the dial: 0 and 1 are stored, anything else is refused and leaves the value */
+    v = 1u;
+    ck(rb_fo_flip_dial(&v, 0u) == 0u && v == 0u, "flip dial: 0 stores off");
+    ck(rb_fo_flip_dial(&v, 1u) == 0u && v == 1u, "flip dial: 1 stores on");
+    ck(rb_fo_flip_dial(&v, 2u) == 1u && v == 1u, "flip dial: 2 is refused and the value stays");
+}
+
 int follow_tests(void) {
     const int before = fails;
     case_sel();
@@ -605,6 +672,7 @@ int follow_tests(void) {
     case_l10r_lifecycle();
     case_l10r_capacity();
     case_l10r_unseen();
+    case_flip();
     if (fails == before) printf("follow: ok\n");
     return fails - before;
 }

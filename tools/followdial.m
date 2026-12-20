@@ -9,6 +9,8 @@
  *   followdial fmt auto|l10r|bgra
  *                           RBGPUFollowFmt (3bnd-ep): filter the candidates by format. auto keeps
  *                           the default (at 1920x1080, sel 0 prefers an accepted 'l10r' over 'BGRA').
+ *   followdial flip on|off  RBGPUFollowFlip (3bnd-ev): on (default) writes the HUBP1 format word with
+ *                           the vertical flip (0x608 BGRA, 0x60a l10r); off writes 0x8 / 0xa.
  *
  * The sel and fmt dials act on the next refresh (one pipe-1 pass); fo_sel_now, fo_fmt_dial,
  * fo_sel_lo / fo_sel_hi (decimal segment address), fo_sel_oob, fo_cand_n_l10r and fo_cand_n_bgra
@@ -33,7 +35,8 @@ static void printState(io_service_t peer)
         @"fo_newest", @"fo_seq", @"fo_match", @"fo_src_lo", @"fo_src_hi", @"fo_tile_assumed",
         @"p1_stage", @"p1_why", @"p1_hact", @"p1_vact",
         @"fo_sel_now", @"fo_fmt_dial", @"fo_cand_n_l10r", @"fo_cand_n_bgra", @"fo_sel_lo",
-        @"fo_sel_hi", @"fo_sel_oob", @"dal_p1_lo", @"dal_p1_hi", @"dal_p1_valid"
+        @"fo_sel_hi", @"fo_sel_oob", @"dal_p1_lo", @"dal_p1_hi", @"dal_p1_valid",
+        @"fo_flip", @"fo_fmt_hubp", @"fo_fmt_dpp"
     };
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
         id v = diag[keys[i]];
@@ -45,7 +48,7 @@ int main(int argc, char **argv)
 {
     @autoreleasepool {
         if (argc != 2 && argc != 3) {
-            fprintf(stderr, "usage: followdial state | off | on | sel <n> | fmt auto|l10r|bgra\n");
+            fprintf(stderr, "usage: followdial state | off | on | sel <n> | fmt auto|l10r|bgra | flip on|off\n");
             return 2;
         }
         NSString *verb = [NSString stringWithUTF8String:argv[1]];
@@ -80,9 +83,21 @@ int main(int argc, char **argv)
             set = @{ @"RBGPUFollowFmt": @(v) };
             label = [NSString stringWithFormat:@"fmt %@", f];
         }
+        else if ([verb isEqualToString:@"flip"] && argc == 3) {
+            NSString *f = [NSString stringWithUTF8String:argv[2]];
+            uint32_t v;
+            if ([f isEqualToString:@"on"])       v = 1;
+            else if ([f isEqualToString:@"off"]) v = 0;
+            else {
+                fprintf(stderr, "flip takes on or off\n");
+                return 2;
+            }
+            set = @{ @"RBGPUFollowFlip": @(v) };
+            label = [NSString stringWithFormat:@"flip %@", f];
+        }
         else if (![verb isEqualToString:@"off"] && ![verb isEqualToString:@"on"] &&
                  ![verb isEqualToString:@"state"] && ![verb isEqualToString:@"sel"] &&
-                 ![verb isEqualToString:@"fmt"]) {
+                 ![verb isEqualToString:@"fmt"] && ![verb isEqualToString:@"flip"]) {
             fprintf(stderr, "bad arguments\n");
             return 2;
         }

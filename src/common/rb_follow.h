@@ -303,11 +303,31 @@ static inline uint32_t rb_fo_arm(uint32_t want, uint32_t pipe1, uint32_t stock, 
  * an 8-bit candidate to an l10r one (or back) rewrites it even at the same address. */
 struct rb_fo_fmt {
     uint32_t val, cur, need;
+    uint32_t flip;   /* 3bnd-ev: RBGPUFollowFlip, 1 = OR RB_P1_FMT_VFLIP into the HUBP1 word */
 };
+
+/* 3bnd-ev: the HUBP1 format word the follower writes: the format, with the vertical flip when the
+ * flip dial is on. The DPP word is always the bare format (rb_fo_plan). 0 stays 0 (not followed). */
+static inline uint32_t rb_fo_fmt_word(const struct rb_fo_fmt *f) {
+    return (f->flip && f->val != 0u) ? (f->val | RB_P1_FMT_VFLIP) : f->val;
+}
+
+/* 3bnd-ev: the only HUBP1 format words the follower may write, exact values: 0x8 and 0xa, each
+ * alone or with the vertical flip 0x600 (0x608, 0x60a). Anything else (0x1608, 0x300, ...) is refused. */
+static inline uint32_t rb_fo_hubp_word_ok(uint32_t w) {
+    return (w == 0x8u || w == 0xau || w == 0x608u || w == 0x60au) ? 1u : 0u;
+}
 
 /* 1 when the format pair must be written: forced, or the last written word is not this candidate's. */
 static inline uint32_t rb_fo_fmt_stale(const struct rb_fo_fmt *f) {
-    return (f->need || f->cur != f->val) ? 1u : 0u;
+    return (f->need || f->cur != rb_fo_fmt_word(f)) ? 1u : 0u;
+}
+
+/* 3bnd-ev: RBGPUFollowFlip. 0 off, 1 on (the default). Other values are refused (returns 1). */
+static inline uint32_t rb_fo_flip_dial(uint32_t *flip, uint32_t v) {
+    if (v > 1u) return 1u;
+    *flip = v;
+    return 0u;
 }
 
 /* The word the plan writes to one format register (0 when the plan has none). */
@@ -333,9 +353,11 @@ static inline uint32_t rb_fo_plan(uint32_t lo, uint32_t hi, uint32_t cur_lo, uin
     uint32_t n = 0u;
     if (!surf && !pitch && !fmt) return 0u;
     if (need > cap) return 0u;
+    /* 3bnd-ev: a HUBP1 word outside the allowed set is refused: nothing is written. */
+    if (fmt && !rb_fo_hubp_word_ok(rb_fo_fmt_word(f))) return 0u;
     if (fmt) {
         o[n].dw = RB_P1_FMT_DPP;  o[n].val = f->val; n++;
-        o[n].dw = RB_P1_FMT_HUBP; o[n].val = f->val; n++;
+        o[n].dw = RB_P1_FMT_HUBP; o[n].val = rb_fo_fmt_word(f); n++;
     }
     if (pitch) {
         o[n].dw = RB_P1_HUBP1_PITCH; o[n].val = pitch_m1; n++;

@@ -13125,6 +13125,7 @@ static uint32_t g_fo_best   = RB_FO_ALL;           /* index of the chosen candid
 /* 3bnd-ep: the selection dials (RBGPUFollowFmt, RBGPUFollowSel) and their readouts. The dials
  * are stored by the setProperties thread and read by the refresh thread on its next pass. */
 static uint32_t g_fo_fmtdial = RB_FO_FMT_AUTO;     /* 0 auto, 1 l10r, 2 bgra               */
+static uint32_t g_fo_flip    = 1u;                 /* 3bnd-ev: RBGPUFollowFlip, 1 = vertical flip (0x608/0x60a) */
 static uint32_t g_fo_sel     = 0u;                 /* 0 newest, k = k-th newest accepted    */
 static uint32_t g_fo_sel_oob = 0u;                 /* refused dial values + SELOOB refreshes */
 static uint32_t g_fo_sel_lo = 0u, g_fo_sel_hi = 0u;   /* the chosen candidate's address     */
@@ -13573,6 +13574,15 @@ uint32_t rbgpu_follow_sel_dial(uint32_t v) {
 uint32_t rbgpu_follow_fmt_dial(uint32_t v) {
     const uint32_t r = rb_fo_fmt_dial(&g_fo_fmtdial, v);
     rbgpu_diag_set_num("fo_fmt_dial", g_fo_fmtdial);
+    return r;
+}
+
+/* 3bnd-ev: RBGPUFollowFlip. 0 writes the bare format word (0x8/0xa), 1 (default) ORs the vertical
+ * flip into the HUBP1 word (0x608/0x60a). Other values are refused. Takes effect on the next
+ * follow write (the format pair is rewritten when the word changes, rb_fo_fmt_stale). */
+uint32_t rbgpu_follow_flip_dial(uint32_t v) {
+    const uint32_t r = rb_fo_flip_dial(&g_fo_flip, v);
+    rbgpu_diag_set_num("fo_flip", g_fo_flip);
     return r;
 }
 
@@ -16617,6 +16627,7 @@ static void rbgpu_follow_diag(void) {
     rbgpu_diag_set_num("fo_fmt_dpp",  g_fo_fmt_dpp);    /* 3bnd-eo: last DPP format word written   */
     rbgpu_diag_set_num("fo_sel_now",  g_fo_sel);        /* 3bnd-ep: the sel dial in effect          */
     rbgpu_diag_set_num("fo_fmt_dial", g_fo_fmtdial);    /* 3bnd-ep: 0 auto, 1 l10r, 2 bgra          */
+    rbgpu_diag_set_num("fo_flip",     g_fo_flip);       /* 3bnd-ev: RBGPUFollowFlip in effect       */
     rbgpu_diag_set_num("fo_cand_n_l10r", g_fo_n_l10r);  /* 3bnd-ep: distinct accepted, at OTG1 size */
     rbgpu_diag_set_num("fo_cand_n_bgra", g_fo_n_bgra);
     rbgpu_diag_set_num("fo_sel_lo",   g_fo_sel_lo);     /* 3bnd-ep: address of the chosen candidate */
@@ -16854,7 +16865,8 @@ void rbgpu_pipe1_refresh(void) {
             rbgpu_p1_snap(&g_p1_base);
             /* 3bnd-eo: an adopted pipe keeps its format word, so the follow writes the pair only
              * when the candidate needs another one (720p adoption stays as before). */
-            g_fo_fmt_cur = g_p1_base.fmt & 0x7fu;
+            /* 3bnd-ev: the flip bits are kept too, so an adopted 0x608 is the word it is (not 0x8). */
+            g_fo_fmt_cur = g_p1_base.fmt & (0x7fu | RB_P1_FMT_VFLIP);
         }
     }
 
@@ -16878,6 +16890,7 @@ void rbgpu_pipe1_refresh(void) {
             ff.val  = rb_fo_fmt_val(g_fo_c[g_fo_best].fmt);
             ff.cur  = g_fo_fmt_cur;
             ff.need = g_fo_fmt_need;
+            ff.flip = g_fo_flip;   /* 3bnd-ev: the HUBP1 word gets the vertical flip (rb_fo_fmt_word) */
             n = rb_fo_plan(lo, hi, cur_lo, cur_hi, g_pipe1_stage == 1u ? 1u : 0u, &ff,
                            g.pitch_m1, rbgpu_p1_rd(RB_P1_HUBP1_PITCH), plan, RB_PIPE1_MAX);
             if (n == 0u) {
