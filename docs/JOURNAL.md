@@ -77921,3 +77921,29 @@ Fixes the two "Bugs from testers" in `docs/PLAN.md`. No load, install, reboot, s
 - `system_profiler SPDisplaysDataType`
 - Expected: `RBFBNativeRate1616` / 65536 is the panel's own rate (exactly 60 Hz = 0x3c0000 only for a true 60.000 Hz panel; 59.94 Hz panels read a little under), `RBFBNativeWhy` 0, and the Displays pane agrees. A refusal shows `RBFBNativeWhy` 50..54 and `RBFBNativeRate1616` 3932160.
 - Ask for both outputs, plus the panel's rate in Displays settings, from one boot, and whether `RBFBNativeSrc` is 2 (MEASURED) or 5 (FALLBACK).
+
+## 3bnd-dq (2026-12-20, boot 748, live, read-only: dtrace tracemem and fbt, rbvram, rbpoke r; no load, no reboot, no MMIO write, no src change): what says which buffer is newest
+
+**Result: no kernel field found that says which buffer holds the newest frame. Not built.** The only per-frame signal found is the draw calls on the resource (fbt), which a plugin hook could count. The minute change on the MSI shows the order: the scanned buffer (0x10385000, resource 0xffffff9043b3f500 = surface 0x6) updates first.
+
+**Pointers stay valid.** Both resources (0xffffff9043b3f500, 0xffffff9043b3fb00) and their p1/p2/segment pointers were constant over 00:42 to 01:01 (monitor 00:42:16 to 00:46:59, 93 polls; later reads to 00:59). Resource bytes read: first 2 KB only (tracemem returned 2048 bytes for 0x800).
+
+**Objects checked (no per-frame counter):**
+- res0 and resC: no dword changed over 130 s (00:57:22 to 00:59:35), including the 4 completes on resC at 00:58:00 (fbt `AMDAccelResource::complete`).
+- p1 (res+0x70): a few pointer-like dwords (+0xb0, +0xb8, +0x1a0, +0x1bc) change rarely, not tied to draws.
+- p2: no change.
+- IOSurface object: not found. Heap walk from res to depth 3 (791 objects) found no 1280x720 object with surface id 0x6/0xc or format l10r at +0x10, +0x58, +0x60, +0x80.
+
+**Draw bursts (fbt, predicate on the six pointers; per call: prepare, initFillRegions, initMaskMemoryData, getStorageResource, add/removeFromChannel, dirtyLevel, checkDirty, complete):**
+- resC (B, 0x12ffa000): 75 events in one second at 00:52:35, and again at 00:53:01. 4 completes at 00:58:00.
+- res0 (A, 0x10385000): none in those windows (00:52:58 to 00:53:18). About 8000 events each on res0 and resC over 00:53:35 to 00:54:13: both busy, with no clear order.
+
+**Clock (rbvram, box x 1220..1266, y 6..26, text = channel max > 90):**
+- A changed to the new minute at 00:43:00 and 00:52:00.07, and B 15 s later (00:43:15). B stayed on the old minute until at least 00:52:24.
+- The box also changes without a minute change (about every 0.5 s on A during 00:53:50 to 00:54:08). Only whole-minute transitions are used as evidence.
+
+**Reading.** The scanned buffer A is the first to update at a minute change. B is drawn in bursts and lags. A plugin that wants "newest" needs a kernel-readable counter. Options, none built:
+1. A hook counter per resource pointer on `AMDRadeonX6000_AMDAccelResource::complete` (or `IOAccelResource2::dirtyLevel`): count and last-tick only, no lock or allocation under the hook, as in the other recorders. Test it on the next minute change (A first, then B).
+2. The IOSurface seed, once its object is located (not located; the walk from res did not reach it).
+
+Decision for the user: option 1 changes src/ and needs a plugin build and a boot. Nothing was changed here.
