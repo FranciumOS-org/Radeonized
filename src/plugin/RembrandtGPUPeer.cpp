@@ -157,6 +157,7 @@ extern uint32_t rbgpu_dmubw_dial_high(uint32_t high);
 extern uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low);
 extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
+extern uint32_t rbgpu_extflip_dial(uint32_t v);   /* 3bnd-dm */
 extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
 extern bool rbgpu_poke_dial(uint64_t arg);                  /* 3dpk */
 extern bool rbgpu_vram_dial(uint64_t arg);                 /* 3bnd-bz */
@@ -4341,6 +4342,14 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
 
     /* 3bnd-o: the -rbgpudmubwin dials. Nothing is written unless one of these
      * keys arrives. Refusals are nonzero verdict codes, counted in the diag. */
+    /* 3bnd-dm: -rbgpuextflip runtime dial. 0 disarms the external completion override,
+     * 1 re-arms it (refused after the watchdog disarm for this boot). */
+    OSNumber *dext = OSDynamicCast(OSNumber, dict->getObject("RBGPUExtFlip"));
+    if (dext) {
+        handled++;
+        if (rbgpu_extflip_dial(dext->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
     OSNumber *dhi = OSDynamicCast(OSNumber, dict->getObject("RBDMUBWHigh"));
     if (dhi) {
         handled++;

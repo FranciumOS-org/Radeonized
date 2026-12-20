@@ -258,6 +258,28 @@ static void case_lost(void) {
     ck(rb_pipe1_lost(1u, RB_P1_OK, &in, &g) == 1u, "guard lost: pitch reset to 0x77f after wake is lost");
 }
 
+static void case_src(void) {
+    struct rb_pipe1_geom g;
+    struct rb_pipe1_w w[4];
+    g.hact = 1280u; g.vact = 720u; g.viewport = 0x02d00500u; g.pitch_m1 = 1279u; g.measured = 1u;
+    ck(rb_pipe1_src_verdict(0x6c313072u, 1u, 0u, 5120u, 0x12c8d000u, 0xf4u, 0xf4u, &g) == RB_P1_S_OK,
+       "src: l10r linear 5120 in range accepted");
+    ck(rb_pipe1_src_verdict(0x42475241u, 1u, 0u, 5120u, 0x12c8d000u, 0xf4u, 0xf4u, &g) == RB_P1_S_FORMAT,
+       "src: non-l10r refused as format");
+    ck(rb_pipe1_src_verdict(0x6c313072u, 1u, 1u, 5120u, 0x12c8d000u, 0xf4u, 0xf4u, &g) == RB_P1_S_TILED,
+       "src: tiled refused");
+    ck(rb_pipe1_src_verdict(0x6c313072u, 0u, 0u, 5120u, 0x12c8d000u, 0xf4u, 0xf4u, &g) == RB_P1_S_TILED,
+       "src: unknown tiling refused");
+    ck(rb_pipe1_src_verdict(0x6c313072u, 1u, 0u, 5121u, 0x12c8d000u, 0xf4u, 0xf4u, &g) == RB_P1_S_PITCH,
+       "src: wrong stride refused");
+    ck(rb_pipe1_src_verdict(0x6c313072u, 1u, 0u, 5120u, 0x12c8d001u, 0xf4u, 0xf4u, &g) == RB_P1_S_ADDR,
+       "src: unaligned address refused");
+    ck(rb_pipe1_plan_fmt(w, 4u) == 2u && w[0].dw == 0x42fau && w[1].dw == 0x3b81u && w[0].val == 0xau && w[1].val == 0xau,
+       "fmt: DPP1 and HUBP1 format words, value 0xa");
+    ck(rb_pipe1_plan_fmt(w, 1u) == 0u, "fmt: short cap writes nothing");
+    ck(rb_pipe1_dw_ok(0x42fau) && rb_pipe1_dw_ok(0x3b81u), "fmt: both words on the pipe-1 allowlist");
+}
+
 int pipe1_tests(void) {
     int before = fails;
     case_owned();
@@ -279,6 +301,7 @@ int pipe1_tests(void) {
     case_surface_plan();
     case_exact();
     case_codes();
+    case_src();
     if (fails == before) { printf("pipe1: ok\n"); }
     return fails - before;
 }

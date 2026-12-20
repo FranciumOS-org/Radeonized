@@ -97,6 +97,7 @@ int dalsolo_tests(void);     /* 3bnd-cw */
 int pipe1_tests(void);        /* 3bnd-dh */
 int surfrec_tests(void);      /* 3bnd-dh */
 int surfres_tests(void);     /* 3bnd-dj */
+int extflip_tests(void);     /* 3bnd-dm */
 int agdcext_tests(void);     /* 3bnd-cq */
 int dlpref_tests(void);      /* 3dlp */
 int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
@@ -1001,6 +1002,7 @@ int main(int argc, char **argv)
     failures += pipe1_tests();        /* 3bnd-dh */
     failures += surfrec_tests();      /* 3bnd-dh */
     failures += surfres_tests();      /* 3bnd-dj */
+    failures += extflip_tests();      /* 3bnd-dm */
     failures += agdcext_tests();      /* 3bnd-cq */
     failures += dlpref_tests();       /* 3dlp */
     failures += dcio_tests(have_real ? &real_disc : NULL);   /* 3ext-n */

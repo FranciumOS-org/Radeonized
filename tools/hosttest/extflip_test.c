@@ -1,0 +1,163 @@
+/* extflip_test.c: 3bnd-dm - -rbgpuextflip pure logic (src/common/rb_extflip.h).
+ *
+ * Each guard has a case in which that guard alone decides the answer, so a break of
+ * that guard flips exactly that case (rule 48). The panel case (fbIdx 0) is the
+ * "never alter the panel" check. */
+#include <stdio.h>
+#include <stdint.h>
+
+#include "../../src/common/rb_extflip.h"
+
+static int fails;
+static void ck(int cond, const char *what) {
+    if (!cond) { printf("FAIL extflip: %s\n", what); fails++; }
+}
+
+static void fresh(struct rb_extflip_st *s) {
+    rb_extflip_init(s, RB_EXTFLIP_OK);
+    s->routed = 1u;
+}
+
+static void case_arm(void) {
+    ck(rb_extflip_arm(0, 0, 1, 1) == RB_EXTFLIP_DISARMED, "arm: flag absent disarms");
+    ck(rb_extflip_arm(1, 1, 1, 1) == RB_EXTFLIP_DISARMED, "arm: stock boot disarms");
+    ck(rb_extflip_arm(1, 0, 0, 1) == RB_EXTFLIP_NOAGDC, "arm: no agdcext refused");
+    ck(rb_extflip_arm(1, 0, 1, 0) == RB_EXTFLIP_NOPIPE1, "arm: no pipe1 refused");
+    ck(rb_extflip_arm(1, 0, 1, 1) == RB_EXTFLIP_OK, "arm: all present arms");
+    struct rb_extflip_st s;
+    rb_extflip_init(&s, RB_EXTFLIP_NOPIPE1);
+    ck(s.armed == 0u, "init: a refused why leaves the override disarmed");
+    rb_extflip_init(&s, RB_EXTFLIP_OK);
+    ck(s.armed == 1u && s.why == RB_EXTFLIP_OK, "init: OK arms");
+}
+
+static void case_disarmed_is_orig(void) {
+    struct rb_extflip_st s;
+    rb_extflip_init(&s, RB_EXTFLIP_DISARMED);
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 7u) == 0u, "disarmed: original 0 returned");
+    ck(rb_extflip_cmp(&s, 1u, 1u, 1u, 1u, 7u) == 1u, "disarmed: original 1 returned");
+    ck(s.calls == 0u && s.held == 0u && s.ready == 0u, "disarmed: no counts, no state");
+}
+
+static void case_panel(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    ck(rb_extflip_cmp(&s, 0u, RB_EXTFLIP_PANEL, 1u, 1u, 9u) == 0u, "panel: original 0 kept even when current");
+    s.tick = 5u;
+    ck(rb_extflip_cmp(&s, 0u, RB_EXTFLIP_PANEL, 1u, 1u, 9u) == 0u, "panel: no override after ticks");
+    ck(s.pend_valid == 0u && s.ready == 0u && s.calls == 0u, "panel: no pending state, no calls counted");
+    ck(s.panel_skip == 2u, "panel: skips counted");
+}
+
+static void case_unreadable(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    ck(rb_extflip_cmp(&s, 0u, RB_EXTFLIP_FBIX_NONE, 1u, 1u, 9u) == 0u, "unreadable index: original kept");
+    ck(s.unreadable == 1u && s.pend_valid == 0u, "unreadable index: counted, no pending");
+}
+
+static void case_orig_done(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    ck(rb_extflip_cmp(&s, 1u, 1u, 1u, 1u, 3u) == 1u, "orig complete on ext: complete");
+    ck(s.done_orig == 1u && s.pend_valid == 0u, "orig complete: counted, pending cleared");
+}
+
+static void case_not_current(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    ck(rb_extflip_cmp(&s, 0u, 1u, 0u, 1u, 3u) == 0u, "not current: original 0 kept");
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 0u, 3u) == 0u, "no txn ID read: original 0 kept");
+    ck(s.not_cur == 2u && s.pend_valid == 0u, "not current: counted, no pending");
+}
+
+static void case_hold_then_ready(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u) == 0u, "first sight: held, not yet ready");
+    ck(s.pend_valid == 1u && s.pend_id == 3u && s.held == 1u, "first sight: pending recorded");
+    ck(rb_extflip_tick(&s, 1u) == 1u, "tick with pending and pipe: signal the pipe");
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u) == 1u, "after HOLD ticks: ready, complete");
+    ck(s.ready == 1u && s.pend_valid == 0u, "ready: counted, pending cleared");
+}
+
+static void case_new_id_restarts(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
+    rb_extflip_tick(&s, 1u);
+    rb_extflip_tick(&s, 1u);
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 4u) == 0u, "new txn ID: age restarts, not ready");
+    ck(s.pend_id == 4u, "new txn ID: pending ID updated");
+}
+
+static void case_tick_no_pipe(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
+    ck(rb_extflip_tick(&s, 0u) == 0u, "tick without pipe pointer: no call");
+    ck(s.vbl_skip == 1u, "tick without pipe pointer: skip counted");
+    struct rb_extflip_st idle;
+    fresh(&idle);
+    ck(rb_extflip_tick(&idle, 1u) == 0u, "tick with nothing pending: no call");
+}
+
+static void case_watchdog(void) {
+    struct rb_extflip_st s;
+    uint32_t i;
+    fresh(&s);
+    rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
+    for (i = 0u; i < RB_EXTFLIP_STALL; i++) rb_extflip_tick(&s, 1u);
+    ck(s.armed == 1u, "watchdog: pending age at STALL does not yet disarm");
+    rb_extflip_tick(&s, 1u);
+    ck(s.armed == 0u && s.why == RB_EXTFLIP_STALLED, "watchdog: pending past STALL disarms");
+    ck(s.stall_disarm == 1u && s.note_due == 1u, "watchdog: counted and note requested");
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u) == 0u, "after disarm: the override never answers");
+    ck(rb_extflip_cmp(&s, 1u, 1u, 1u, 1u, 3u) == 1u, "after disarm: original answers");
+}
+
+static void case_watchdog_clears_on_completion(void) {
+    struct rb_extflip_st s;
+    uint32_t i;
+    fresh(&s);
+    rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
+    for (i = 0u; i < 50u; i++) rb_extflip_tick(&s, 1u);
+    ck(rb_extflip_cmp(&s, 1u, 1u, 1u, 1u, 3u) == 1u, "completion by the original");
+    for (i = 0u; i < 200u; i++) rb_extflip_tick(&s, 1u);
+    ck(s.armed == 1u && s.stall_disarm == 0u, "watchdog: no pending transaction, no disarm");
+}
+
+static void case_dial(void) {
+    struct rb_extflip_st s;
+    fresh(&s);
+    ck(rb_extflip_dial(&s, 0u) == 0u && s.armed == 0u && s.why == RB_EXTFLIP_DIAL_OFF,
+       "dial 0: disarms with DIAL_OFF");
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u) == 0u && s.calls == 0u, "dial off: override answers nothing");
+    ck(rb_extflip_dial(&s, 1u) == 0u && s.armed == 1u, "dial 1: re-arms a routed hook");
+    ck(rb_extflip_dial(&s, 2u) == 1u, "dial 2: refused");
+    struct rb_extflip_st u;
+    rb_extflip_init(&u, RB_EXTFLIP_DIAL_OFF);
+    ck(rb_extflip_dial(&u, 1u) == 1u && u.armed == 0u, "dial 1: refused when the hook is not routed");
+    struct rb_extflip_st w;
+    fresh(&w);
+    w.armed = 0u; w.why = RB_EXTFLIP_STALLED;
+    ck(rb_extflip_dial(&w, 1u) == 1u && w.armed == 0u, "dial 1: refused after the watchdog disarm");
+}
+
+int extflip_tests(void) {
+    const int before = fails;
+    case_arm();
+    case_disarmed_is_orig();
+    case_panel();
+    case_unreadable();
+    case_orig_done();
+    case_not_current();
+    case_hold_then_ready();
+    case_new_id_restarts();
+    case_tick_no_pipe();
+    case_watchdog();
+    case_watchdog_clears_on_completion();
+    case_dial();
+    if (fails == before) printf("extflip: ok\n");
+    return fails - before;
+}

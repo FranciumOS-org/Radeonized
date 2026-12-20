@@ -77817,3 +77817,34 @@ established. Programming pipe 1 from a guessed address would be the guess the ru
 - Heap walk (`tools/re/kpeek.py`, read-only, 3 levels) found no pointer to the scan address; too slow with per-page dtrace reads (use fewer, bigger tracemem calls next time).
 
 **Next (no load, no reboot).** Trace what writes the external buffer's surface address: MSI buffer is set by `tools/msi_up.py` (MMIO writes to HUBP1), not by Apple's flip path. Decide whether the plugin should own the buffer address instead of following Apple's object (user's call; no source yet).
+
+## 3bnd-dm: -rbgpuextflip, completion for the external pipe (2026-12-20, built, NOT loaded, no reboot, no MMIO write)
+
+**Gate 2 identified (static, `build/re/AMDRadeonX6000` 25G342).** `pipe+0x330` is written in `AMDAccelDisplayPipe::init` (0xbdd0595): `pipe+0x328 = *(*(pipe+0x88)+0x1a38)`, `pipe+0x330 = obj->vt[0x2f8/8]()`. The class behind it is not resolved. Gate 2 is `pipe+0x330->vt[0x190](fbIdx)`. Boot 735 (3bnd-dd) passed execute gate A for fbIdx 1, which is the same call, so gate 2 passes and gate 3 (`'amtr'`) is the one left.
+
+**What the flag does (src/common/rb_extflip.h, kern_start.cpp, RembrandtGPUPeer setProperties).** Armed only with `-rbgpuextflip -rbgpuagdcext -rbgpupipe1`, not stock.
+- `isTransactionComplete` (shared with -rbgputxlog's route; one route per function): fbIdx 0 (panel) returns the original, always. For fbIdx != 0 the original answer is kept when it is 1. A current, pending transaction is reported complete once it has been pending for `RB_EXTFLIP_HOLD` (1) pacing tick. The override never answers for a non-current transaction or an unreadable index.
+- Pacing thread_call every 20 ms (`RB_EXTFLIP_TICK_MS`, about 50 Hz). While a non-panel transaction is pending it calls `IOAccelDisplayPipe::signalVBLInterrupt(pipe)` (solved in the IOAcceleratorFamily2 apply, text-checked). That is the function the framebuffer's `'vbl '` callback calls (3bnd-da G(b)). Its own gates (0x281, 0x2a4) still decide whether the transaction interrupt fires.
+- Watchdog: a pending transaction older than `RB_EXTFLIP_STALL` (100) ticks (about 2 s) disarms the override for the boot (`why 6`), the original answer returns, one NVRAM note `rbgpu-extflip` is requested. The runtime dial `RBGPUExtFlip` (0 off, 1 re-arm, refused after a watchdog disarm) is the way back.
+- Route: `-rbgpuextflip` alone routes `isTransactionComplete` (the extflip hook) and the pipe `free` (clears the captured pipe pointer). With `-rbgputxlog` as well, the four recorder routes plus `free`.
+
+**Diag keys (14):** `ext_why ext_routed ext_armed ext_sig_ok ext_tick ext_calls ext_ready ext_held ext_done ext_panel ext_notcur ext_vbl ext_vblskip ext_stall`. Check `diag_used` < `diag_max` on the first armed boot.
+
+**NOT done: the picture.** Completing a transaction does not program HUBP1. Plane address source (cache -> getPhysicalSegment -> HUBP1) is NOT wired. 3bnd-dl showed the chain only in time order: the pipe-0 control (`0xf4_11d25000`) matched live HUBP0, but no link from the cache or resource to the VRAM object was measured. Added for the next step, no source: `rb_pipe1_src_verdict` (format 'l10r', tiling known and linear, stride hact*4, address check) and `rb_pipe1_plan_fmt` (0x42fa, 0x3b81 = 0xa; both on the pipe-1 allowlist; the values are the 3bnd-dh recipe, not measured under a pipe-1 surface). The kext never calls them (the source stays RB_P1_A_NONE). Tiled or other formats are refused with RB_P1_S_TILED / S_FORMAT.
+
+**Unknowns the boot must answer (risk listed, not measured):**
+- `signalVBLInterrupt` takes a lock at pipe+0x268 (0x100cc). No matching unlock is visible in its disassembly; not resolved. It is the DAL's own call path, called here from a thread_call instead of the DAL's interrupt.
+- It calls vt[0x1d8] on pipe+0xc8 with zero args when 0x2a0 is set. Same call the DAL's vbl makes; not new code; semantics not resolved.
+- `free` vs the pacing tick: a display change can free the pipe while one tick reads the pointer. Window is one call wide; not closed.
+
+**Reading the first armed boot (decision tree):**
+- `ext_sig_ok 0`: the symbol did not solve or was refused. Tick never calls the pipe. Fix the solve first.
+- `ext_calls` 0 with `ext_vbl` > 0: the pipe is not reached by a check; the transaction interrupt never fired (0x281 or 0x2a4 zero). Ticks are not enough.
+- `ext_calls` > 0, `ext_held` climbs, `ext_ready` 0, `ext_stall` 0: the current transaction keeps being pending but HOLD never passed: the tick is not running.
+- `ext_ready` > 0 and `ext_stall` 0: completions flow. The picture is still whatever HUBP1 holds (3bnd-cy). The completion is not evidence of a picture.
+- `ext_stall` 1: the watchdog fired. Read `rbgpu-extflip` and `ext_vbl`.
+- `ext_panel` growing: fine (the panel is untouched by design).
+
+**Verified here:** `make hosttest` rc 0 (`extflip: ok`, `pipe1: ok` with the new format and source cases). 17 break-it mutations on `rb_extflip.h`, all fired (`build/re/scratch/extflip_break.py`, scratch). `make plugin` rc 0, no new warnings in the new code (the existing warnings are preexisting). `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, 0 SystemKernelExtensions references, no undefined symbols.
+
+**Not verified:** any boot. The user loads the plugin (kext loads need approval). Nothing written to MMIO, no EFI change, no install.

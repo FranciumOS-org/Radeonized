@@ -119,7 +119,8 @@ static const uint32_t rb_pipe1_dws[] = {
     0x39eeu, 0x4d6eu,                         /* VTG1, DPG1                      */
     0x3b8du, 0x42fbu, 0x3b8fu,                /* HUBP1 request size, CNVC, CNTL  */
     0x9020u, 0x9022u, 0x9023u, 0x9584u,       /* MPCC1 top, control, MPC_OUT1    */
-    0x3ba6u, 0x3ba7u                          /* HUBPREQ1 surface address pair   */
+    0x3ba6u, 0x3ba7u,                         /* HUBPREQ1 surface address pair   */
+    0x42fau, 0x3b81u                          /* 3bnd-dm: format words (plan_fmt) */
 };
 #define RB_PIPE1_DW_N (sizeof(rb_pipe1_dws) / sizeof(rb_pipe1_dws[0]))
 
@@ -258,6 +259,42 @@ static inline uint32_t rb_pipe1_plan_surface(uint32_t lo, uint32_t hi, uint32_t 
     o[n].dw = RB_P1_HUBP1_LO; o[n].val = lo; n++;
     if (first) { o[n].dw = RB_P1_MPCC1_TOP; o[n].val = 1u; n++; }
     return n;
+}
+
+/* 3bnd-dm: the surface format and the source verdict. The format words take 0xa for
+ * ARGB2101010 linear (the 3bnd-dh recipe value; NOT yet measured under a pipe-1 surface).
+ * Pitch is the HUBP1 pitch word already written by plan_stage1 (pitch_m1). A source is
+ * accepted only when every check passes: the pixel format is 'l10r', the tiling is known
+ * and linear, the row stride is hact * 4, and the address passes rb_pipe1_addr_check. */
+#define RB_P1_FMT_DPP      0x42fau
+#define RB_P1_FMT_HUBP     0x3b81u
+#define RB_P1_FMT_VAL      0xau
+#define RB_PIPE1_PIXFMT    0x6c313072u   /* 'l10r' IOSurface pixel format (3bnd-dj) */
+
+enum rb_pipe1_src {
+    RB_P1_S_OK     = 0,
+    RB_P1_S_FORMAT = 1,   /* not 'l10r'                                   */
+    RB_P1_S_TILED  = 2,   /* tiling unknown or not linear                 */
+    RB_P1_S_PITCH  = 3,   /* row stride is not hact * 4                   */
+    RB_P1_S_ADDR   = 4    /* rb_pipe1_addr_check refused (see its code)   */
+};
+
+static inline uint32_t rb_pipe1_src_verdict(uint32_t pixfmt, uint32_t tile_known, uint32_t tiled,
+                                            uint32_t bpr, uint32_t lo, uint32_t hi,
+                                            uint32_t carve_hi, const struct rb_pipe1_geom *g) {
+    if (pixfmt != RB_PIPE1_PIXFMT) return RB_P1_S_FORMAT;
+    if (!tile_known || tiled) return RB_P1_S_TILED;
+    if (!g->measured || bpr != g->hact * RB_PIPE1_BPP) return RB_P1_S_PITCH;
+    if (rb_pipe1_addr_check(lo, hi, carve_hi, g) != RB_P1_A_OK) return RB_P1_S_ADDR;
+    return RB_P1_S_OK;
+}
+
+/* The two format writes, in order. Returns the count (2), or 0 when the cap is short. */
+static inline uint32_t rb_pipe1_plan_fmt(struct rb_pipe1_w *o, uint32_t cap) {
+    if (cap < 2u) return 0u;
+    o[0].dw = RB_P1_FMT_DPP;  o[0].val = RB_P1_FMT_VAL;
+    o[1].dw = RB_P1_FMT_HUBP; o[1].val = RB_P1_FMT_VAL;
+    return 2u;
 }
 
 /* Only the readbacks that are exact are verified. The rest are published (rule 20)

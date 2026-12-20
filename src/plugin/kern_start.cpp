@@ -54,6 +54,7 @@
 #include "rb_vramdump.h" /* 3bnd-bz: -rbgpudalpoke, read-only VRAM dump (RBVramRead) */
 #include "rb_pipe1.h"
 #include "rb_surfres.h"  /* 3bnd-dj: -rbgpupipe1, RBSurfRes (IOSurface resource record) */
+#include "rb_extflip.h" /* 3bnd-dm: -rbgpuextflip, completion for the external pipes */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
@@ -12383,15 +12384,146 @@ static IOReturn hooked_tx_exec(void *self, void *txn, bool flag) {
     return ret;
 }
 
+/* 3bnd-dm: -rbgpuextflip, completion for the external (non-panel) pipes. Decision logic
+ * in src/common/rb_extflip.h (rb_extflip_cmp, rb_extflip_tick, rb_extflip_dial; hosttest
+ * extflip_test.c). The hook here only reads pointer-checked fields, decides, and returns.
+ * Hook rules (3bnd-af): no lock, no log, no allocation, no publish. The state is plain
+ * integers. The pacing thread_call calls IOAccelDisplayPipe::signalVBLInterrupt on the
+ * captured pipe while a transaction is pending; the refresh thread publishes and writes
+ * the NVRAM note the watchdog asks for. g_ext_pipe is cleared by the pipe's free route. */
+static rb_extflip_st          g_ext;                       /* read and written without a lock */
+static volatile uintptr_t     g_ext_pipe = 0;              /* last non-panel pipe seen by the hook */
+static void                  (*g_ext_sigvbl)(void *) = nullptr;   /* solved in the IOAcceleratorFamily2 apply */
+static thread_call_t          g_ext_call = nullptr;
+typedef void (*t_extfree)(void *self);
+static t_extfree              orig_pipe_free_ext = nullptr;
+
+static bool rbgpu_ext_decide(void *self, void *txn, bool orig_ret, uint32_t fbix, int idOk, uint32_t id) {
+    uint32_t is_cur = 0u;
+    const uint64_t pp = reinterpret_cast<uint64_t>(self);
+    const uint64_t tp = reinterpret_cast<uint64_t>(txn);
+    if (rb_txlog_ptr_ok(pp, RB_FBSTUBS_HEAP_FLOOR)) {
+        const uint64_t cur = *reinterpret_cast<const uint64_t *>(reinterpret_cast<const uint8_t *>(self) +
+                                                                 RB_TXLOG_OFF_PIPE_CUR);
+        if (rb_txlog_ptr_ok(tp, RB_FBSTUBS_HEAP_FLOOR) && cur == tp)
+            is_cur = 1u;
+        if (fbix != 0u && fbix != RB_EXTFLIP_FBIX_NONE)
+            g_ext_pipe = static_cast<uintptr_t>(pp);
+    }
+    return rb_extflip_cmp(&g_ext, orig_ret ? 1u : 0u, fbix, is_cur, idOk ? 1u : 0u, id) != 0u;
+}
+
+static void hooked_pipe_free_ext(void *self) {
+    if (g_ext_pipe == reinterpret_cast<uintptr_t>(self))
+        g_ext_pipe = 0;
+    if (orig_pipe_free_ext)
+        orig_pipe_free_ext(self);
+}
+
 static bool hooked_tx_cmp(void *self, void *txn) {
     int idOk;
     uint32_t id, extra, fbix;
     rbgpu_txlog_read(self, txn, &idOk, &id, &extra, &fbix);
     rbgpu_txlog_enter_note(RB_TXLOG_CMP, idOk, id, extra, fbix);
-    const bool ret = orig_tx_cmp(self, txn);
+    bool ret = orig_tx_cmp(self, txn);
+    if (g_ext.armed)
+        ret = rbgpu_ext_decide(self, txn, ret, fbix, idOk, id);
     rbgpu_txlog_leave_note(RB_TXLOG_CMP, idOk, id, fbix, ret ? 1u : 0u);
     return ret;
 }
+
+/* The completion route when -rbgputxlog is absent: the extflip decision only. */
+static bool hooked_tx_cmp_ext(void *self, void *txn) {
+    int idOk;
+    uint32_t id, extra, fbix;
+    rbgpu_txlog_read(self, txn, &idOk, &id, &extra, &fbix);
+    const bool ret = orig_tx_cmp(self, txn);
+    return g_ext.armed ? rbgpu_ext_decide(self, txn, ret, fbix, idOk, id) : ret;
+}
+
+static void rbgpu_extflip_start_timer(void) {
+    if (!g_ext_call)
+        return;
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(RB_EXTFLIP_TICK_MS, kMillisecondScale, &deadline);
+    thread_call_enter_delayed(g_ext_call, deadline);
+}
+
+/* The pacing tick (thread context). Calls signalVBLInterrupt on the captured pipe only
+ * while a non-panel transaction is pending, so the accelerator re-checks completion. The
+ * pipe pointer is re-checked and the tick stops when the watchdog disarms. */
+static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1) {
+    (void)p0; (void)p1;
+    const uint32_t call = rb_extflip_tick(&g_ext, (g_ext_pipe != 0u && g_ext_sigvbl) ? 1u : 0u);
+    if (call) {
+        const uintptr_t p = g_ext_pipe;
+        if (p != 0u && rb_txlog_ptr_ok(static_cast<uint64_t>(p), RB_FBSTUBS_HEAP_FLOOR))
+            g_ext_sigvbl(reinterpret_cast<void *>(p));
+    }
+    if (!g_ext.armed)
+        g_ext_pipe = 0;
+    if ((g_ext.tick & 63u) == 0u || g_ext.note_due)
+        rbgpu_pub_request(RB_EXTFLIP_PUB_BIT);
+    if (g_ext.armed)
+        rbgpu_extflip_start_timer();
+}
+
+/* The IOAcceleratorFamily2 side: solve signalVBLInterrupt (one symbol, text-checked). */
+static void rbgpu_extflip_apply_iaf2(KernelPatcher &patcher, size_t id,
+                                     mach_vm_address_t address, size_t size) {
+    static const char *const kSig = "__ZN18IOAccelDisplayPipe18signalVBLInterruptEPv";
+    if (!g_ext.armed)
+        return;
+    const mach_vm_address_t fn = patcher.solveSymbol(id, kSig, address, size);
+    if (!fn) {
+        patcher.clearError();
+        rbgpu_diag_set_num("ext_sig_ok", 0);
+        return;
+    }
+    if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn))) {
+        rbgpu_diag_set_num("ext_sig_ok", 0);
+        return;
+    }
+    g_ext_sigvbl = reinterpret_cast<void (*)(void *)>(static_cast<uintptr_t>(fn));
+    rbgpu_diag_set_num("ext_sig_ok", 1);
+}
+
+/* setProperties dial (RBGPUExtFlip): 0 disarms, 1 re-arms a routed hook. */
+uint32_t rbgpu_extflip_dial(uint32_t v) {
+    const uint32_t r = rb_extflip_dial(&g_ext, v);
+    rbgpu_diag_set_num("ext_why", g_ext.why);
+    rbgpu_diag_set_num("ext_armed", g_ext.armed);
+    if (g_ext.armed)
+        rbgpu_extflip_start_timer();
+    return r;
+}
+
+/* The refresh thread: counters, and the note the watchdog asked for. */
+static void rbgpu_extflip_publish(void) {
+    char note[200];
+    rbgpu_diag_set_num("ext_armed",    g_ext.armed);
+    rbgpu_diag_set_num("ext_why",      g_ext.why);
+    rbgpu_diag_set_num("ext_routed",   g_ext.routed);
+    rbgpu_diag_set_num("ext_tick",     g_ext.tick);
+    rbgpu_diag_set_num("ext_calls",    g_ext.calls);
+    rbgpu_diag_set_num("ext_ready",    g_ext.ready);
+    rbgpu_diag_set_num("ext_held",     g_ext.held);
+    rbgpu_diag_set_num("ext_done",     g_ext.done_orig);
+    rbgpu_diag_set_num("ext_panel",    g_ext.panel_skip);
+    rbgpu_diag_set_num("ext_notcur",   g_ext.not_cur);
+    rbgpu_diag_set_num("ext_vbl",      g_ext.vbl_called);
+    rbgpu_diag_set_num("ext_vblskip",  g_ext.vbl_skip);
+    rbgpu_diag_set_num("ext_stall",    g_ext.stall_disarm);
+    if (g_ext.note_due) {
+        snprintf(note, sizeof(note),
+                 "k=x w=%u t=%u r=%u h=%u d=%u v=%u s=%u c=%u",
+                 g_ext.why, g_ext.tick, g_ext.ready, g_ext.held, g_ext.done_orig,
+                 g_ext.vbl_called, g_ext.stall_disarm, g_ext.calls);
+        rbgpu_nvram_note("rbgpu-extflip", note);
+        g_ext.note_due = 0u;
+    }
+}
+
 
 /* The refresh thread's publisher. The blob and the counters every time. Then, at most
  * two NVRAM notes, each from its own budget (rb_txlog.h):
@@ -12460,22 +12592,45 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
         "__ZN34AMDRadeonX6000_AMDAccelDisplayPipe18executeTransactionEP30IOAccelDisplayPipeTransaction2b";
     static const char *const kCmp =
         "__ZN34AMDRadeonX6000_AMDAccelDisplayPipe21isTransactionCompleteEP30IOAccelDisplayPipeTransaction2";
+    static const char *const kFree =
+        "__ZN34AMDRadeonX6000_AMDAccelDisplayPipe4freeEv";
     const char *const names[RB_TXLOG_STEPS] = { kSub, kPerf, kExec, kCmp };
     const uint32_t arm = rb_txlog_armed(checkKernelArgument("-rbgputxlog") ? 1 : 0,
                                         rbgpu_stock() ? 1 : 0);
+    /* 3bnd-dm: -rbgpuextflip needs this route's accelerator path and pipe 1 too. */
+    const uint32_t extwhy = rb_extflip_arm(checkKernelArgument("-rbgpuextflip") ? 1 : 0,
+                                           rbgpu_stock() ? 1 : 0,
+                                           checkKernelArgument("-rbgpuagdcext") ? 1 : 0,
+                                           checkKernelArgument("-rbgpupipe1") ? 1 : 0);
+    const int ext = (extwhy == RB_EXTFLIP_OK) ? 1 : 0;
     rb_txlog_init(&g_tx, arm, 0u, arm ? RB_TXLOG_WHY_REFUSED : RB_TXLOG_WHY_DISARMED);
     rbgpu_diag_set_num("txlog_armed", arm);
     rbgpu_diag_set_num("txlog_routed", 0);
     rbgpu_diag_set_num("txlog_why", g_tx.why);
-    if (!arm) {
+    rb_extflip_init(&g_ext, extwhy);
+    rbgpu_diag_set_num("ext_why", extwhy);
+    rbgpu_diag_set_num("ext_routed", 0);
+    if (!arm && !ext) {
         rbgpu_log("3bnd-db: AMD pipe transaction recorder NOT armed (needs -rbgputxlog, not stock)");
         return;
     }
 
+    /* Route list. -rbgputxlog: the four recorder steps (the completion one is the
+     * recorder's hook_tx_cmp, which also runs the extflip decision when armed). -rbgpuextflip
+     * alone: the completion step only, with its own hook. The pipe free route is added
+     * whenever extflip is armed, so a freed pipe is never called (g_ext_pipe is cleared). */
     uint32_t why = RB_TXLOG_WHY_REFUSED;
     bool ok = true;
-    for (uint32_t k = 0u; k < RB_TXLOG_STEPS && ok; k++) {
-        const mach_vm_address_t fn = patcher.solveSymbol(id, names[k], address, size);
+    const char *names_r[RB_TXLOG_STEPS + 1];
+    uint32_t n = 0u;
+    if (arm) {
+        for (uint32_t k = 0u; k < RB_TXLOG_STEPS; k++) names_r[n++] = names[k];
+    } else {
+        names_r[n++] = kCmp;
+    }
+    if (ext) names_r[n++] = kFree;
+    for (uint32_t k = 0u; k < n && ok; k++) {
+        const mach_vm_address_t fn = patcher.solveSymbol(id, names_r[k], address, size);
         if (!fn) {
             patcher.clearError();
             ok = false;
@@ -12485,16 +12640,29 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
             ok = false;
         }
     }
-    if (ok) {
-        KernelPatcher::RouteRequest reqs[RB_TXLOG_STEPS] = {
+    if (ok && arm) {
+        KernelPatcher::RouteRequest reqs[RB_TXLOG_STEPS + 1] = {
             KernelPatcher::RouteRequest(kSub,  hooked_tx_submit,  orig_tx_submit),
             KernelPatcher::RouteRequest(kPerf, hooked_tx_perform, orig_tx_perform),
             KernelPatcher::RouteRequest(kExec, hooked_tx_exec,    orig_tx_exec),
             KernelPatcher::RouteRequest(kCmp,  hooked_tx_cmp,     orig_tx_cmp),
+            KernelPatcher::RouteRequest(kFree, hooked_pipe_free_ext, orig_pipe_free_ext),
         };
-        if (patcher.routeMultiple(id, reqs, RB_TXLOG_STEPS, address, size)) {
+        const uint32_t count = ext ? (RB_TXLOG_STEPS + 1u) : RB_TXLOG_STEPS;
+        if (patcher.routeMultiple(id, reqs, count, address, size))
             why = RB_TXLOG_WHY_OK;
-        } else {
+        else {
+            patcher.clearError();
+            why = RB_TXLOG_WHY_ROUTE;
+        }
+    } else if (ok) {
+        KernelPatcher::RouteRequest reqs[2] = {
+            KernelPatcher::RouteRequest(kCmp,  hooked_tx_cmp_ext, orig_tx_cmp),
+            KernelPatcher::RouteRequest(kFree, hooked_pipe_free_ext, orig_pipe_free_ext),
+        };
+        if (patcher.routeMultiple(id, reqs, 2u, address, size))
+            why = RB_TXLOG_WHY_OK;
+        else {
             patcher.clearError();
             why = RB_TXLOG_WHY_ROUTE;
         }
@@ -12505,6 +12673,29 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("txlog_why", why);
     rbgpu_log("3bnd-db: AMD pipe transaction recorder %s (why %u)",
               (why == RB_TXLOG_WHY_OK) ? "ARMED" : "FAILED", why);
+
+    if (ext) {
+        if (ok && why == RB_TXLOG_WHY_OK) {
+            g_ext.routed = 1u;
+            g_ext.why = RB_EXTFLIP_OK;
+            g_ext.armed = 1u;
+            g_ext_call = thread_call_allocate(rbgpu_extflip_action, nullptr);
+            if (!g_ext_call) {
+                g_ext.armed = 0u;
+                g_ext.why = RB_EXTFLIP_REFUSED;
+            } else {
+                rbgpu_extflip_start_timer();
+            }
+        } else {
+            g_ext.armed = 0u;
+            g_ext.why = ok ? RB_EXTFLIP_ROUTE : RB_EXTFLIP_REFUSED;
+        }
+        rbgpu_diag_set_num("ext_routed", g_ext.routed);
+        rbgpu_diag_set_num("ext_why", g_ext.why);
+        rbgpu_diag_set_num("ext_armed", g_ext.armed);
+        rbgpu_log("3bnd-dm: external completion %s (why %u)",
+                  g_ext.armed ? "ARMED" : "NOT armed", g_ext.why);
+    }
 }
 
 /* 3bnd-dh: -rbgpupipe1, RBSurfRec: a read-only record of IOAccelSharedUserClient2::
@@ -12946,6 +13137,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RB_TXLOG_PUB_BIT))    rbgpu_txlog_publish();       /* 3bnd-db */
     if (want & (1u << RB_SURFREC_PUB_BIT))  rbgpu_surfrec_publish();    /* 3bnd-dh */
     if (want & (1u << RB_SURFRES_PUB_BIT))  rbgpu_surfres_publish();    /* 3bnd-dj */
+    if (want & (1u << RB_EXTFLIP_PUB_BIT))  rbgpu_extflip_publish();   /* 3bnd-dm */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -23935,6 +24127,7 @@ void RGPU::processAccelFamily(KernelPatcher &patcher, size_t id, mach_vm_address
     rbgpu_pipelog_apply(patcher, id, address, size);
     rbgpu_surfrec_apply(patcher, id, address, size);   /* 3bnd-dh: -rbgpupipe1 */
     rbgpu_surfres_apply(patcher, id, address, size);   /* 3bnd-dj: -rbgpupipe1 */
+    rbgpu_extflip_apply_iaf2(patcher, id, address, size);   /* 3bnd-dm: -rbgpuextflip */
 
     // 2gp: count the channel restarts that finishStamp's unconditional retry
     // at 0x14e439a0 drives. External and defined in this kext's __TEXT, and
