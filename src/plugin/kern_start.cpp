@@ -52,7 +52,8 @@
 #include "rb_wrangler.h"  /* 3bnd-ck: AppleGPUWrangler reply recorder (RBWrangler), pure logic */
 #include "rb_poke.h"     /* 3dpk: -rbgpudalpoke, runtime register read/write dial */
 #include "rb_vramdump.h" /* 3bnd-bz: -rbgpudalpoke, read-only VRAM dump (RBVramRead) */
-#include "rb_pipe1.h"    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
+#include "rb_pipe1.h"
+#include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
 #include "rb_novsc.h"     /* 3bnd-bs: -rbgpudalnovsc, DP1..3 MSA_MISC bit 0x40 cleared (VSC SDP colorimetry) */
@@ -12505,6 +12506,151 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
               (why == RB_TXLOG_WHY_OK) ? "ARMED" : "FAILED", why);
 }
 
+/* 3bnd-dh: -rbgpupipe1, RBSurfRec: a read-only record of IOAccelSharedUserClient2::
+ * new_resource. Pure logic in src/common/rb_surfrec.h. The hook copies raw dwords and
+ * bumps indices (no allocation, no log, no lock). The refresh thread publishes the blob
+ * RBSurfRec and a rare NVRAM note. The recorded dwords are not decoded here: the offsets
+ * of the address are unknown, so tools/re/surfrec_decode.py searches them afterwards. */
+static uint32_t g_srec_armed    = 0u;
+static uint32_t g_srec_routed   = 0u;
+static uint32_t g_srec_why      = RB_SURFREC_WHY_DISARMED;
+static uint32_t g_srec_pid_ok   = 0u;
+static uint64_t g_srec_total    = 0u;   /* calls the hook saw */
+static uint64_t g_srec_mtotal   = 0u;   /* calls whose args hold the 1280 and 720 pair */
+static uint64_t g_srec_note_at  = 1u;   /* NVRAM note at 1, 8, 64 ... matched calls */
+static uint32_t g_srec_ring[RB_SURFREC_N][RB_SURFREC_ENTRY];
+static uint32_t g_srec_mring[RB_SURFREC_M][RB_SURFREC_ENTRY];
+static uint32_t g_srec_blob[RB_SURFREC_BLOB_DW];
+static int      (*g_srec_selfpid)(void) = nullptr;
+static int      (*orig_newres_srec)(void *, void *, void *, uint64_t, uint32_t *) = nullptr;
+
+static void rbgpu_surfrec_fill(uint32_t *e, uint32_t seq, void *args, void *ret, int r) {
+    const uint64_t a = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(args));
+    const uint64_t t = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ret));
+    uint32_t flags = 0u, i;
+    e[0] = 0u;   /* not valid until the seq is written last */
+    if (rb_surfrec_ptr_ok(a)) {
+        const volatile uint32_t *p = reinterpret_cast<const volatile uint32_t *>(static_cast<uintptr_t>(a));
+        for (i = 0u; i < RB_SURFREC_ARGS; i++)
+            e[4u + i] = p[i];
+        flags |= rb_surfrec_match(&e[4], RB_SURFREC_ARGS);
+    } else {
+        for (i = 0u; i < RB_SURFREC_ARGS; i++)
+            e[4u + i] = 0u;
+        flags |= RB_SURFREC_F_PTRBAD;
+    }
+    if (rb_surfrec_ptr_ok(t)) {
+        const volatile uint32_t *q = reinterpret_cast<const volatile uint32_t *>(static_cast<uintptr_t>(t));
+        for (i = 0u; i < RB_SURFREC_RET; i++)
+            e[4u + RB_SURFREC_ARGS + i] = q[i];
+    } else {
+        for (i = 0u; i < RB_SURFREC_RET; i++)
+            e[4u + RB_SURFREC_ARGS + i] = 0u;
+        flags |= RB_SURFREC_F_RETBAD;
+    }
+    e[1] = g_srec_selfpid ? static_cast<uint32_t>(g_srec_selfpid()) : 0xffffffffu;
+    e[2] = static_cast<uint32_t>(r);
+    e[3] = flags;
+    e[0] = seq;
+}
+
+static int hooked_new_resource_srec(void *self, void *args, void *ret, uint64_t x, uint32_t *pj) {
+    const int r = orig_newres_srec ? orig_newres_srec(self, args, ret, x, pj) : 0;
+    if (!g_srec_armed)
+        return r;
+    {
+        const uint64_t n = g_srec_total;
+        const uint32_t s = rb_surfrec_slot(n, RB_SURFREC_N);
+        uint32_t *e = g_srec_ring[s];
+        rbgpu_surfrec_fill(e, static_cast<uint32_t>(n + 1u), args, ret, r);
+        g_srec_total = n + 1u;
+        if (e[3] & RB_SURFREC_F_MATCH) {
+            const uint32_t ms = rb_surfrec_slot(g_srec_mtotal, RB_SURFREC_M);
+            for (uint32_t i = 0u; i < RB_SURFREC_ENTRY; i++)
+                g_srec_mring[ms][i] = e[i];
+            g_srec_mtotal = g_srec_mtotal + 1u;
+        }
+    }
+    rbgpu_pub_request(RB_SURFREC_PUB_BIT);   /* the refresh publishes; never here */
+    return r;
+}
+
+static void rbgpu_surfrec_publish(void) {
+    const uint32_t gcount = (g_srec_total < RB_SURFREC_N) ? static_cast<uint32_t>(g_srec_total) : RB_SURFREC_N;
+    const uint32_t mcount = (g_srec_mtotal < RB_SURFREC_M) ? static_cast<uint32_t>(g_srec_mtotal) : RB_SURFREC_M;
+    uint32_t off, s, i;
+    off = rb_surfrec_header(g_srec_blob, g_srec_routed, g_srec_why,
+                            static_cast<uint32_t>(g_srec_total), static_cast<uint32_t>(g_srec_mtotal),
+                            gcount, mcount);
+    for (s = 0u; s < RB_SURFREC_N; s++)
+        for (i = 0u; i < RB_SURFREC_ENTRY; i++)
+            g_srec_blob[off + s * RB_SURFREC_ENTRY + i] = g_srec_ring[s][i];
+    off += RB_SURFREC_N * RB_SURFREC_ENTRY;
+    for (s = 0u; s < RB_SURFREC_M; s++)
+        for (i = 0u; i < RB_SURFREC_ENTRY; i++)
+            g_srec_blob[off + s * RB_SURFREC_ENTRY + i] = g_srec_mring[s][i];
+    rbgpu_publish_blob("RBSurfRec", g_srec_blob, RB_SURFREC_BLOB_DW * (uint32_t)sizeof(uint32_t));
+    rbgpu_diag_set_num("srec_total",  g_srec_total);
+    rbgpu_diag_set_num("srec_mtotal", g_srec_mtotal);
+    rbgpu_diag_set_num("srec_routed", g_srec_routed);
+    rbgpu_diag_set_num("srec_why",    g_srec_why);
+    rbgpu_diag_set_num("srec_pid_ok", g_srec_pid_ok);
+    if (g_srec_mtotal >= g_srec_note_at) {   /* a rare note, never a per-call write (NVRAM) */
+        char z[160];
+        snprintf(z, sizeof(z), "total=%llu matched=%llu routed=%u why=%u pid=%u",
+                 static_cast<unsigned long long>(g_srec_total),
+                 static_cast<unsigned long long>(g_srec_mtotal),
+                 g_srec_routed, g_srec_why, g_srec_pid_ok);
+        rbgpu_nvram_note("rbgpu-surfrec", z);
+        g_srec_note_at = g_srec_note_at * 8u;
+    }
+}
+
+/* Route new_resource once (rule 3), after the prologue and the text range are checked
+ * (rule 2). Armed by -rbgpupipe1 alone; never on a stock boot. */
+__attribute__((noinline))
+static void rbgpu_surfrec_apply(KernelPatcher &patcher, size_t id,
+                                mach_vm_address_t address, size_t size) {
+    static const char *const kName =
+        "__ZN24IOAccelSharedUserClient212new_resourceEP22IOAccelNewResourceArgsP28IOAccelNewResourceReturnDatayPj";
+    g_srec_armed = 0u;
+    if (!(checkKernelArgument("-rbgpupipe1") && !rbgpu_stock())) {
+        g_srec_why = RB_SURFREC_WHY_DISARMED;
+        rbgpu_diag_set_num("srec_why", g_srec_why);
+        return;
+    }
+    const mach_vm_address_t fn = patcher.solveSymbol(id, kName, address, size);
+    if (!fn) {
+        patcher.clearError();
+        g_srec_why = RB_SURFREC_WHY_NOSYM;
+    } else if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn)) ||
+               !rb_surfrec_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)))) {
+        g_srec_why = RB_SURFREC_WHY_PRO;
+    } else {
+        const mach_vm_address_t sp = patcher.solveSymbol(KernelPatcher::KernelID, "_proc_selfpid");
+        if (patcher.getError() != KernelPatcher::Error::NoError || sp == 0) {
+            patcher.clearError();
+        } else {
+            g_srec_selfpid = reinterpret_cast<int (*)(void)>(static_cast<uintptr_t>(sp));
+            g_srec_pid_ok = 1u;
+        }
+        KernelPatcher::RouteRequest rq(kName, hooked_new_resource_srec, orig_newres_srec);
+        if (patcher.routeMultiple(id, &rq, 1, address, size)) {
+            g_srec_routed = 1u;
+            g_srec_why = RB_SURFREC_WHY_OK;
+            g_srec_armed = 1u;
+        } else {
+            patcher.clearError();
+            g_srec_why = RB_SURFREC_WHY_ROUTE;
+        }
+    }
+    rbgpu_diag_set_num("srec_why",    g_srec_why);
+    rbgpu_diag_set_num("srec_routed", g_srec_routed);
+    rbgpu_diag_set_num("srec_pid_ok", g_srec_pid_ok);
+    rbgpu_log("3bnd-dh: RBSurfRec new_resource %s (why %u)",
+              g_srec_routed ? "ARMED" : "NOT routed", g_srec_why);
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
@@ -12521,6 +12667,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RB_WR_PUB_BIT))       rbgpu_wrangler_publish();    /* 3bnd-ck */
     if (want & (1u << RB_PIPELOG_PUB_BIT))  rbgpu_pipelog_publish();     /* 3bnd-cu */
     if (want & (1u << RB_TXLOG_PUB_BIT))    rbgpu_txlog_publish();       /* 3bnd-db */
+    if (want & (1u << RB_SURFREC_PUB_BIT))  rbgpu_surfrec_publish();    /* 3bnd-dh */
 }
 
 static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t val, void *self) {
@@ -23505,6 +23652,7 @@ void RGPU::processAccelFamily(KernelPatcher &patcher, size_t id, mach_vm_address
     // 3bnd-cu: IOAccelDisplayPipe::init, the framebufferIndex record. Armed only by
     // -rbgpudalbind; a separate route from found_framebuffer above.
     rbgpu_pipelog_apply(patcher, id, address, size);
+    rbgpu_surfrec_apply(patcher, id, address, size);   /* 3bnd-dh: -rbgpupipe1 */
 
     // 2gp: count the channel restarts that finishStamp's unconditional retry
     // at 0x14e439a0 drives. External and defined in this kext's __TEXT, and
