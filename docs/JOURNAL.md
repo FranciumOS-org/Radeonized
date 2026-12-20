@@ -78062,3 +78062,16 @@ Why codes: 0 OK, 1 disarmed (boot), 2 dial off, 3 not routed, 4 pipe 1 not in st
   4. Only after macOS offers 1080p: fetch `dcn_3_1_2_sh_mask.h` (`tools/fetch_linux_ref.sh`) and derive DSCL1, VTG1, HUBP1 request size and DET1 from OTG1, then generalise rb_pipe1 `measured`, rb_follow frame size and shape from OTG1 size. Keep refusing any size without a field-layout source.
   5. Check DP_DTO modulo at 148.5 MHz on that boot (3bnd-bo). Link: no change expected at 2 lanes HBR2.
 - **Not measured.** Nothing new on the wire this boot: no 1080p timing was programmed, so no 1080p readback exists.
+
+## 3bnd-dw (2026-12-20, static only: build/re/fb.dis, objdump on build/re/AMDRadeonX6000Framebuffer UUID F527F501; no boot, no load, no source change): what gives the 1080p c7
+
+- **Correction to 3bnd-dv and 3bnd-bg.** 0xbf9c836 is NOT unsymbolled: it is `AMDRadeonX6000_AmdRadeonFramebuffer::isSoftwareScalerTiming(const AmdDetailedTimingInformation&) const`, called from populate at 0xbf9cc19 (validateDetailedTiming 0xbf9c828 and the native paths pass ecx=0).
+- **Populate's c7 rule (0xbf9cc1e..0xbf9cc2c).** c7 iff (bool ecx != 0) OR isSoftwareScalerTiming(t). Then `testb $8, fb+0x89a4`: bit 8 skips the output-flag write only. Else addTimingInfo, ret ignored.
+- **isSoftwareScalerTiming (0xbf9c836), timing fields: +0x14 flags, +0x18 hscaled, +0x1c vscaled, +0x40 hact, +0x50 vact (per modelog_decode.py).** Returns 1 when:
+  - A: fb+0x89a4 bit 0x20 clear AND controller vt+0x8f8 >= 3 AND isTimingDownScaled(t). That test is: raster larger than active (flags&0x10: vscaled>hact or hscaled>vact; else hscaled>hact or vscaled>vact).
+  - B: isTimingRotated(t) = flags & 0xF0 (0xbf7132a).
+  - C: isTimingScaled(t) (0xbf712a8; needs hscaled and vscaled non-zero) AND controller vt+0x920 -> vt+0x118(0xa) returns 0.
+- **No plist or registry key is read in this path.** Inputs are fb fields (+0x89a4 bit 0x20 = bind-done, set by Apple's bind and by our -rbgpudalbind mirror, 3bnd-cw) and two controller virtual calls (0x8f8; 0x920 then 0x118 with 0xa). The classes behind those are not resolved.
+- **Caveat.** The DT log's timing is the input copy (+0x2c). Populate gets the -0x120 copy after validateDetailedTiming's adjust call (vt+0x150). So the logged `scaled 0x0` for native 1080p does not prove what populate saw. Which branch fires for native 1080p is open.
+- **Smallest lift (not built).** Exact site in populate: `4c 89 f6 e8 18 fc ff ff` at 0xbf9cc16 (the `callq isSoftwareScalerTiming`). Patch to `31 c0 0f 1f 00` (xorl eax,eax; nop3) gated on `fb` = index 1 and a new boot-arg, opt-in. Lifts test A, B and C for that call site only. Risk: the DAL then offers 1080p while pipe-1 is 720p-only (rb_pipe1 measured gate), so the picture would be black unless the stage refuses cleanly. Needs approval as a kext change.
+- **Next.** Resolve vt+0x8f8 and vt+0x118(0xa) (class from the fb+0x8a40 constructor), and read what validate's vt+0x150 writes into -0x120.
