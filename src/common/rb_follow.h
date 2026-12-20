@@ -43,6 +43,7 @@
 #define RB_FO_P2_MASK      0x28u
 #define RB_FO_MASK_OK      0xfffull  /* page mask of one segment */
 #define RB_FO_PIXFMT       RB_PIPE1_PIXFMT
+#define RB_FO_PIXFMT_BGRA  RB_PIPE1_PIXFMT_BGRA   /* 3bnd-eo: 8-bit, 1920x1080 only */
 #define RB_FO_FRAME_BYTES  (RB_PIPE1_MEAS_W * RB_PIPE1_MEAS_H * RB_PIPE1_BPP)   /* 0x384000 */
 
 /* Why codes: the refresh's verdict (diag fo_why) and the boot-time arm (fo_boot_why). */
@@ -57,7 +58,7 @@ enum rb_fo_why {
     RB_FO_W_READ    = 7,   /* a kernel read of the chain failed (stale pointer or fault) */
     RB_FO_W_SIZE    = 8,   /* p1 alloc size is not 1280x720x4                            */
     RB_FO_W_SEG     = 9,   /* segment mask, zero, or high dword is not the carve-out     */
-    RB_FO_W_FMT     = 10,  /* the candidate is not 'l10r'                                 */
+    RB_FO_W_FMT     = 10,  /* not 'l10r' (720p or 1080p), nor 'BGRA' at 1080p (3bnd-eo)    */
     RB_FO_W_PITCH   = 11,  /* the candidate's bytes per row is not 1280 * 4                */
     RB_FO_W_ADDR    = 12,  /* rb_pipe1_addr_check refused (alignment or range)           */
     RB_FO_W_NOSYM   = 13,  /* AMDAccelResource::complete not solved                       */
@@ -74,13 +75,23 @@ struct rb_fo_cand {
     uint32_t ncomp;    /* complete calls seen for this candidate                  */
 };
 
-/* The candidate shape (the IOSurface facts the hook read): 'l10r', the OTG1 size (1280x720 or
- * 1920x1080 under -rbgpu1080), bytes per row w * 4. Returns RB_FO_OK, or the refusal. */
+/* 3bnd-eo: the hardware format word of a candidate's format (the same 7-bit enum for the HUBP1
+ * DCSURF_SURFACE_CONFIG and the CNVC_CFG1 format, rb_pipe1.h). 0 when the format is not followed. */
+static inline uint32_t rb_fo_fmt_val(uint32_t fmt) {
+    if (fmt == RB_FO_PIXFMT) return RB_P1_FMT_VAL;
+    if (fmt == RB_FO_PIXFMT_BGRA) return RB_P1_FMT_BGRA;
+    return 0u;
+}
+
+/* The candidate shape (the IOSurface facts the hook read): 'l10r' at 720p or 1080p, or (3bnd-eo)
+ * 'BGRA' at 1080p only, the OTG1 size (1280x720 or 1920x1080 under -rbgpu1080), bytes per row
+ * w * 4. Returns RB_FO_OK, or the refusal. */
 static inline uint32_t rb_fo_shape(uint32_t fmt, uint32_t bpr, uint32_t w, uint32_t h,
                                    uint32_t want_w, uint32_t want_h) {
     const int is720  = (w == RB_PIPE1_MEAS_W && h == RB_PIPE1_MEAS_H);
     const int is1080 = (w == RB_PIPE1_BIG_W && h == RB_PIPE1_BIG_H);
-    if (fmt != RB_FO_PIXFMT) return RB_FO_W_FMT;
+    const int want1080 = (want_w == RB_PIPE1_BIG_W && want_h == RB_PIPE1_BIG_H);
+    if (fmt != RB_FO_PIXFMT && !(fmt == RB_FO_PIXFMT_BGRA && is1080 && want1080)) return RB_FO_W_FMT;
     /* 3bnd-dy: the candidate must be the OTG1 size (want), and that size must be one of the two
      * supported ones. The pitch is the surface's own bytes per row, checked against the width. */
     if (w != want_w || h != want_h) return RB_FO_W_SIZE;
@@ -217,23 +228,46 @@ static inline uint32_t rb_fo_arm(uint32_t want, uint32_t pipe1, uint32_t stock, 
     return RB_FO_OK;
 }
 
+/* 3bnd-eo: the format pair the follow writes for the candidate it follows. val is the word for
+ * that candidate (rb_fo_fmt_val; never 0 here, rb_fo_chain's shape check guarantees it). cur is
+ * the word the pair was last written with (0 = never written, or lost). need forces the pair
+ * (stage 0 re-apply, or a marked-lost format). The pair follows the candidate, so a switch from
+ * an 8-bit candidate to an l10r one (or back) rewrites it even at the same address. */
+struct rb_fo_fmt {
+    uint32_t val, cur, need;
+};
+
+/* 1 when the format pair must be written: forced, or the last written word is not this candidate's. */
+static inline uint32_t rb_fo_fmt_stale(const struct rb_fo_fmt *f) {
+    return (f->need || f->cur != f->val) ? 1u : 0u;
+}
+
+/* The word the plan writes to one format register (0 when the plan has none). */
+static inline uint32_t rb_fo_plan_word(const struct rb_pipe1_w *o, uint32_t n, uint32_t dw) {
+    uint32_t i;
+    for (i = 0u; i < n; i++) {
+        if (o[i].dw == dw) return o[i].val;
+    }
+    return 0u;
+}
+
 /* The writes for one follow step, in the order the hardware needs: format pair (only with a
- * surface change, or when the format is marked lost), pitch (when HUBP1 holds another), then
- * the surface high and low dwords (MPCC top once, on the first surface write). Returns the
- * count; 0 means nothing to write. Every dword is in the pipe-1 table (rb_pipe1_dw_ok). */
+ * surface change, or when the format pair is stale, rb_fo_fmt_stale), pitch (when HUBP1 holds
+ * another), then the surface high and low dwords (MPCC top once, on the first surface write).
+ * Returns the count; 0 means nothing to write. Every dword is in the pipe-1 table (rb_pipe1_dw_ok). */
 static inline uint32_t rb_fo_plan(uint32_t lo, uint32_t hi, uint32_t cur_lo, uint32_t cur_hi,
-                                  uint32_t first, uint32_t fmt_need, uint32_t pitch_m1,
+                                  uint32_t first, const struct rb_fo_fmt *f, uint32_t pitch_m1,
                                   uint32_t cur_pitch, struct rb_pipe1_w *o, uint32_t cap) {
     const uint32_t surf = (lo != cur_lo || hi != cur_hi) ? 1u : 0u;
     const uint32_t pitch = (cur_pitch != pitch_m1) ? 1u : 0u;
-    const uint32_t fmt = (surf || fmt_need) ? 1u : 0u;
+    const uint32_t fmt = (surf || rb_fo_fmt_stale(f)) ? 1u : 0u;
     const uint32_t need = (fmt ? 2u : 0u) + (pitch ? 1u : 0u) + (surf ? (first ? 3u : 2u) : 0u);
     uint32_t n = 0u;
     if (!surf && !pitch && !fmt) return 0u;
     if (need > cap) return 0u;
     if (fmt) {
-        o[n].dw = RB_P1_FMT_DPP;  o[n].val = RB_P1_FMT_VAL; n++;
-        o[n].dw = RB_P1_FMT_HUBP; o[n].val = RB_P1_FMT_VAL; n++;
+        o[n].dw = RB_P1_FMT_DPP;  o[n].val = f->val; n++;
+        o[n].dw = RB_P1_FMT_HUBP; o[n].val = f->val; n++;
     }
     if (pitch) {
         o[n].dw = RB_P1_HUBP1_PITCH; o[n].val = pitch_m1; n++;

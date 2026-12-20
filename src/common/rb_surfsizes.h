@@ -29,7 +29,7 @@
 /* First-failure classes for a 1920x1080 call (0 = no failure: shape passed, not RESBAD). */
 #define RB_SS_REJ_NONE     0u
 #define RB_SS_REJ_RESBAD   1u   /* the res pointer or its vtable could not be read          */
-#define RB_SS_REJ_FMT      2u   /* rb_fo_shape: format is not 'l10r'                       */
+#define RB_SS_REJ_FMT      2u   /* rb_fo_shape: format is not followed (3bnd-eo: 'BGRA' at 1080p is)  */
 #define RB_SS_REJ_SIZE     3u   /* rb_fo_shape: size is not the OTG1 size of this call     */
 #define RB_SS_REJ_PITCH    4u   /* rb_fo_shape: bytes per row is not w * 4                 */
 #define RB_SS_REJ_OTHER    5u   /* any other rb_fo_shape code (not reachable as written)   */

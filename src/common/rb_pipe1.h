@@ -342,8 +342,13 @@ static inline uint32_t rb_pipe1_plan_surface(uint32_t lo, uint32_t hi, uint32_t 
  * and linear, the row stride is hact * 4, and the address passes rb_pipe1_addr_check. */
 #define RB_P1_FMT_DPP      0x42fau
 #define RB_P1_FMT_HUBP     0x3b81u
-#define RB_P1_FMT_VAL      0xau
+#define RB_P1_FMT_VAL      0xau        /* ARGB2101010 = 'l10r' (pattern-measured 720p, journal 3bnd-dh/dv) */
+#define RB_P1_FMT_BGRA     0x8u        /* ARGB8888 = 'BGRA' (3bnd-eo). Evidence: pipe-0 HUBP0_SURFACE_CONFIG
+                                        * 0x08 on macOS's ARGB8888 scanout (journal 2os), and the pipe-1
+                                        * readback 8 under the DAL's own 8-bit 1920x1080 scanout (boot 762,
+                                        * p1_fmt 8, journal 3bnd-eo). Not a pattern measurement. */
 #define RB_PIPE1_PIXFMT    0x6c313072u   /* 'l10r' IOSurface pixel format (3bnd-dj) */
+#define RB_PIPE1_PIXFMT_BGRA 0x42475241u /* 'BGRA' IOSurface pixel format, 8-bit (3bnd-eo) */
 
 enum rb_pipe1_src {
     RB_P1_S_OK     = 0,

@@ -14,6 +14,12 @@ static void ck(int cond, const char *what) {
     if (!cond) { printf("FAIL follow: %s\n", what); fails++; }
 }
 
+static struct rb_fo_fmt ffm(uint32_t val, uint32_t cur, uint32_t need) {
+    struct rb_fo_fmt f;
+    f.val = val; f.cur = cur; f.need = need;
+    return f;
+}
+
 static struct rb_pipe1_geom measured(void) {
     struct rb_pipe1_geom g;
     g.hact = 1280u; g.vact = 720u; g.viewport = 0x02d00500u; g.pitch_m1 = 0x4ffu; g.measured = 1u;
@@ -66,6 +72,60 @@ static void case_shape(void) {
     ck(rb_fo_shape(0x42475241u, 5120u, 1280u, 720u, 1280u, 720u) == RB_FO_W_FMT, "shape: ARGB8 is refused (format)");
     ck(rb_fo_shape(RB_FO_PIXFMT, 7680u, 1920u, 1080u, 1280u, 720u) == RB_FO_W_SIZE, "shape: laptop size refused");
     ck(rb_fo_shape(RB_FO_PIXFMT, 5376u, 1280u, 720u, 1280u, 720u) == RB_FO_W_PITCH, "shape: padded pitch refused");
+    ck(rb_fo_shape(RB_FO_PIXFMT_BGRA, 5120u, 1280u, 720u, 1280u, 720u) == RB_FO_W_FMT, "shape eo: BGRA 1280x720 is refused (720p stays l10r)");
+    ck(rb_fo_shape(RB_FO_PIXFMT_BGRA, 4096u, 1024u, 768u, 1024u, 768u) == RB_FO_W_FMT, "shape eo: BGRA at 1024x768 is refused");
+    ck(rb_fo_shape(0x31323334u, 5120u, 1280u, 720u, 1280u, 720u) == RB_FO_W_FMT, "shape eo: an unknown format is refused");
+}
+
+/* 3bnd-eo: 'BGRA' (8-bit, ARGB8888 in DCN) is a candidate at 1920x1080 only. The format word
+ * is 0xa for l10r and 0x8 for BGRA (rb_fo_fmt_val); any other format has none. */
+static void case_fmt(void) {
+    struct rb_pipe1_geom g = measured();
+    struct rb_fo_fmt f;
+    struct rb_pipe1_w o[RB_PIPE1_MAX];
+    uint32_t n, lo = 0, hi = 0;
+    const uint64_t f1080 = 1920ull * 1080ull * 4ull;
+    ck(rb_fo_fmt_val(RB_FO_PIXFMT) == 0xau, "eo val: l10r is word 0xa");
+    ck(rb_fo_fmt_val(RB_FO_PIXFMT_BGRA) == 0x8u, "eo val: BGRA is word 0x8");
+    ck(rb_fo_fmt_val(0x31323334u) == 0u, "eo val: an unknown format has no word");
+    /* shape: BGRA 1920x1080 passes at 1080p; wrong pitch and wrong OTG1 size are still refused */
+    ck(rb_fo_shape(RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u, 1920u, 1080u) == RB_FO_OK,
+       "eo shape: BGRA 1920x1080 pitch 7680 passes when OTG1 is 1920x1080");
+    ck(rb_fo_shape(RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u, 1280u, 720u) == RB_FO_W_FMT,
+       "eo shape: BGRA 1920x1080 is refused when OTG1 is 1280x720");
+    ck(rb_fo_shape(RB_FO_PIXFMT_BGRA, 8192u, 1920u, 1080u, 1920u, 1080u) == RB_FO_W_PITCH,
+       "eo shape: BGRA with a padded pitch is refused");
+    /* chain: a BGRA candidate at 1080p with the frame size and a carve-out segment passes */
+    memset(&g, 0, sizeof g);
+    g.hact = 1920u; g.vact = 1080u; g.measured = 1u;
+    ck(rb_fo_chain(f1080, 0xfffull, 0xf400100000ull, 0xf4u, &g, RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u, &lo, &hi) == RB_FO_OK,
+       "eo chain: BGRA 1920x1080 passes at OTG1 1080p");
+    ck(rb_fo_chain(f1080, 0xfffull, 0xf400100000ull, 0xf4u, &g, RB_FO_PIXFMT_BGRA, 7680u, 1920u, 1080u, &lo, &hi) == RB_FO_OK
+       && lo == 0x00100000u && hi == 0xf4u, "eo chain: BGRA keeps the segment address");
+    g.hact = 1280u; g.vact = 720u;
+    ck(rb_fo_chain(0x384000ull, 0xfffull, 0xf400100000ull, 0xf4u, &g, RB_FO_PIXFMT_BGRA, 5120u, 1280u, 720u, &lo, &hi) == RB_FO_W_FMT,
+       "eo chain: BGRA at OTG1 720p is refused");
+    /* the format pair: a BGRA candidate at the same address after an l10r one is rewritten */
+    f = ffm(0x8u, 0xau, 0u);
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x12ffa000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    ck(n == 2u && o[0].dw == 0x42fau && o[0].val == 0x8u && o[1].dw == 0x3b81u && o[1].val == 0x8u,
+       "eo plan: a switch to BGRA at the same address rewrites both format words to 8");
+    f = ffm(0x8u, 0x8u, 0u);
+    ck(rb_fo_plan(0x12ffa000u, 0xf4u, 0x12ffa000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 0u,
+       "eo plan: BGRA already written at the same address writes nothing");
+    f = ffm(0xau, 0x8u, 0u);
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x12ffa000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    ck(n == 2u && o[0].val == 0xau && o[1].val == 0xau, "eo plan: a switch back to l10r rewrites both words to 0xa");
+    f = ffm(0x8u, 0x8u, 0u);
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &f, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    ck(n == 4u && o[0].val == 0x8u && o[1].val == 0x8u && o[2].dw == 0x3ba7u,
+       "eo plan: a new BGRA segment writes the pair with the surface (format, format, hi, lo)");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0u, 0u }) == 1u, "eo stale: never written is stale");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0x8u, 0u }) == 0u, "eo stale: the same word is not stale");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0x8u, 1u }) == 1u, "eo stale: a forced pair is stale");
+    ck(rb_fo_fmt_stale(&(struct rb_fo_fmt){ 0x8u, 0xau, 0u }) == 1u, "eo stale: another candidate's word is stale");
+    ck(rb_fo_plan_word(o, n, 0x3b81u) == 0x8u && rb_fo_plan_word(o, n, 0x42fau) == 0x8u
+       && rb_fo_plan_word(o, n, 0x9020u) == 0u, "eo plan word: reads the format words, 0 when absent");
 }
 
 static void case_chain(void) {
@@ -107,30 +167,33 @@ static void case_stale(void) {
 
 static void case_plan(void) {
     struct rb_pipe1_w o[RB_PIPE1_MAX];
+    struct rb_fo_fmt L, L_need;
     uint32_t n, i;
+    L = ffm(RB_P1_FMT_VAL, RB_P1_FMT_VAL, 0u);
+    L_need = ffm(RB_P1_FMT_VAL, RB_P1_FMT_VAL, 1u);
     /* no change, no pitch fault, no format need: nothing written */
-    ck(rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, 0u, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 0u,
+    ck(rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &L, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX) == 0u,
        "plan: a segment already on HUBP1 writes nothing");
     /* a new segment: format pair, pitch unchanged (not written), hi then lo */
-    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, 0u, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &L, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
     ck(n == 4u, "plan: a new segment writes format, hi and lo");
     ck(n == 4u && o[0].dw == 0x42fau && o[1].dw == 0x3b81u && o[2].dw == 0x3ba7u && o[3].dw == 0x3ba6u,
        "plan: the order is format, format, hi, lo");
     ck(n == 4u && o[3].val == 0x12ffa000u && o[2].val == 0xf4u, "plan: the values are the segment");
     /* the first surface write adds the MPCC top, as pipe1_up.sh step 7 */
-    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 1u, 0u, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 1u, &L, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
     ck(n == 5u && o[4].dw == 0x9020u && o[4].val == 1u, "plan: the first surface write adds MPCC top");
     /* pitch lost after sleep: pitch only */
-    n = rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, 0u, 0x4ffu, 0x77fu, o, RB_PIPE1_MAX);
+    n = rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &L, 0x4ffu, 0x77fu, o, RB_PIPE1_MAX);
     ck(n == 1u && o[0].dw == 0x3ba3u && o[0].val == 0x4ffu, "plan: a reset pitch is restored alone");
     /* format marked lost, surface unchanged: format pair only */
-    n = rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, 1u, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
+    n = rb_fo_plan(0x10385000u, 0xf4u, 0x10385000u, 0xf4u, 0u, &L_need, 0x4ffu, 0x4ffu, o, RB_PIPE1_MAX);
     ck(n == 2u && o[0].dw == 0x42fau && o[1].dw == 0x3b81u, "plan: a lost format is restored alone");
     /* cap short: nothing written rather than a partial sequence */
-    ck(rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 1u, 0u, 0x4ffu, 0x4ffu, o, 3u) == 0u,
+    ck(rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 1u, &L, 0x4ffu, 0x4ffu, o, 3u) == 0u,
        "plan: a short buffer writes nothing");
     /* every planned dword is in the pipe-1 table, and no pipe-0 dword is planned */
-    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 1u, 1u, 0x4ffu, 0x77fu, o, RB_PIPE1_MAX);
+    n = rb_fo_plan(0x12ffa000u, 0xf4u, 0x10385000u, 0xf4u, 1u, &L_need, 0x4ffu, 0x77fu, o, RB_PIPE1_MAX);
     for (i = 0u; i < n; i++) {
         ck(rb_pipe1_dw_ok(o[i].dw) == 1, "plan: every planned dword is in the pipe-1 table");
         ck(o[i].dw != 0x3aca && o[i].dw != 0x3acb && o[i].dw != 0x3ac8u, "plan: no pipe-0 dword is planned");
@@ -249,6 +312,7 @@ int follow_tests(void) {
     case_ring_full();
     case_newest_empty();
     case_shape();
+    case_fmt();
     case_chain();
     case_stale();
     case_plan();

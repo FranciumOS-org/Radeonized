@@ -164,7 +164,8 @@ static void case_sizes(void) {
     /* the shape the hook computes for a 1080p call: pitch is the only thing padding breaks */
     ck(rb_fo_shape(L10R, 1920u * 4u, 1920u, 1080u, 1920u, 1080u) == RB_FO_OK, "sizes shape: 1920 linear pitch passes");
     ck(rb_fo_shape(L10R, 1920u * 4u + 256u, 1920u, 1080u, 1920u, 1080u) == RB_FO_W_PITCH, "sizes shape: padded pitch is PITCH");
-    ck(rb_fo_shape(0x42475241u, 1920u * 4u, 1920u, 1080u, 1920u, 1080u) == RB_FO_W_FMT, "sizes shape: non-l10r is FMT");
+    ck(rb_fo_shape(0x31323334u, 1920u * 4u, 1920u, 1080u, 1920u, 1080u) == RB_FO_W_FMT, "sizes shape: an unknown format is FMT");
+    ck(rb_fo_shape(0x42475241u, 1920u * 4u, 1920u, 1080u, 1920u, 1080u) == RB_FO_OK, "sizes shape: BGRA at 1080p is a candidate (3bnd-eo)");
     /* table: a repeat bumps the count, a new tuple takes a row, fmt alone makes a new tuple */
     ck(rb_ss_note(tab, &n, &over, 1920u, 1080u, 7680u, L10R) == 0u && n == 1u, "sizes note: first tuple is row 0");
     ck(rb_ss_note(tab, &n, &over, 1920u, 1080u, 7680u, L10R) == 0u && tab[0][4] == 2u, "sizes note: repeat bumps the count");

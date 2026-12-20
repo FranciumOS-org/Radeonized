@@ -13007,6 +13007,9 @@ static uint32_t g_fo_writes = 0u;                  /* follow write batches accep
 static uint32_t g_fo_flips  = 0u;                  /* surface address changes written      */
 static uint32_t g_fo_stale  = 0u;                  /* candidates dropped (vtable or size)  */
 static uint32_t g_fo_fmt_need = 0u;                /* format pair must be written again    */
+static uint32_t g_fo_fmt_cur  = 0u;                /* 3bnd-eo: word the pair was last written with */
+static uint32_t g_fo_fmt_hubp = 0u;                /* 3bnd-eo: HUBP1 format word written (fo_fmt_hubp) */
+static uint32_t g_fo_fmt_dpp  = 0u;                /* 3bnd-eo: DPP format word written (fo_fmt_dpp)    */
 static uint32_t g_fo_match  = 0u;                  /* HUBP1 equals the newest chain        */
 static uint32_t g_fo_src_lo = 0u, g_fo_src_hi = 0u;
 static uint32_t g_fo_best   = RB_FO_N;             /* index of the newest candidate        */
@@ -16350,6 +16353,9 @@ static void rbgpu_follow_diag(void) {
     rbgpu_diag_set_num("fo_newest",  g_fo_best);
     rbgpu_diag_set_num("fo_seq",     g_fo_best < RB_FO_N ? g_fo_c[g_fo_best].seq : 0u);
     rbgpu_diag_set_num("fo_match",   g_fo_match);
+    rbgpu_diag_set_num("fo_fmt_used", (g_fo_why == RB_FO_OK && g_fo_best < RB_FO_N) ? g_fo_c[g_fo_best].fmt : 0u);   /* 3bnd-eo, fourcc decimal */
+    rbgpu_diag_set_num("fo_fmt_hubp", g_fo_fmt_hubp);   /* 3bnd-eo: last HUBP1 format word written */
+    rbgpu_diag_set_num("fo_fmt_dpp",  g_fo_fmt_dpp);    /* 3bnd-eo: last DPP format word written   */
     rbgpu_diag_set_num("fo_src_lo",  g_fo_src_lo);
     rbgpu_diag_set_num("fo_src_hi",  g_fo_src_hi);
     rbgpu_diag_set_num("fo_armed",   (g_fo_want && !g_fo_disarm && g_fo_routed && g_sr_armed) ? 1u : 0u);
@@ -16474,7 +16480,9 @@ void rbgpu_pipe1_refresh(void) {
     struct rb_pipe1_in in;
     struct rb_pipe1_geom g;
     struct rb_pipe1_w plan[RB_PIPE1_MAX];
+    struct rb_fo_fmt ff;
     uint32_t why, n, i, ok, lo = 0u, hi = 0u, code = RB_P1_A_NONE, cur_lo, cur_hi;
+    uint32_t fh, fd, fmt_changed;
     if (!g_pipe1_armed)
         return;
     in.armed = 1u;
@@ -16566,6 +16574,9 @@ void rbgpu_pipe1_refresh(void) {
             g_pipe1_up = 1u;
             g_pipe1_stage = 1u;
             rbgpu_p1_snap(&g_p1_base);
+            /* 3bnd-eo: an adopted pipe keeps its format word, so the follow writes the pair only
+             * when the candidate needs another one (720p adoption stays as before). */
+            g_fo_fmt_cur = g_p1_base.fmt & 0x7fu;
         }
     }
 
@@ -16584,7 +16595,12 @@ void rbgpu_pipe1_refresh(void) {
             code = rb_pipe1_addr_check(lo, hi, rbgpu_p1_rd(RB_P1_HUBP0_HI), &g);
             cur_lo = rbgpu_p1_rd(RB_P1_HUBP1_LO);
             cur_hi = rbgpu_p1_rd(RB_P1_HUBP1_HI);
-            n = rb_fo_plan(lo, hi, cur_lo, cur_hi, g_pipe1_stage == 1u ? 1u : 0u, g_fo_fmt_need,
+            /* 3bnd-eo: the format pair follows the candidate being followed (l10r 0xa, BGRA 0x8).
+             * rb_fo_chain's shape check means the value is never 0 for a followed candidate. */
+            ff.val  = rb_fo_fmt_val(g_fo_c[g_fo_best].fmt);
+            ff.cur  = g_fo_fmt_cur;
+            ff.need = g_fo_fmt_need;
+            n = rb_fo_plan(lo, hi, cur_lo, cur_hi, g_pipe1_stage == 1u ? 1u : 0u, &ff,
                            g.pitch_m1, rbgpu_p1_rd(RB_P1_HUBP1_PITCH), plan, RB_PIPE1_MAX);
             if (n == 0u) {
                 g_fo_ok++;
@@ -16596,6 +16612,18 @@ void rbgpu_pipe1_refresh(void) {
                     g_fo_writes++;
                     g_fo_ok++;
                     g_fo_fmt_need = 0u;
+                    /* 3bnd-eo: the format words this plan wrote. A value change is rebased
+                     * (rbgpu_p1_snap) so the partial-loss check (3bnd-ds) compares with it. */
+                    fh = rb_fo_plan_word(plan, n, RB_P1_FMT_HUBP);
+                    fd = rb_fo_plan_word(plan, n, RB_P1_FMT_DPP);
+                    fmt_changed = 0u;
+                    if (fh != 0u) {
+                        fmt_changed = (g_fo_fmt_cur != fh) ? 1u : 0u;
+                        g_fo_fmt_cur  = fh;
+                        g_fo_fmt_hubp = fh;
+                        g_fo_fmt_dpp  = fd;
+                    }
+                    if (fmt_changed) rbgpu_p1_snap(&g_p1_base);
                     if (cur_lo != lo || cur_hi != hi) {
                         g_fo_flips++;
                         g_pipe1_src_lo = lo;
