@@ -78481,3 +78481,43 @@ Break-it (scratch copy of `rb_follow.h`, BGRA accepted at 720p, the 1080p gate d
 - Partial-loss rebase on a format change reads the readback right after our own write (the 3bnd-ds rule).
 
 **Not checked.** Any load or boot. Whether 8 scans correctly; whether a BGRA candidate completes and follows on a boot.
+
+## 3bnd-ep (2026-12-20, built and hosttested, NOT loaded, no install, no reboot, no sudo, no MMIO; src and tests only): choose the follow candidate by format and by rank, live
+
+**Why.** Boot 764 (plugin F81B859D = c5776ee, `-rbgpu1080`, external at 1920x1080): the follow scanned a 1920x1080 'BGRA' candidate, the newest accepted one. The monitor showed a vertically flipped layer of desktop icons with no wallpaper, dock or menu bar: a window-server layer surface, not the composited framebuffer. macOS has about 544 1920x1080 resources, 2 of them 'l10r' and the rest 'BGRA'. At 720p the correct buffer was the 'l10r' one. A reboot per guess is too costly, so the choice is now a dial.
+
+**Dials (runtime, setProperties, same path as RBGPUFollow).**
+- `RBGPUFollowFmt` 0 auto (default), 1 l10r only, 2 BGRA only. Other values refused.
+- `RBGPUFollowSel` 0..8. 0 = the newest candidate (default). k >= 1 = the k-th newest distinct accepted candidate. Distinct = by the segment address the chain gives, so two resources on one buffer are one rank. Accepted = the chain verdict is OK (every check of 3bnd-dr/dp/eo passes). Above 8 refused (`kIOReturnBadArgument`, the value in effect stays).
+- Use: `build/out/followdial fmt l10r`, `build/out/followdial sel 1` ... `sel N`, `build/out/followdial fmt auto`, `build/out/followdial sel 0`. `followdial state` prints the new keys too. Needs root (as the existing dial).
+- The refresh reads both dials on its next pass. The selection is recomputed every refresh and the pipe-1 writes follow it (surface pair, then the format pair when the word differs). No cache.
+
+**Default behaviour (auto, sel 0).**
+- 1920x1080 only: the newest accepted, completed 'l10r' candidate, when one exists. Otherwise the 3bnd-dr rule as before (newest of the pool; NOCAND, NOSEQ, or its own verdict refuses; no fallback).
+- 720p: unchanged. The auto dial and sel 0 at 720p is the old `rb_fo_newest_want` rule, and BGRA is never staged at 720p, so the same candidate, the same refusal, the same writes.
+- A never-completed 'l10r' is not preferred (it has no completion order).
+
+**Selection logic (pure, `src/common/rb_follow.h`).** `rb_fo_select` (sel dial), `rb_fo_pool` (fmt dial and OTG1 size), `rb_fo_accepted`, `rb_fo_ranked` (accepted, seq > 0, and the newest accepted candidate of its address), `rb_fo_count_distinct`, `rb_fo_sel_dial`, `rb_fo_fmt_dial`. New refusal code `RB_FO_W_SELOOB` = 17 (sel k above the distinct accepted count, or above 8). The refresh refuses that way and writes nothing (the HUBP1 keeps its last address).
+
+**Diag (decimal, via `rbgpu_diag_set_num`, all staged on the refresh thread or the setProperties call).**
+- `fo_sel_now` (sel in effect), `fo_fmt_dial` (0 auto, 1 l10r, 2 bgra).
+- `fo_cand_n_l10r`, `fo_cand_n_bgra`: distinct accepted segment addresses at the OTG1 size, by format. Refreshed when the follow runs (with the dial off they keep the last value; `fo_why` says why).
+- `fo_sel_lo`, `fo_sel_hi`: segment address of the chosen candidate (0 when none). Decimal: convert before comparing with `rbvram` or `rbpoke` output.
+- `fo_sel_oob`: refused sel dial values plus refreshes that found sel k beyond the distinct count.
+- `dal_p1_lo`, `dal_p1_hi`, `dal_p1_valid` (0/1): the HUBP1 surface address the DAL left, read once with `rbgpu_p1_rd` (the existing DAL read path, read only), at the first refresh that passes the pipe-1 preflight and before any follower or bring-up write in that refresh. Absent until that refresh (rule 14). Use it to match the pre-follow buffer against the resource list (`--find` in `tools/re/surfres_decode.py`).
+
+**Checks.**
+- `tools/hosttest/follow_test.c` `case_sel` (29 checks on 7 candidates: l10r and BGRA sharing an address, a l10r sharing an address with another l10r, a refused newest l10r, a 720p candidate, a never-completed l10r, BGRA only): dials 8 and 9, counts, the auto 1080 preference, the l10r no-fallback refusal, ranks 1..4, the fmt filter, the 720p old rule, NOCAND, SELOOB. `env -u DYLD_INSERT_LIBRARIES make hosttest`: rc 0, `follow: ok`, 0 FAIL.
+- Break-it (scratch copy of `src/common`, `r <= sel` changed to `r < sel`): 12 FAIL lines (`sel1 auto 1080`, `sel2 ...`, `sel1 l10r`, `sel1 bgra`, `sel1 auto 720`, ...), run rc 1. The real file was not touched.
+- `make plugin`: rc 0, 45 warnings (the same count as 3bnd-eo), none in the edited ranges. `make followdial`: rc 0, no warnings. `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 0 lines from SystemKernelExtensions.kc, Info.plist 0 IOGraphicsFamily.
+- Plugin UUID (dev build, never hand out): 228748A1-FCDB-3D0C-996C-352182D2D842 (was F81B859D-E187-302A-8664-E6F8A56BE4C5 at c5776ee).
+
+**Read on the next armed boot** (the same arm set as boot 764; the user chooses the boot args). `dal_p1_valid` 1 and the `dal_p1_lo/hi` values (what the DAL left: the laptop's own buffer or the 720p one). `fo_cand_n_l10r` and `fo_cand_n_bgra`. Then `followdial fmt l10r`, read `fo_sel_lo` and the monitor, then `followdial sel 1`, `sel 2` ... Each step is one refresh; no reboot.
+
+**Risks, not solved.**
+- Rank k is not a fixed buffer. A new completion on any candidate moves every rank by one. A monitor that shows a changing picture under the same `sel` is this effect, not a fault. To hold one buffer, read `fo_sel_lo` after the picture is right and compare; a pin-by-address dial is not built (a next change if needed).
+- The internal panel is also 1920x1080 in ARGB8888 (3bnd-eo). Its surfaces are candidates too, so a rank may be the laptop's own panel buffer. `fo_sel_lo` against the pipe-0 address (read only) tells them apart.
+- Tiling is still assumed linear (`fo_tile_assumed`). A tiled or compressed 1080p buffer shows as a scrambled picture, not a refusal.
+- The dials are not atomic with the refresh: a dial set in the middle of a refresh applies on the next one.
+
+**Not checked.** Any load or boot. Whether any 1080p 'l10r' candidate is accepted at the OTG1 size on this board. Whether sel k of the 'BGRA' candidates shows a desktop.

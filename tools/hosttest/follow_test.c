@@ -304,8 +304,122 @@ static void case_el(void) {
        "el stale: a changed vtable drops a 1080p candidate");
 }
 
+/* 3bnd-ep: the selection dials. Slots: 0 A (l10r, seq 1, addr X), 1 B (BGRA, seq 2, addr Y),
+ * 2 C (l10r, seq 3, addr Z), 3 D (BGRA, seq 4, addr X: the same buffer as A), 4 G (l10r, seq 7,
+ * addr Z: the same buffer as C), 5 E (l10r, seq 9, chain refused: W_SEG), 6 F (l10r 720p, seq 10).
+ * Each expected value is worked out by hand in the comments. */
+static void sel_put(struct rb_fo_cand *c, uint32_t i, uint32_t fmt, uint32_t w, uint32_t h, uint64_t seq) {
+    memset(&c[i], 0, sizeof c[i]);
+    c[i].used = 1u;
+    c[i].res = 0x1000ull * (i + 1u);
+    c[i].vt = 1u;
+    c[i].fmt = fmt;
+    c[i].w = w;
+    c[i].h = h;
+    c[i].bpr = w * 4u;
+    c[i].seq = seq;
+    c[i].ncomp = 1u;
+}
+
+static void case_sel(void) {
+    struct rb_fo_cand c[RB_FO_N], c2[RB_FO_N], c3[RB_FO_N];
+    uint32_t vc[RB_FO_N], vlo[RB_FO_N], vhi[RB_FO_N];
+    uint32_t why = 99u, i;
+    const uint32_t A = RB_FO_FMT_AUTO, L = RB_FO_FMT_L10R, B = RB_FO_FMT_BGRA;
+    const uint32_t X = 0x10000000u, Y = 0x20000000u, Z = 0x30000000u;
+
+    memset(c, 0, sizeof c);
+    sel_put(c, 0, RB_FO_PIXFMT, 1920, 1080, 1);
+    sel_put(c, 1, RB_FO_PIXFMT_BGRA, 1920, 1080, 2);
+    sel_put(c, 2, RB_FO_PIXFMT, 1920, 1080, 3);
+    sel_put(c, 3, RB_FO_PIXFMT_BGRA, 1920, 1080, 4);
+    sel_put(c, 4, RB_FO_PIXFMT, 1920, 1080, 7);
+    sel_put(c, 5, RB_FO_PIXFMT, 1920, 1080, 9);
+    sel_put(c, 6, RB_FO_PIXFMT, 1280, 720, 10);
+    for (i = 0u; i < RB_FO_N; i++) { vc[i] = RB_FO_OK; vlo[i] = 0u; vhi[i] = 0xf4u; }
+    vlo[0] = X; vlo[1] = Y; vlo[2] = Z; vlo[3] = X; vlo[4] = Z; vlo[5] = 0x50000000u; vlo[6] = 0x60000000u;
+    vc[5] = RB_FO_W_SEG;
+
+    /* dials: 0..8 stored, 9 and up refused with the sel and fmt left as they were */
+    {
+        uint32_t s = 3u, f = 1u;
+        ck(rb_fo_sel_dial(&s, 8u) == 0u && s == 8u, "sel dial: 8 (the ring size) is stored");
+        ck(rb_fo_sel_dial(&s, 9u) == 1u && s == 8u, "sel dial: 9 is refused and sel stays 8");
+        ck(rb_fo_fmt_dial(&f, 2u) == 0u && f == 2u, "fmt dial: 2 (bgra) is stored");
+        ck(rb_fo_fmt_dial(&f, 3u) == 1u && f == 2u, "fmt dial: 3 is refused and fmt stays 2");
+    }
+    /* counts (distinct accepted segment addresses at 1920x1080): l10r A, C/G, not E: 2; BGRA B, D: 2 */
+    ck(rb_fo_count_distinct(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, L) == 2u, "count: distinct l10r at 1080 is 2 (E refused, C and G share Z)");
+    ck(rb_fo_count_distinct(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, B) == 2u, "count: distinct BGRA at 1080 is 2 (D shares X with A, but is BGRA)");
+    ck(rb_fo_count_distinct(c, RB_FO_N, vc, vlo, vhi, 1280u, 720u, L) == 1u, "count: the 720p l10r F is 1 at the 720 size");
+    ck(rb_fo_count_distinct(c, RB_FO_N, vc, vlo, vhi, 1280u, 720u, B) == 0u, "count: no BGRA at 720");
+
+    /* sel 0, auto, 1080: the newest accepted l10r (G, seq 7) beats the newer BGRA D (seq 4) */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 0u, &why) == 4u && why == RB_FO_OK,
+       "sel0 auto 1080: the newest accepted l10r (G) is chosen over BGRA D");
+    ck(vlo[4] == Z, "sel0 auto 1080: G's address is the segment Z");
+    /* sel 0, bgra: the newest BGRA is D (seq 4), no preference */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, B, 0u, &why) == 3u && why == RB_FO_OK,
+       "sel0 bgra: the newest BGRA (D) is chosen");
+    /* sel 0, l10r: the newest l10r is E (seq 9) and its chain verdict refuses: no fallback to G */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, L, 0u, &why) == RB_FO_N && why == RB_FO_W_SEG,
+       "sel0 l10r: the newest l10r (E) refuses on its own verdict, no fallback");
+    /* sel k, auto, 1080: ranked G(7), D(4), B(2). C and A are not ranks (G and D are newer on their
+     * addresses), E is not accepted. */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 1u, &why) == 4u && why == RB_FO_OK,
+       "sel1 auto 1080: the newest distinct accepted (G) is rank 1");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 2u, &why) == 3u && why == RB_FO_OK,
+       "sel2 auto 1080: rank 2 is D (C is the same buffer as G, so it is not a rank)");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 3u, &why) == 1u && why == RB_FO_OK,
+       "sel3 auto 1080: rank 3 is B (BGRA)");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 4u, &why) == RB_FO_N && why == RB_FO_W_SELOOB,
+       "sel4 auto 1080: only 3 distinct accepted, so rank 4 is refused (SELOOB)");
+    /* fmt filter: l10r ranks G(7), A(1); C is G's buffer, E refused, D and B are not l10r */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, L, 1u, &why) == 4u && why == RB_FO_OK,
+       "sel1 l10r: rank 1 is G");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, L, 2u, &why) == 0u && why == RB_FO_OK,
+       "sel2 l10r: rank 2 is A (D is BGRA and does not hide A)");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, L, 3u, &why) == RB_FO_N && why == RB_FO_W_SELOOB,
+       "sel3 l10r: rank 3 is refused (two distinct l10r buffers)");
+    /* fmt filter: bgra ranks D(4), B(2) */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, B, 1u, &why) == 3u && why == RB_FO_OK,
+       "sel1 bgra: rank 1 is D");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, B, 2u, &why) == 1u && why == RB_FO_OK,
+       "sel2 bgra: rank 2 is B");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, B, 3u, &why) == RB_FO_N && why == RB_FO_W_SELOOB,
+       "sel3 bgra: rank 3 is refused");
+    /* a sel above the ring is refused without any index */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 9u, &why) == RB_FO_N && why == RB_FO_W_SELOOB,
+       "sel9: above the ring is refused (SELOOB), nothing chosen");
+    /* 720p: the auto dial with sel 0 is the old rule, the newest 720p l10r (F) */
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1280u, 720u, A, 0u, &why) == 6u && why == RB_FO_OK,
+       "sel0 auto 720: the newest 720p candidate (F) as before, no l10r preference");
+    ck(rb_fo_select(c, RB_FO_N, vc, vlo, vhi, 1280u, 720u, A, 1u, &why) == 6u && why == RB_FO_OK,
+       "sel1 auto 720: rank 1 is F");
+    /* no accepted l10r at 1080: auto sel 0 falls back to the newest BGRA (D) */
+    memset(c2, 0, sizeof c2);
+    sel_put(c2, 1, RB_FO_PIXFMT_BGRA, 1920, 1080, 2);
+    sel_put(c2, 3, RB_FO_PIXFMT_BGRA, 1920, 1080, 4);
+    for (i = 0u; i < RB_FO_N; i++) vc[i] = RB_FO_OK;
+    ck(rb_fo_select(c2, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 0u, &why) == 3u && why == RB_FO_OK,
+       "sel0 auto 1080, BGRA only: no accepted l10r, so BGRA D is the newest as before");
+    /* an l10r that never completed (seq 0) is not preferred and not ranked */
+    memset(c3, 0, sizeof c3);
+    sel_put(c3, 0, RB_FO_PIXFMT, 1920, 1080, 0);
+    sel_put(c3, 1, RB_FO_PIXFMT_BGRA, 1920, 1080, 2);
+    c3[0].seq = 0u;
+    ck(rb_fo_select(c3, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 0u, &why) == 1u && why == RB_FO_OK,
+       "sel0 auto 1080: a never-completed l10r is not preferred (BGRA B is chosen)");
+    ck(rb_fo_select(c3, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, A, 2u, &why) == RB_FO_N && why == RB_FO_W_SELOOB,
+       "sel2: a never-completed candidate is not ranked (refused)");
+    /* the fmt dial with nothing of that format held: NOCAND */
+    ck(rb_fo_select(c2, RB_FO_N, vc, vlo, vhi, 1920u, 1080u, L, 0u, &why) == RB_FO_N && why == RB_FO_W_NOCAND,
+       "sel0 l10r with no l10r held: NOCAND");
+}
+
 int follow_tests(void) {
     const int before = fails;
+    case_sel();
     case_big();
     case_el();
     case_stage_note_newest();

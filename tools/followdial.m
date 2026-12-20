@@ -4,6 +4,15 @@
  *   followdial state        print the fo_* diag keys (ABSENT when a key is missing, rule 14)
  *   followdial off          RBGPUFollow 0: HUBP1 stops following (it keeps its last address)
  *   followdial on           RBGPUFollow 1: re-arms the follow (refused unless the complete hook is routed)
+ *   followdial sel <n>      RBGPUFollowSel (3bnd-ep): 0 = newest; k = the k-th newest distinct accepted
+ *                           candidate (distinct by segment address). 0..8; 9 and up are refused.
+ *   followdial fmt auto|l10r|bgra
+ *                           RBGPUFollowFmt (3bnd-ep): filter the candidates by format. auto keeps
+ *                           the default (at 1920x1080, sel 0 prefers an accepted 'l10r' over 'BGRA').
+ *
+ * The sel and fmt dials act on the next refresh (one pipe-1 pass); fo_sel_now, fo_fmt_dial,
+ * fo_sel_lo / fo_sel_hi (decimal segment address), fo_sel_oob, fo_cand_n_l10r and fo_cand_n_bgra
+ * show the result. The DAL's own HUBP1 address (dal_p1_lo, dal_p1_hi, dal_p1_valid) is read once.
  *
  * Needs root for IORegistryEntrySetCFProperties. The verdict is read from the diag table
  * (fo_why, fo_ok, fo_flips, fo_match), not from the call. Nothing is written unless off or on.
@@ -22,7 +31,9 @@ static void printState(io_service_t peer)
         @"fo_want", @"fo_routed", @"fo_boot_why", @"fo_armed", @"fo_disarm", @"fo_why",
         @"fo_ok", @"fo_nok", @"fo_writes", @"fo_flips", @"fo_stale", @"fo_cands", @"fo_hits",
         @"fo_newest", @"fo_seq", @"fo_match", @"fo_src_lo", @"fo_src_hi", @"fo_tile_assumed",
-        @"p1_stage", @"p1_why", @"p1_hact", @"p1_vact"
+        @"p1_stage", @"p1_why", @"p1_hact", @"p1_vact",
+        @"fo_sel_now", @"fo_fmt_dial", @"fo_cand_n_l10r", @"fo_cand_n_bgra", @"fo_sel_lo",
+        @"fo_sel_hi", @"fo_sel_oob", @"dal_p1_lo", @"dal_p1_hi", @"dal_p1_valid"
     };
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
         id v = diag[keys[i]];
@@ -33,8 +44,50 @@ static void printState(io_service_t peer)
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-        if (argc != 2) {
-            fprintf(stderr, "usage: followdial state | off | on\n");
+        if (argc != 2 && argc != 3) {
+            fprintf(stderr, "usage: followdial state | off | on | sel <n> | fmt auto|l10r|bgra\n");
+            return 2;
+        }
+        NSString *verb = [NSString stringWithUTF8String:argv[1]];
+        NSDictionary *set = nil;
+        NSString *label = verb;
+        if ([verb isEqualToString:@"off"] && argc == 2)
+            set = @{ @"RBGPUFollow": @(0) };
+        else if ([verb isEqualToString:@"on"] && argc == 2)
+            set = @{ @"RBGPUFollow": @(1) };
+        else if ([verb isEqualToString:@"state"] && argc == 2)
+            set = nil;
+        else if ([verb isEqualToString:@"sel"] && argc == 3) {
+            char *end = NULL;
+            unsigned long n = strtoul(argv[2], &end, 10);
+            if (end == argv[2] || *end != '\0' || n > 8) {
+                fprintf(stderr, "sel takes 0..8 (0 newest, k the k-th newest accepted)\n");
+                return 2;
+            }
+            set = @{ @"RBGPUFollowSel": @((uint32_t)n) };
+            label = [NSString stringWithFormat:@"sel %lu", n];
+        }
+        else if ([verb isEqualToString:@"fmt"] && argc == 3) {
+            NSString *f = [NSString stringWithUTF8String:argv[2]];
+            uint32_t v;
+            if ([f isEqualToString:@"auto"])      v = 0;
+            else if ([f isEqualToString:@"l10r"]) v = 1;
+            else if ([f isEqualToString:@"bgra"]) v = 2;
+            else {
+                fprintf(stderr, "fmt takes auto, l10r or bgra\n");
+                return 2;
+            }
+            set = @{ @"RBGPUFollowFmt": @(v) };
+            label = [NSString stringWithFormat:@"fmt %@", f];
+        }
+        else if (![verb isEqualToString:@"off"] && ![verb isEqualToString:@"on"] &&
+                 ![verb isEqualToString:@"state"] && ![verb isEqualToString:@"sel"] &&
+                 ![verb isEqualToString:@"fmt"]) {
+            fprintf(stderr, "bad arguments\n");
+            return 2;
+        }
+        else {
+            fprintf(stderr, "bad arguments\n");
             return 2;
         }
         io_service_t peer = IOServiceGetMatchingService(
@@ -43,20 +96,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "no RembrandtGPUPeer - is the accelerator armed?\n");
             return 1;
         }
-        NSString *verb = [NSString stringWithUTF8String:argv[1]];
-        NSDictionary *set = nil;
-        if ([verb isEqualToString:@"off"])
-            set = @{ @"RBGPUFollow": @(0) };
-        else if ([verb isEqualToString:@"on"])
-            set = @{ @"RBGPUFollow": @(1) };
-        else if (![verb isEqualToString:@"state"]) {
-            fprintf(stderr, "bad arguments\n");
-            IOObjectRelease(peer);
-            return 2;
-        }
         if (set) {
             kern_return_t kr = IORegistryEntrySetCFProperties(peer, (__bridge CFTypeRef)set);
-            printf("sent %s: IORegistryEntrySetCFProperties returned %#x\n", [verb UTF8String], kr);
+            printf("sent %s: IORegistryEntrySetCFProperties returned %#x\n", [label UTF8String], kr);
             sleep(2);
         }
         printState(peer);

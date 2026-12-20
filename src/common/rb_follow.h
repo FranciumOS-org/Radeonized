@@ -64,7 +64,8 @@ enum rb_fo_why {
     RB_FO_W_NOSYM   = 13,  /* AMDAccelResource::complete not solved                       */
     RB_FO_W_PRO     = 14,  /* complete prologue or text range not as expected             */
     RB_FO_W_ROUTE   = 15,  /* routeMultiple refused                                       */
-    RB_FO_W_WRITE   = 16   /* a pipe-1 write was refused or failed (stage 3)               */
+    RB_FO_W_WRITE   = 16,  /* a pipe-1 write was refused or failed (stage 3)               */
+    RB_FO_W_SELOOB  = 17   /* 3bnd-ep: sel k is above the accepted distinct count (or > RB_FO_N) */
 };
 
 struct rb_fo_cand {
@@ -288,6 +289,124 @@ static inline uint32_t rb_fo_dial(uint32_t *disarm, uint32_t routed, uint32_t v)
     if (!routed) return 1u;
     *disarm = 0u;
     return 0u;
+}
+
+/* 3bnd-ep: the selection dials. RBGPUFollowFmt filters the candidates by format, RBGPUFollowSel
+ * picks one. sel 0 = the newest (the 3bnd-dr refusal rule applies to it); sel k >= 1 = the k-th
+ * newest distinct accepted candidate. Accepted = the chain verdict is RB_FO_OK; distinct = by the
+ * segment address the chain gave (two candidates on one address are one buffer). Ranking uses
+ * completion order (seq), so a candidate that never completed is accepted but cannot be ranked.
+ * The fmt dial values double as the format filter: RB_FO_FMT_L10R keeps 'l10r' only, BGRA 'BGRA'. */
+#define RB_FO_FMT_AUTO  0u
+#define RB_FO_FMT_L10R  1u
+#define RB_FO_FMT_BGRA  2u
+#define RB_FO_SEL_MAX   RB_FO_N
+
+/* Stores v and returns 0, or returns 1 and leaves *sel as it was (v above the ring). */
+static inline uint32_t rb_fo_sel_dial(uint32_t *sel, uint32_t v) {
+    if (v > RB_FO_SEL_MAX) return 1u;
+    *sel = v;
+    return 0u;
+}
+
+/* Stores v and returns 0, or returns 1 for a value that is not auto, l10r or bgra. */
+static inline uint32_t rb_fo_fmt_dial(uint32_t *fmt, uint32_t v) {
+    if (v > RB_FO_FMT_BGRA) return 1u;
+    *fmt = v;
+    return 0u;
+}
+
+/* 1 when candidate i is held at the want size and passes the fmt dial (no chain verdict). */
+static inline uint32_t rb_fo_pool(const struct rb_fo_cand *c, uint32_t i, uint32_t want_w,
+                                  uint32_t want_h, uint32_t dial) {
+    if (!c[i].used || c[i].w != want_w || c[i].h != want_h) return 0u;
+    if (dial == RB_FO_FMT_L10R) return c[i].fmt == RB_FO_PIXFMT ? 1u : 0u;
+    if (dial == RB_FO_FMT_BGRA) return c[i].fmt == RB_FO_PIXFMT_BGRA ? 1u : 0u;
+    return 1u;
+}
+
+/* 1 when candidate i is in the pool and its chain verdict passed. */
+static inline uint32_t rb_fo_accepted(const struct rb_fo_cand *c, uint32_t i, uint32_t want_w,
+                                      uint32_t want_h, uint32_t dial, const uint32_t *vc) {
+    return (rb_fo_pool(c, i, want_w, want_h, dial) && vc[i] == RB_FO_OK) ? 1u : 0u;
+}
+
+/* 1 when candidate i can be ranked by sel k: accepted, completed, and the newest accepted
+ * candidate of its segment address (an older one on the same address is not a rank of its own). */
+static inline uint32_t rb_fo_ranked(const struct rb_fo_cand *c, uint32_t n, uint32_t i,
+                                    uint32_t want_w, uint32_t want_h, uint32_t dial,
+                                    const uint32_t *vc, const uint32_t *vlo, const uint32_t *vhi) {
+    uint32_t j;
+    if (!rb_fo_accepted(c, i, want_w, want_h, dial, vc) || c[i].seq == 0u) return 0u;
+    for (j = 0u; j < n; j++) {
+        if (j == i || !rb_fo_accepted(c, j, want_w, want_h, dial, vc)) continue;
+        if (vlo[j] == vlo[i] && vhi[j] == vhi[i] && c[j].seq > c[i].seq) return 0u;
+    }
+    return 1u;
+}
+
+/* Distinct accepted segment addresses of one format at the want size (diag fo_cand_n_l10r,
+ * fo_cand_n_bgra). The dial argument names the format: RB_FO_FMT_L10R or RB_FO_FMT_BGRA. */
+static inline uint32_t rb_fo_count_distinct(const struct rb_fo_cand *c, uint32_t n, const uint32_t *vc,
+                                            const uint32_t *vlo, const uint32_t *vhi,
+                                            uint32_t want_w, uint32_t want_h, uint32_t dial) {
+    uint32_t i, j, k = 0u;
+    for (i = 0u; i < n; i++) {
+        if (!rb_fo_accepted(c, i, want_w, want_h, dial, vc)) continue;
+        for (j = 0u; j < i; j++) {
+            if (rb_fo_accepted(c, j, want_w, want_h, dial, vc) && vlo[j] == vlo[i] && vhi[j] == vhi[i])
+                break;
+        }
+        if (j == i) k++;
+    }
+    return k;
+}
+
+/* The selection. Returns the chosen index (n when refused; *why says why, RB_FO_OK otherwise).
+ *   sel 0, auto dial, 1920x1080 only: the newest accepted, completed 'l10r' candidate when one
+ *     exists (3bnd-ep: 'l10r' is preferred over 'BGRA'). Otherwise the rule below.
+ *   sel 0, otherwise: the newest candidate of the pool. NOCAND / NOSEQ, or its own chain verdict
+ *     refuses (no fallback to an older one, as 3bnd-dr). 720p under the auto dial is this rule.
+ *   sel k >= 1: the k-th newest ranked candidate (rb_fo_ranked). SELOOB when there are fewer.
+ *   sel above RB_FO_SEL_MAX: SELOOB, nothing is read for it. */
+static inline uint32_t rb_fo_select(const struct rb_fo_cand *c, uint32_t n, const uint32_t *vc,
+                                    const uint32_t *vlo, const uint32_t *vhi,
+                                    uint32_t want_w, uint32_t want_h, uint32_t dial,
+                                    uint32_t sel, uint32_t *why) {
+    uint32_t i, r, best = n;
+    uint64_t lim = ~0ull;
+    if (sel > RB_FO_SEL_MAX) { *why = RB_FO_W_SELOOB; return n; }
+    if (sel == 0u) {
+        if (dial == RB_FO_FMT_AUTO && want_w == RB_PIPE1_BIG_W && want_h == RB_PIPE1_BIG_H) {
+            for (i = 0u; i < n; i++) {
+                if (!rb_fo_accepted(c, i, want_w, want_h, RB_FO_FMT_L10R, vc) || c[i].seq == 0u) continue;
+                if (best == n || c[i].seq > c[best].seq) best = i;
+            }
+            if (best != n) { *why = RB_FO_OK; return best; }
+        }
+        for (i = 0u; i < n; i++) {
+            if (!rb_fo_pool(c, i, want_w, want_h, dial)) continue;
+            if (best == n || c[i].seq > c[best].seq) best = i;
+        }
+        if (best == n) { *why = RB_FO_W_NOCAND; return n; }
+        if (c[best].seq == 0u) { *why = RB_FO_W_NOSEQ; return n; }
+        if (vc[best] != RB_FO_OK) { *why = vc[best]; return n; }
+        *why = RB_FO_OK;
+        return best;
+    }
+    /* Each round takes the newest ranked candidate older than the previous pick. */
+    for (r = 1u; r <= sel; r++) {
+        best = n;
+        for (i = 0u; i < n; i++) {
+            if (c[i].seq >= lim) continue;
+            if (!rb_fo_ranked(c, n, i, want_w, want_h, dial, vc, vlo, vhi)) continue;
+            if (best == n || c[i].seq > c[best].seq) best = i;
+        }
+        if (best == n) { *why = RB_FO_W_SELOOB; return n; }
+        lim = c[best].seq;
+    }
+    *why = RB_FO_OK;
+    return best;
 }
 
 #endif /* RB_FOLLOW_H */

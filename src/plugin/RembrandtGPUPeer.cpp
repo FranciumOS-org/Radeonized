@@ -168,6 +168,8 @@ extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
 extern uint32_t rbgpu_extflip_dial(uint32_t v);   /* 3bnd-dm */
 extern uint32_t rbgpu_follow_dial(uint32_t v);    /* 3bnd-dr: RBGPUFollow */
+extern uint32_t rbgpu_follow_sel_dial(uint32_t v); /* 3bnd-ep: RBGPUFollowSel */
+extern uint32_t rbgpu_follow_fmt_dial(uint32_t v); /* 3bnd-ep: RBGPUFollowFmt */
 extern uint32_t rbgpu_dps_dial(uint32_t v);       /* 3bnd-dt: RBGPUDpStream */
 extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
 extern bool rbgpu_poke_dial(uint64_t arg);                  /* 3dpk */
@@ -4664,6 +4666,20 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (dfol) {
         handled++;
         if (rbgpu_follow_dial(dfol->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-ep: RBGPUFollowSel (0 newest, k = k-th newest accepted, <= 8) and RBGPUFollowFmt
+     * (0 auto, 1 l10r, 2 bgra). A refused value returns kIOReturnBadArgument; fo_sel_oob counts it. */
+    OSNumber *dsel = OSDynamicCast(OSNumber, dict->getObject("RBGPUFollowSel"));
+    if (dsel) {
+        handled++;
+        if (rbgpu_follow_sel_dial(dsel->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    OSNumber *dfmt = OSDynamicCast(OSNumber, dict->getObject("RBGPUFollowFmt"));
+    if (dfmt) {
+        handled++;
+        if (rbgpu_follow_fmt_dial(dfmt->unsigned32BitValue()) != 0u)
             rc = kIOReturnBadArgument;
     }
     /* 3bnd-dt: -rbgpupipe1 runtime dial. 0 stops the DIG2 stream restart, 1 re-arms it. */

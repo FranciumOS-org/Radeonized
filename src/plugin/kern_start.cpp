@@ -13012,7 +13012,17 @@ static uint32_t g_fo_fmt_hubp = 0u;                /* 3bnd-eo: HUBP1 format word
 static uint32_t g_fo_fmt_dpp  = 0u;                /* 3bnd-eo: DPP format word written (fo_fmt_dpp)    */
 static uint32_t g_fo_match  = 0u;                  /* HUBP1 equals the newest chain        */
 static uint32_t g_fo_src_lo = 0u, g_fo_src_hi = 0u;
-static uint32_t g_fo_best   = RB_FO_N;             /* index of the newest candidate        */
+static uint32_t g_fo_best   = RB_FO_N;             /* index of the chosen candidate        */
+/* 3bnd-ep: the selection dials (RBGPUFollowFmt, RBGPUFollowSel) and their readouts. The dials
+ * are stored by the setProperties thread and read by the refresh thread on its next pass. */
+static uint32_t g_fo_fmtdial = RB_FO_FMT_AUTO;     /* 0 auto, 1 l10r, 2 bgra               */
+static uint32_t g_fo_sel     = 0u;                 /* 0 newest, k = k-th newest accepted    */
+static uint32_t g_fo_sel_oob = 0u;                 /* refused dial values + SELOOB refreshes */
+static uint32_t g_fo_sel_lo = 0u, g_fo_sel_hi = 0u;   /* the chosen candidate's address     */
+static uint32_t g_fo_n_l10r = 0u, g_fo_n_bgra = 0u;   /* distinct accepted, by format       */
+/* 3bnd-ep: the HUBP1 surface address the DAL left, read once before the follower's first write. */
+static uint32_t g_dal_p1_done = 0u, g_dal_p1_valid = 0u;
+static uint32_t g_dal_p1_lo = 0u, g_dal_p1_hi = 0u;
 typedef void (*t_fo_complete)(void *res);
 static t_fo_complete orig_fo_complete = nullptr;
 
@@ -13422,6 +13432,23 @@ static void rbgpu_follow_apply_x6000(KernelPatcher &patcher, size_t id,
 uint32_t rbgpu_follow_dial(uint32_t v) {
     const uint32_t r = rb_fo_dial(&g_fo_disarm, g_fo_routed, v);
     rbgpu_diag_set_num("fo_disarm", g_fo_disarm);
+    return r;
+}
+
+/* 3bnd-ep: RBGPUFollowSel. 0 = newest, k = k-th newest distinct accepted candidate. A value
+ * above RB_FO_N is refused (returns 1, the sel in effect stays), counted in fo_sel_oob. */
+uint32_t rbgpu_follow_sel_dial(uint32_t v) {
+    const uint32_t r = rb_fo_sel_dial(&g_fo_sel, v);
+    if (r) g_fo_sel_oob++;
+    rbgpu_diag_set_num("fo_sel_now", g_fo_sel);
+    rbgpu_diag_set_num("fo_sel_oob", g_fo_sel_oob);
+    return r;
+}
+
+/* 3bnd-ep: RBGPUFollowFmt. 0 auto, 1 l10r only, 2 BGRA only. Other values are refused. */
+uint32_t rbgpu_follow_fmt_dial(uint32_t v) {
+    const uint32_t r = rb_fo_fmt_dial(&g_fo_fmtdial, v);
+    rbgpu_diag_set_num("fo_fmt_dial", g_fo_fmtdial);
     return r;
 }
 
@@ -16303,7 +16330,7 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
     uint32_t resd[RB_FO_RES_BYTES / 4u], p1d[RB_FO_P1_BYTES / 4u], p2d[RB_FO_P2_BYTES / 4u];
     uint32_t vc[RB_FO_N], vlo[RB_FO_N], vhi[RB_FO_N];
     uint64_t vt, p1, p2, size, seg, mask;
-    uint32_t i, best;
+    uint32_t i, best, why = RB_FO_OK;
     for (i = 0u; i < RB_FO_N; i++) {
         struct rb_fo_cand *c = &g_fo_c[i];
         vc[i] = RB_FO_OK; vlo[i] = 0u; vhi[i] = 0u;
@@ -16323,14 +16350,20 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
         vc[i] = rb_fo_chain(size, mask, seg, carve_hi, g, c->fmt, c->bpr, c->w, c->h, &vlo[i], &vhi[i]);
     }
     /* 3bnd-el: only the OTG1 size is followed; other sizes wait, held (NOCAND when none). */
-    best = rb_fo_newest_want(g_fo_c, RB_FO_N, g_fo_want_w, g_fo_want_h);
+    /* 3bnd-ep: the fmt and sel dials choose the candidate (rb_fo_select). At 720p with the auto
+     * dial and sel 0 it is the 3bnd-dr rule (newest of the OTG1 size, refused when it fails). */
+    g_fo_n_l10r = rb_fo_count_distinct(g_fo_c, RB_FO_N, vc, vlo, vhi, g_fo_want_w, g_fo_want_h, RB_FO_FMT_L10R);
+    g_fo_n_bgra = rb_fo_count_distinct(g_fo_c, RB_FO_N, vc, vlo, vhi, g_fo_want_w, g_fo_want_h, RB_FO_FMT_BGRA);
+    best = rb_fo_select(g_fo_c, RB_FO_N, vc, vlo, vhi, g_fo_want_w, g_fo_want_h,
+                        g_fo_fmtdial, g_fo_sel, &why);
     g_fo_best = best;
-    if (best == RB_FO_N) { g_fo_why = RB_FO_W_NOCAND; return 0; }
-    if (g_fo_c[best].seq == 0u) { g_fo_why = RB_FO_W_NOSEQ; return 0; }
-    if (vc[best] != RB_FO_OK) { g_fo_why = vc[best]; return 0; }
+    g_fo_why = why;
+    if (why == RB_FO_W_SELOOB) g_fo_sel_oob++;
+    if (best == RB_FO_N) { g_fo_sel_lo = 0u; g_fo_sel_hi = 0u; return 0; }
     *lo = vlo[best];
     *hi = vhi[best];
-    g_fo_why = RB_FO_OK;
+    g_fo_sel_lo = *lo;
+    g_fo_sel_hi = *hi;
     return 1;
 }
 
@@ -16356,6 +16389,13 @@ static void rbgpu_follow_diag(void) {
     rbgpu_diag_set_num("fo_fmt_used", (g_fo_why == RB_FO_OK && g_fo_best < RB_FO_N) ? g_fo_c[g_fo_best].fmt : 0u);   /* 3bnd-eo, fourcc decimal */
     rbgpu_diag_set_num("fo_fmt_hubp", g_fo_fmt_hubp);   /* 3bnd-eo: last HUBP1 format word written */
     rbgpu_diag_set_num("fo_fmt_dpp",  g_fo_fmt_dpp);    /* 3bnd-eo: last DPP format word written   */
+    rbgpu_diag_set_num("fo_sel_now",  g_fo_sel);        /* 3bnd-ep: the sel dial in effect          */
+    rbgpu_diag_set_num("fo_fmt_dial", g_fo_fmtdial);    /* 3bnd-ep: 0 auto, 1 l10r, 2 bgra          */
+    rbgpu_diag_set_num("fo_cand_n_l10r", g_fo_n_l10r);  /* 3bnd-ep: distinct accepted, at OTG1 size */
+    rbgpu_diag_set_num("fo_cand_n_bgra", g_fo_n_bgra);
+    rbgpu_diag_set_num("fo_sel_lo",   g_fo_sel_lo);     /* 3bnd-ep: address of the chosen candidate */
+    rbgpu_diag_set_num("fo_sel_hi",   g_fo_sel_hi);
+    rbgpu_diag_set_num("fo_sel_oob",  g_fo_sel_oob);
     rbgpu_diag_set_num("fo_src_lo",  g_fo_src_lo);
     rbgpu_diag_set_num("fo_src_hi",  g_fo_src_hi);
     rbgpu_diag_set_num("fo_armed",   (g_fo_want && !g_fo_disarm && g_fo_routed && g_sr_armed) ? 1u : 0u);
@@ -16555,6 +16595,18 @@ void rbgpu_pipe1_refresh(void) {
         if (g_fo_want) rbgpu_follow_diag();
         return;
     }
+
+    /* 3bnd-ep: the DAL's own HUBP1 surface address, read once, before this refresh's first pipe-1
+     * write (the stage 0 bring-up below writes HUBP1 LO/HI too). Read only, through the DAL read. */
+    if (!g_dal_p1_done && in.live && in.enc_ok) {
+        g_dal_p1_lo = rbgpu_p1_rd(RB_P1_HUBP1_LO);
+        g_dal_p1_hi = rbgpu_p1_rd(RB_P1_HUBP1_HI);
+        g_dal_p1_valid = 1u;
+        g_dal_p1_done = 1u;
+    }
+    rbgpu_diag_set_num("dal_p1_lo",    g_dal_p1_lo);
+    rbgpu_diag_set_num("dal_p1_hi",    g_dal_p1_hi);
+    rbgpu_diag_set_num("dal_p1_valid", g_dal_p1_valid);
 
     if (g_pipe1_stage == 0u) {
         if (g_pipe1_force || rb_pipe1_stage1_needed(&in)) {
