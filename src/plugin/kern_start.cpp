@@ -12182,9 +12182,20 @@ static t_plCaps     orig_pl_caps      = nullptr;
 static rb_pipelog_t g_pl;                          /* zero until armed */
 static uint32_t     g_pl_pub_noted = 0u;           /* refresh-thread only: last note's total */
 
+bool rbgpu_leaf_lock_ok(void);   /* RembrandtGPUPeer.cpp: the leaf lock exists */
+void rbgpu_leaf_lock(void);
+void rbgpu_leaf_unlock(void);
+
+/* 3bnd-ec: the offer runs under the leaf lock, so two hooks cannot both reserve the last
+ * slot. Without the lock (not yet allocated) the call is skipped. */
 static void rbgpu_pl_offer(uint32_t kind, uint32_t index, uint32_t ret, int selfOk,
                            uint32_t selfidx, int fbOk, uint64_t fbId, int clsOk, const char *cls) {
-    if (rb_pipelog_offer(&g_pl, kind, index, ret, selfOk, selfidx, fbOk, fbId, clsOk, cls))
+    if (!rbgpu_leaf_lock_ok())
+        return;
+    rbgpu_leaf_lock();
+    const int staged = rb_pipelog_offer(&g_pl, kind, index, ret, selfOk, selfidx, fbOk, fbId, clsOk, cls);
+    rbgpu_leaf_unlock();
+    if (staged)
         rbgpu_pub_request(RB_PIPELOG_PUB_BIT);   /* the refresh publishes; never here */
 }
 
@@ -16747,8 +16758,14 @@ static uint32_t mlog_copy_info(const void *p, uint32_t *inf) {
 static void mlog_note(uint32_t kind, uint32_t fb, uint32_t flags, uint32_t ret,
                       uint32_t arg_lo, uint32_t arg_hi, uint32_t out,
                       const uint32_t *raw, const uint32_t *info) {
-    if (rb_modelog_offer(&g_mlog, kind, fb, flags, ret, rbgpu_uptime_ms32(),
-                         arg_lo, arg_hi, out, raw, info))
+    /* 3bnd-ec: offered under the leaf lock (see rbgpu_pl_offer). */
+    if (!rbgpu_leaf_lock_ok())
+        return;
+    rbgpu_leaf_lock();
+    const int staged = rb_modelog_offer(&g_mlog, kind, fb, flags, ret, rbgpu_uptime_ms32(),
+                                        arg_lo, arg_hi, out, raw, info);
+    rbgpu_leaf_unlock();
+    if (staged)
         rbgpu_pub_request(RBGPU_PUB_MODELOG);   /* 3bnd-af: never publish from a hook */
 }
 

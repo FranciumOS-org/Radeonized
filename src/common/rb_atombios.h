@@ -26,7 +26,7 @@
 
 #define RB_ATOMBIOS_OK            0
 #define RB_ATOMBIOS_E_NULL        1   /* no buffer                           */
-#define RB_ATOMBIOS_E_SHORT       2   /* under 0x49 bytes - Linux's own floor */
+#define RB_ATOMBIOS_E_SHORT       2   /* under 0x4a bytes: b[0x49] must exist */
 #define RB_ATOMBIOS_E_NOT_ROM     3   /* no 0x55 0xAA - not an option ROM     */
 #define RB_ATOMBIOS_E_NO_HEADER   4   /* header pointer reads 0               */
 #define RB_ATOMBIOS_E_HDR_PAST    5   /* header pointer past the buffer       */
@@ -37,7 +37,7 @@
 #define RB_ATOMBIOS_O_LEN512      0x02
 #define RB_ATOMBIOS_O_SIG         0x30
 #define RB_ATOMBIOS_O_HDRPTR      0x48
-#define RB_ATOMBIOS_MIN           0x49
+#define RB_ATOMBIOS_MIN           0x4a   /* the header pointer reads b[0x48] and b[0x49] (3bnd-ec) */
 #define RB_ATOMBIOS_SIG_STR       " 761295520"
 #define RB_ATOMBIOS_SIG_LEN       10
 

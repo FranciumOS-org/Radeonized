@@ -274,9 +274,12 @@ static inline uint32_t rb_dls_chain_verdict(uint32_t stage) {
  * named initWithController. Returns 0 when the anchor is outside text or the
  * sum would leave it. */
 static inline uint64_t rb_dls_fn_from_anchor(uint64_t anchor) {
+    uint64_t fn;
     if (!rb_dls_text_ok(anchor)) { return 0u; }
     if (anchor < RB_DLS_ANCHOR_VA) { return 0u; }
-    return anchor + RB_DLS_FN_DELTA;
+    fn = anchor + RB_DLS_FN_DELTA;
+    /* 3bnd-ec: the sum must still be a text pointer, or no function is given. */
+    return rb_dls_text_ok(fn) ? fn : 0u;
 }
 
 /* P7: the first 24 bytes at the function equal the table. */

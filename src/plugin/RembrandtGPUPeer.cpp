@@ -14,6 +14,7 @@
 
 #include "RembrandtGPUPeer.hpp"
 #include "rb_defaults.h"
+#include "rb_blobgate.h"  /* 3bnd-ec: blobs withheld without -rbgpudbgptr */
 #include "rb_osver.h"
 #include "rb_retire.h"   /* 2C2: RB_RETIRE_DRAIN_MAX for the dial's bound */
 #include "rb_dplinkset.h" /* 3dls: the dial ops and the accepted verdicts */
@@ -251,6 +252,14 @@ struct PendOp {
 #define RBGPU_NUMTAB_N   RBGPU_MAX_DIAGS
 
 static IOSimpleLock *g_pendLock = nullptr;      /* leaf lock: never held across anything else */
+
+/* 3bnd-ec: the record stores (pipe log, mode log) are offered from hooks on any CPU. Their
+ * offer is a check then an insert, so two offers at the last slot could both pass the
+ * check. They take this leaf lock for the offer only (never across a publish). When the
+ * lock is not allocated the offer is skipped, which records nothing and corrupts nothing. */
+bool rbgpu_leaf_lock_ok(void) { return g_pendLock != nullptr; }
+void rbgpu_leaf_lock(void) { if (g_pendLock) IOSimpleLockLock(g_pendLock); }
+void rbgpu_leaf_unlock(void) { if (g_pendLock) IOSimpleLockUnlock(g_pendLock); }
 static rb_pend_t     g_pendQ;                   /* guarded by g_pendLock */
 static PendOp        g_pend[RBGPU_PEND_N];      /* guarded by g_pendLock */
 static rb_numtab_t   g_numTab;                  /* guarded by g_pendLock */
@@ -1612,6 +1621,13 @@ void rbgpu_request_diag_refresh(void) {
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len) {
     if (!g_peer || !bytes || len == 0u || !key)
         return false;
+    /* 3bnd-ec: a blob that can carry kernel addresses or raw memory is withheld unless
+     * -rbgpudbgptr is set (the capture still runs; only the publish is skipped). The
+     * name of the last withheld blob goes to RBBlobWithheld. */
+    if (g_rbgpu_ptr_redact && rb_blob_sensitive(key)) {
+        g_peer->setProperty("RBBlobWithheld", key);
+        return false;
+    }
     OSData *d = OSData::withBytes(bytes, len);
     if (!d)
         return false;

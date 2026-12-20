@@ -176,9 +176,12 @@ static inline void rb_clf_filter(rb_clf_result *r, uint8_t *buf, uint32_t *nptr,
     for (i = 0u; i < RB_CLF_DESC_STRIDE; i++) {
         tmp[i] = buf[firstIdx * RB_CLF_DESC_STRIDE + i];                             /* C2 */
     }
-    /* Entry 0 becomes the kept entry; the whole tail, entries 1..5, is zeroed. */
+    /* Entry 0 becomes the kept entry; the tail of the entries the caller's count covers
+     * (1..nin-1) is zeroed. 3bnd-ec: the bound is nin, not BUF_ENTRIES. The caller
+     * wrote nin entries, so only those are known to be its memory; a count of 1 used
+     * to zero 216 bytes. nin is at most BUF_ENTRIES (R2), and nin is at least 1 here. */
     wbytes = 0u;
-    for (i = 0u; i < RB_CLF_BUF_BYTES; i++) {
+    for (i = 0u; i < nin * RB_CLF_DESC_STRIDE; i++) {
         want = (i < RB_CLF_DESC_STRIDE) ? tmp[i] : 0u;
         if (buf[i] != (uint8_t)want) {                                              /* C1 */
             buf[i] = (uint8_t)want;

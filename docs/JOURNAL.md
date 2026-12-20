@@ -78194,3 +78194,51 @@ Verification: `make hosttest` all passed. `make fbkext` built, and `kmutil libra
 - Not established: which holder keeps idle sleep blocked. An idle assertion does not stop a manual Sleep in the normal case, so the silence in the log is the thing to explain. Hypothesis, not tested: the wrangler's preventer is the internal panel's display still in its usable state, because the framebuffer never reported it down. The first boot of this change tests that half, by showing whether ConnCalls goes OFF at display sleep and whether the preventer line clears. The Electron assertion is a separate, checkable item: whether it is held while the screen is idle.
 
 **Not run:** no load, install, reboot, sudo, EFI, fbinstall, or MMIO. Next step is the user's: load and a boot, then read RBFBSl* and the display-sleep result, with and without `-rbgpunofbsleep`.
+
+## 3bnd-ec (2026-12-20, third hardening review of src/common and the publish path; built and hosttested, NOT loaded, no install, no reboot, no sudo, no MMIO; no display path changed)
+
+An external review's notes on src/common were checked claim by claim against the current code (the notes predate 3bnd-dz/ea/eb). Verdicts below. Hosttest: `make hosttest` all passed, new module `tools/hosttest/hardening_ec_test.c` (E1 to E7), and each guard was broken in turn: the suite failed for all ten mutants.
+
+**Fixed (default boot, no new boot-arg):**
+- **Atombios header read.** `rb_atombios_check` read `b[0x49]` with a floor of 0x49 bytes, one byte past a 73-byte buffer. Floor is 0x4a. The old test asserted the wrong boundary and is corrected. (E-test `0x49-byte buffer refuses`.)
+- **Discovery register offset.** `rb_disc_reg` added base and register as 32-bit values; a wrapped sum could pass the callers' BAR-length test. Refused (E1).
+- **DMUB window and register locate.** `off_hi` is a full 32-bit register, so the 64-bit offset can sit near 2^64 and `mem + span` wrapped into the window test. Refused as an address (E2).
+- **DMUB ring full.** `cap - CMD_SIZE` underflowed for a ring smaller than one command, and a pointer outside the ring was not refused. Both now read as full (E3).
+- **VRAM dump chunk walk.** A sub-dword tail returned 0, so a caller looping on the result never advanced. A tail now takes one dword (E4). The planner never sends an unaligned length, so production is unchanged.
+- **DP link anchor.** The anchor-relative function was not re-checked as text after the add. Now refused (E5).
+- **Connector filter write extent (`rb_clf_filter`).** It zeroed 216 bytes whatever the caller's count. It now zeroes only the entries the count covers (1..nin-1). Apple reads one entry after `*nptr = 1`, so behaviour is unchanged. Test updated: entries beyond the count are not written.
+- **DMUB VRAM write helper.** It accepted any 4 GB position. It now writes only inside the filter's own ring window (V1b to V1d). No current caller goes outside it.
+- **Link rate times 27000.** A 32-bit wrap gave a wrong M/N divisor. Refused (E7).
+- **Pipe and mode log offers.** Check-then-insert on shared arrays from hooks on any CPU could pass the capacity check twice. Both offers now run under the existing leaf lock (`g_pendLock`, never across a publish). Kernel-only, so no hosttest; needs a live check.
+- **Kernel-address and raw-memory blobs in the IORegistry (behaviour change).** `RBFlipRaw` is default-on (`-rbgpuflipprobe`) and holds raw copies of kernel object bytes and heap and text pointers. Every local user can read IORegistry properties. The publisher now withholds `RBFlipRaw`, `RBWrangler`, `RBSurfRes`, `RBSurfRec`, `RBTrainFirst`, `RBTrainLast`, `RBDMUBWVram` and `RBVramBlob` unless `-rbgpudbgptr` is set, as 3bnd-dz did for `RBVramBlob`. The capture still runs; the counters stay; the name of the last withheld blob goes to `RBBlobWithheld` (`src/common/rb_blobgate.h`, E6). **A default boot no longer publishes these blobs. Add `-rbgpudbgptr` to read them.**
+
+**Real, left (reason):**
+- DCN VM context 0 and pipe 1 to 3 surface, readback and CRC registers are writable through the poke dial (3bnv). Admin-gated, opt-in, live DAL only, pipe 0 excluded. Deliberate experiment surface; narrowing it is the user's call.
+- DMUB window dial: low word any 32-bit; VRAM dial reads up to 4 GB. Both admin-gated experiment dials. The 16 GB FB span is the GPU aperture; narrowing it is unmeasured.
+- SMU and probe ignore discovery checksum flags. Real, but gating SMU writes on them sits on the default boot path, and no table dump from this board is in the repo to measure `check_flags`.
+- `rb_dls_plan` does not consume the `conflict` flag; `linkCount` is a byte with no measured capacity bound. Needs the measured link count.
+- DP preferred-link getter returns pointers into a 4-slot round-robin pool without a lock (3bnd-an). Fix changes the hook's return contract on the display path.
+- AGDC 0x980 reply carries raw kernel object pointers, relying on Apple's converter (2ra). The converter's loop bound was not re-verified here.
+- Ring base `0x4aae00` (CW4) is a measured constant; the walker has no live check that CW4 still points there before it zeroes refused slots.
+- `MM_INDEX` access is not serialised against Apple's DAL, which is not under our lock.
+- `rb_dalregress` `rg_n` increment: hook locking not checked in this pass.
+- Remap redirect targets are not re-checked against the write wall (`rb_daw_decide_ext`, the remap arm). Whether any table target lies in a walled range was not checked here.
+- One-byte read past a DAL reply (`F_EXTRA`, `rb_trainlog.h`): the instrument's design. Its blob is now withheld by default.
+
+**False or already fixed:**
+- VRAM dump blob world-readable: `RBVramBlob` withheld since 3bnd-dz. The sibling `RBDMUBWVram` was missed and is now covered.
+- VRAM dump 512 MB end causes out-of-bounds reads: it is a cap; MM_INDEX reads cannot reach kernel memory.
+- VRAM dump offset plus length wraps: offset is 40-bit, length 24-bit.
+- DMUB high word unbounded: capped at 0xff.
+- AGDC extcap caller capacity overwritten and padding leak: the size must match exactly, and the bytes before the count are the caller's own input.
+- Wrangler reply copy over-read from a stale size: the copy is bounded by the caller's capacity and the slot maximum.
+- DMUB VRAM write "off-by-3" length: BAR5 length is a multiple of 4 and the register start is checked.
+- GL cave "userspace shellcode": the designed GL swizzle cave (3gl-d), not a defect in this review.
+
+**Not reached in this pass:** `rb_npz` pool skipping, `rb_hubp` and `rb_dalbind` address validators, the `rb_vfct_find` loop, `rb_modeallow` telemetry race, `rb_dmub_gpint_allowed`, the `rb_dmubf_classify` reserved and chain fields.
+
+**Open risk for the user:** the blob withholding changes what a default boot publishes. Readouts that used `RBFlipRaw` or the other gated blobs need `-rbgpudbgptr` on the next boot. Nothing here is loaded; the user's installed build predates these changes.
+
+**Verification.** `make hosttest` all passed. Ten break-it mutants, one per guard (E1 to E7, blob predicate, ring window, clf bound), each caught by the suite; sources restored. `make plugin` rc 0; `kmutil libraries -p build/out/RembrandtGPU.kext` rc 0, no `com.apple.kpi.private` import, no unresolved symbols. `make fbkext` rc 0. No new private KPI imports (the new calls are IOSimpleLock, IORegistryEntry setProperty).
+
+**Not run:** any load, install, boot, sudo, EFI write, fbinstall, or MMIO. The leaf-lock change and the blob withholding have not been exercised on hardware.

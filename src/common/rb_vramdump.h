@@ -105,7 +105,10 @@ static inline uint32_t rb_vramdump_chunk_dw(uint32_t len, uint32_t done)
     uint32_t left;
     if (done >= len)
         return 0u;
-    left = (len - done) / 4u;
+    /* 3bnd-ec: a sub-dword tail takes one dword. Rounding down returned 0 there, and a
+     * caller that loops on the result would never advance. The planner never sends an
+     * unaligned length, so the tail is unreachable through it. */
+    left = (len - done) / 4u + (((len - done) & 3u) ? 1u : 0u);
     return left < RB_VRAMDUMP_CHUNK_DW ? left : RB_VRAMDUMP_CHUNK_DW;
 }
 

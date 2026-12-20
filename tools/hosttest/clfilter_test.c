@@ -367,7 +367,17 @@ int clfilter_tests(void) {
         rb_clf_filter(&r, buf, &n, 0u, 1u, 1u);
         ck(r.verdict == RB_CLF_V_OK && r.keptIdx == 1u, "count 3, match at 1: OK");
         ck(same(buf, want, S), "count 3, match at 1: entry 1 moved to index 0");
-        ck(tail_zero(buf, S), "count 3: the old garbage beyond the count is zeroed too (entries 1..5)");
+        /* 3bnd-ec: only the count's own entries (1..2) are zeroed. Entries 3..5 lie beyond
+         * what the caller wrote, so they are not ours to write; Apple reads one entry
+         * after *nptr = 1, so nothing downstream changes. */
+        {
+            uint32_t j, zeroed = 1u;
+            for (j = S; j < 3u * S; j++) { if (buf[j] != 0u) zeroed = 0u; }
+            ck(zeroed, "count 3: entries 1..2, the count's own, are zeroed (3bnd-ec)");
+            zeroed = 1u;
+            for (j = 3u * S; j < BUFB; j++) { if (buf[j] != 0xAAu) zeroed = 0u; }
+            ck(zeroed, "count 3: entries 3..5, beyond the count, are NOT written (3bnd-ec)");
+        }
         ck(r.wbytes == diffbytes(pre, buf, BUFB), "count 3: wbytes equals the diff");
         ck(r.obj[3] == RB_CLF_NONE && r.obj[4] == RB_CLF_NONE && r.obj[5] == RB_CLF_NONE,
            "count 3: objids beyond the count are published as NONE");

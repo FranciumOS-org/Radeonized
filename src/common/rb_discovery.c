@@ -286,6 +286,10 @@ int rb_disc_reg(const struct rb_disc *d, uint16_t hw_id, uint8_t inst,
     const struct rb_ip *ip = rb_disc_find(d, hw_id, inst);
     if (!ip || base_idx >= ip->nbase || base_idx >= RB_DISC_MAX_BASES || !out_dw)
         return -1;
+    /* 3bnd-ec: base and reg are dword offsets. A sum past 32 bits wraps to a small
+     * dword that can pass the callers' BAR-length test, so the wrap is refused. */
+    if (reg > 0xffffffffu - ip->base[base_idx])
+        return -1;
     *out_dw = ip->base[base_idx] + reg;
     return 0;
 }

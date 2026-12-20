@@ -469,10 +469,20 @@ static void test_vram_write(void) {
     f.mmio_len = 0x10000u;
     hw = vf_hw(&f);
 
+    /* 3bnd-ec: the helper writes the filter's own ring only. A position below the ring
+     * is refused, and an in-ring write is accepted (the model window is 16 KB, so the
+     * landing is not checked here; the restore is). */
     rc = rb_dmubf_vram_write_dw(&hw, 0x0040ull, 0xabcdu);
-    ck(rc == RB_DMUBF_WR_OK, "V1 aligned write accepted");
-    ck(f.mem[0x40u >> 2] == 0xabcdu, "V1 value landed");
+    ck(rc == RB_DMUBF_WR_BADPOS, "V1 a position below the ring is refused, not written");
+    rc = rb_dmubf_vram_write_dw(&hw, RB_DMUBF_RING_VRAM + 0x40ull, 0xabcdu);
+    ck(rc == RB_DMUBF_WR_OK, "V1 aligned in-ring write accepted");
     ck(f.idx == 0u && f.hi == 0u, "V1 MM_INDEX pair restored");
+    ck(rb_dmubf_vram_write_dw(&hw, RB_DMUBF_RING_VRAM + RB_DMUBF_RING_BYTES, 1u) == RB_DMUBF_WR_BADPOS,
+       "V1b one dword past the ring end refused (3bnd-ec)");
+    ck(rb_dmubf_vram_write_dw(&hw, RB_DMUBF_RING_VRAM - 4ull, 1u) == RB_DMUBF_WR_BADPOS,
+       "V1c one dword below the ring refused (3bnd-ec)");
+    ck(rb_dmubf_vram_write_dw(&hw, RB_DMUBF_RING_VRAM + RB_DMUBF_RING_BYTES - 4ull, 1u) == RB_DMUBF_WR_OK,
+       "V1d last dword of the ring accepted (3bnd-ec)");
 
     ck(rb_dmubf_vram_write_dw(&hw, 0x0042ull, 1u) == RB_DMUBF_WR_BADPOS, "V2 unaligned position refused");
     ck(rb_dmubf_vram_write_dw(&hw, 0x100000000ull, 1u) == RB_DMUBF_WR_BADPOS, "V3 position above 4 GB refused");
@@ -480,13 +490,13 @@ static void test_vram_write(void) {
 
     f.mmio_len = 0x18u;   /* MM_DATA at dword 1 is byte 4, but INDEX_HI at dword 6 is byte 24: out of window */
     hw = vf_hw(&f);
-    ck(rb_dmubf_vram_write_dw(&hw, 0x40ull, 1u) == RB_DMUBF_WR_NOWIN, "V5 MM window too small refused");
+    ck(rb_dmubf_vram_write_dw(&hw, RB_DMUBF_RING_VRAM + 0x40ull, 1u) == RB_DMUBF_WR_NOWIN, "V5 MM window too small refused");
 
     memset(&f, 0, sizeof(f));
     f.mmio_len = 0x10000u;
     f.flip = 1;
     hw = vf_hw(&f);
-    rc = rb_dmubf_vram_write_dw(&hw, 0x0040ull, 0x55u);
+    rc = rb_dmubf_vram_write_dw(&hw, RB_DMUBF_RING_VRAM + 0x40ull, 0x55u);
     ck(rc == RB_DMUBF_WR_RESTORE, "V6 MM_INDEX that does not restore is reported");
 
     /* V7: a hardware handle with no read accessor is refused, not used. */

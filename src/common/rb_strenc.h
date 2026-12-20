@@ -716,6 +716,8 @@ static inline uint32_t rb_strenc_m_vid(uint32_t pix_khz, uint32_t link_rate)
     uint32_t den;
 
     if (pix_khz == 0u || link_rate == 0u) { return 0u; }
+    /* 3bnd-ec: link_rate * REF_KHZ must fit 32 bits; a wrapped divisor gave a wrong M. */
+    if (link_rate > 0xffffffffu / RB_STRENC_LINK_REF_KHZ) { return 0u; }
     den = link_rate * RB_STRENC_LINK_REF_KHZ;
     if (den == 0u) { return 0u; }
     num = (uint64_t)RB_STRENC_N_VID * (uint64_t)pix_khz;

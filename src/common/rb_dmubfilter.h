@@ -518,6 +518,11 @@ static inline uint32_t rb_dmubf_vram_write_dw(const struct rb_hw *hw, uint64_t p
         return RB_DMUBF_WR_NOHW;
     if ((pos & 3ull) != 0ull || pos > 0xfffffffcull)
         return RB_DMUBF_WR_BADPOS;
+    /* 3bnd-ec: this helper writes the filter's own command ring and nothing else. A
+     * position outside [RING_VRAM, RING_VRAM + RING_BYTES) is refused, not written. */
+    if (pos < RB_DMUBF_RING_VRAM ||
+        pos + 4ull > RB_DMUBF_RING_VRAM + (uint64_t)RB_DMUBF_RING_BYTES)
+        return RB_DMUBF_WR_BADPOS;
     if ((uint32_t)RB_mmMM_INDEX_HI * 4u >= hw->mmio_len ||
         (uint32_t)RB_mmMM_DATA * 4u >= hw->mmio_len)
         return RB_DMUBF_WR_NOWIN;

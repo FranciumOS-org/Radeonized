@@ -61,10 +61,14 @@ int atombios_tests(void)
     build(buf, sizeof(buf), 0x190);
     ok(rb_atombios_check(buf, 0x1000, NULL) == RB_ATOMBIOS_E_NO_OUT,
        "no output pointer refuses E_NO_OUT");
+    /* 3bnd-ec: the header pointer reads b[0x49], so 0x49 bytes is one byte short.
+     * The floor is 0x4a; a 0x49-byte buffer must refuse before any read. */
+    ok(rb_atombios_check(buf, 0x49, &info) == RB_ATOMBIOS_E_SHORT,
+       "a 0x49-byte buffer refuses E_SHORT (b[0x49] would be out of bounds)");
     ok(rb_atombios_check(buf, RB_ATOMBIOS_MIN - 1, &info) == RB_ATOMBIOS_E_SHORT,
-       "a buffer under Linux's own 0x49 floor refuses E_SHORT");
+       "a buffer under the 0x4a floor refuses E_SHORT");
     ok(rb_atombios_check(buf, RB_ATOMBIOS_MIN, &info) != RB_ATOMBIOS_E_SHORT,
-       "...and exactly 0x49 is not short - the boundary is where Linux puts it");
+       "...and exactly 0x4a is not short, so b[0x49] is inside the buffer");
 
     build(buf, sizeof(buf), 0x190);
     buf[1] = 0xAB;

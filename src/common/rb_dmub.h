@@ -596,6 +596,13 @@ static inline int rb_dmub_sig_ok(uint32_t run, uint32_t bad, uint32_t slots)
  * address. Boot 272 read 0xf4_ffe40000 in CW4 - an MC address, untranslated,
  * because this machine's FIRMWARE wrote that register and not Linux. Both
  * conventions are therefore accepted and told apart by range. */
+/* 3bnd-ec: 1 when mem + span wraps 64 bits. off_hi is a full 32-bit register, so mem
+ * can sit near 2^64, and a wrapped sum would pass the window tests below. */
+static inline int rb_dmub_span_wraps(uint64_t mem, uint32_t span)
+{
+    return mem > 0xffffffffffffffffull - (uint64_t)span;
+}
+
 static inline int rb_dmub_win_locate(const struct rb_dmub_loc *l,
                                      unsigned idx,
                                      struct rb_dmub_loc_out *o)
@@ -622,6 +629,10 @@ static inline int rb_dmub_win_locate(const struct rb_dmub_loc *l,
     fb_off = rb_dmub_fb_offset(l);
     if (fb_base == 0ull || fb_off == 0ull) {
         return o->refuse = RB_DMUB_LOC_FB;
+    }
+    if (rb_dmub_span_wraps(mem, span)) {
+        o->dmub_mem = mem;
+        return o->refuse = RB_DMUB_LOC_ADDR;
     }
 
     if (mem >= fb_base && mem + span <= fb_base + RB_DMUB_FB_SPAN) {
@@ -664,7 +675,10 @@ static inline int rb_dmub_rb_full(uint32_t wptr, uint32_t rptr, uint32_t cap)
 {
     uint32_t used;
 
-    if (cap == 0u) { return 1; }
+    /* 3bnd-ec: a ring smaller than one command, or a pointer outside the ring, reads
+     * as FULL (refuse). Before, cap - CMD_SIZE wrapped for cap < CMD_SIZE and a
+     * cap = 8 ring read as not-full with the write pointer at the read pointer. */
+    if (cap < RB_DMUB_CMD_SIZE || wptr >= cap || rptr >= cap) { return 1; }
     used = (wptr >= rptr) ? (wptr - rptr) : (cap - (rptr - wptr));
     return used == (cap - RB_DMUB_CMD_SIZE);
 }
@@ -843,6 +857,7 @@ static inline int rb_dmub_reg_locate(const struct rb_dmub_loc *l,
     if (mem == 0ull) { return o->refuse = RB_DMUB_LOC_NO_OFFSET; }
     fb_base = rb_dmub_fb_base(l); fb_off = rb_dmub_fb_offset(l);
     if (fb_base == 0ull || fb_off == 0ull) { return o->refuse = RB_DMUB_LOC_FB; }
+    if (rb_dmub_span_wraps(mem, span)) { o->dmub_mem = mem; return o->refuse = RB_DMUB_LOC_ADDR; }
 
     if (mem >= fb_base && mem + span <= fb_base + RB_DMUB_FB_SPAN) {
         o->addr_kind = RB_DMUB_ADDR_MC;
