@@ -43,3 +43,8 @@ carve-out directly.
 
 - **Refresh rate hardcoded.** FIXED in 3bnd-dq (fix in code, not yet on a tester's panel). The native rate is derived at start() from the FRAME_COUNT sampler and live OTG0 totals, with DP DTO PHASE as the cross-check under `-rbgpufbdto`; a refusal publishes `RBFBNativeWhy` and falls back to a safe 60 Hz. Residual: the plugin's opt-in VBL pump still defaults to 6953 us unless `rbgpuvblhz` is set.
 - **Name and memory hardcoded.** FIXED in 3bnd-dq. The start-time fallback is now "AMD Radeon Graphics" with no VRAM key; the CU-derived name and measured carve-out replace it only when the chip answers. Residual: the CU derivation reads one shader array under a symmetric-harvest assumption, so an asymmetric 660M can still read 12 CU and be named 680M. Testers: `ioreg -l -w0 | grep -E "RBFBModel|RBFBNative|VRAM,totalMB"` and `system_profiler SPDisplaysDataType`.
+
+## External display for other people (user, 2026-12-20), after 1080p
+
+- Any monitor resolution: 1440p, 4K, ultrawide, not only 720p/1080p. Derive everything from OTG1 timing and register field layouts; no per-size tables. Check link bandwidth, DPREFCLK/DTO, DET/request size and the software-scaler refusal per size; 4K60 on 2 lanes HBR2 does not fit at 24 bpp.
+- Port detection (AUX2/UNIPHY_C/pipe 1 are this board). On by default without the long boot-arg list. Other macOS builds.
