@@ -38,3 +38,8 @@ carve-out directly.
 - NootedRed (ChefKissInc) — APU patches on Apple's AMD drivers.
 - Navi48-MacOS (Almosst-DEV) — hooks into AMDRadeonX6000 on macOS 26.6.2;
   offsets do not carry over to 15.8.1.
+
+## Bugs from testers (2026-12-19), fix later
+
+- **Refresh rate hardcoded.** A tester's non-144 Hz screen shows 144 Hz. `RBAMDFramebuffer.hpp` `kRefreshRate1616` = this board's measured 143.83 Hz. Derive from the live OTG totals and pixel clock.
+- **Name and memory hardcoded.** 660M owners see "680M" and 4 GB. Literals: `kern_start.cpp` ~9295 (`kModel` "AMD Radeon 680M"), `RBAMDFramebuffer.cpp` ~1081 (4096 MB, 680M). Detection by CU count already exists (`rb_gpuname.h`, fbkext 2CA override); the plugin should use it, and the literals should not be what shows when it fails. Ask testers for `RBFBModelWhy/Cu/Mb` and `system_profiler SPDisplaysDataType`.
