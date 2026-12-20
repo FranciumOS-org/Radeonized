@@ -65,11 +65,13 @@ $DP "link to RGB" DP2_DP_PIXEL_FORMAT 0x01000000 DP2_DP_MSA_COLORIMETRY 0x200000
 # instead: 0xf4_<HUBPREQ0 low dword>. The low dword (0x3aca) page-flips, so it is read
 # immediately before the write, and the write is skipped unless the read is OK.
 echo "== step 6 HUBPREQ1 surface address = 0xf4_(HUBPREQ0 0x3aca)"
+if [ -z "$RB_NOMIRROR" ]; then
 LOW=$($P r 0x3aca 2>&1 | awk '/value/ {print $2}')
 case "$LOW" in
     0x*) $P w 0x3ba7 0xf4 0x3ba6 "$LOW" 2>&1 | show ;;
     *)   echo "HUBPREQ0 0x3aca read not OK (got '$LOW'); HUBPREQ1 address NOT written" ;;
 esac
+fi
 
 # Step 7. MPCC1 TOP_SEL (0x9020 = 1), written again last, after the surface change.
 echo "== step 7 MPCC1 TOP_SEL"

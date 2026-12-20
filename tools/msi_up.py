@@ -3,9 +3,9 @@
 
     sudo -v && python3 -I tools/msi_up.py        # repo root, live armed boot
 
-1 runs tools/pipe1_up.sh (brings pipe 1 up), 2 shows build/out/msipattern on the
-monitor, 3 reads 64 KB every 2 MB of VRAM: any pattern pixel gives the surface
-base, 4 points HUBP1 at it (10-bit, linear, pitch 1280).
+1 shows build/out/msipattern on the monitor, 2 reads 64 KB every 2 MB of VRAM: any pattern pixel gives the surface
+base, 3 runs tools/pipe1_up.sh without its mirror step,
+4 points HUBP1 at it (10-bit, linear, pitch 1280).
 """
 import collections, os, struct, subprocess, sys, tempfile, time
 
@@ -30,7 +30,6 @@ def main():
     if subprocess.run(['sudo', '-n', 'true']).returncode:
         sys.exit('run "sudo -v" first')
     env = {k: v for k, v in os.environ.items() if not k.startswith('DYLD_')}
-    subprocess.run(['sh', 'tools/pipe1_up.sh'], env=env, stdout=subprocess.DEVNULL, check=True)
     pat = subprocess.Popen(['build/out/msipattern'], env=env, stdout=subprocess.DEVNULL)
     votes = collections.Counter()
     try:
@@ -51,6 +50,9 @@ def main():
     if not found:
         sys.exit('no surface found (is the monitor listed in Displays?)')
     print('surfaces:', ' '.join(hex(b) for b in found))
+    # Bring the pipe up only now, without the mirror step, so nothing wrong is shown.
+    subprocess.run(['sh', 'tools/pipe1_up.sh'], env=dict(env, RB_NOMIRROR='1'),
+                   stdout=subprocess.DEVNULL, check=True)
     a = found[0]
     subprocess.run(['sudo', '-n', 'build/out/rbpoke', 'w', '0x42fa', '0xa', '0x3b81', '0xa',
                     '0x3ba3', '0x4ff', '0x3ba7', '0xf4', '0x3ba6', hex(a)], check=True)
