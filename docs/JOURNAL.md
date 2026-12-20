@@ -77179,3 +77179,15 @@ RBPipe1Snap: OTG1 ADVANCING (H_TOTAL 1979, V_TOTAL 749, DP_DTO1 74.25 MHz of 600
 DIG2 enabled, MPC_OUT1_MUX 0x0015e00f, HUBP1 surface address / viewport / pitch all 0:
 no plane is attached. CVDisplayLink on the MSI: 150 callbacks / 3 s, period 0.02000.
 NEXT: `-rbgpuagdcext` again, now with one MSI entry (pipe index 1 = Belknap@0).
+
+## 3bnd-cz — single MSI entry + -rbgpuagdcext: the same stall (2026-12-19)
+
+Boot 19:30 (failed; user force-rebooted, next boot stock arm_why=6). One MSI entry
+(no `-rbgpudalbind`), `-rbgpuagdcext`. Laptop froze with a stuck cursor, MSI solid green.
+19:30:50 `IOAccelDisplayPipeTransaction time out after 300ms. framebufferIndex=1`,
+pending ID 1, `isTransactionComplete()=0`, errorCode 0; then stamp index 60 time outs.
+No "Unable to find display pipe", no GPU restart. Logs: `logs/hang-3bnd-cz/log.txt`.
+So neither the duplicate entry nor the pipe index was the cause of the stall. Open: whether
+any DCN vblank / flip interrupt reaches Apple's driver at all (the panel's VBL is our
+thread_call), and whether the flip is ever programmed on pipe 1 (HUBP1 address was 0 in
+3bnd-cy, before agdcext).
