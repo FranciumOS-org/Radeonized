@@ -77922,7 +77922,7 @@ Fixes the two "Bugs from testers" in `docs/PLAN.md`. No load, install, reboot, s
 - Expected: `RBFBNativeRate1616` / 65536 is the panel's own rate (exactly 60 Hz = 0x3c0000 only for a true 60.000 Hz panel; 59.94 Hz panels read a little under), `RBFBNativeWhy` 0, and the Displays pane agrees. A refusal shows `RBFBNativeWhy` 50..54 and `RBFBNativeRate1616` 3932160.
 - Ask for both outputs, plus the panel's rate in Displays settings, from one boot, and whether `RBFBNativeSrc` is 2 (MEASURED) or 5 (FALLBACK).
 
-## 3bnd-dq (2026-12-20, boot 748, live, read-only: dtrace tracemem and fbt, rbvram, rbpoke r; no load, no reboot, no MMIO write, no src change): what says which buffer is newest
+## 3bnd-dr (2026-12-20, boot 748, live, read-only: dtrace tracemem and fbt, rbvram, rbpoke r; no load, no reboot, no MMIO write, no src change): what says which buffer is newest
 
 **Result: no kernel field found that says which buffer holds the newest frame. Not built.** The only per-frame signal found is the draw calls on the resource (fbt), which a plugin hook could count. The minute change on the MSI shows the order: the scanned buffer (0x10385000, resource 0xffffff9043b3f500 = surface 0x6) updates first.
 
@@ -77947,3 +77947,40 @@ Fixes the two "Bugs from testers" in `docs/PLAN.md`. No load, install, reboot, s
 2. The IOSurface seed, once its object is located (not located; the walk from res did not reach it).
 
 Decision for the user: option 1 changes src/ and needs a plugin build and a boot. Nothing was changed here.
+
+## 3bnd-dr build: -rbgpufollow, HUBP1 follows the newest external buffer (2026-12-20, built, NOT loaded, no install, no reboot)
+
+**What it does.** The external's two l10r buffers (0x10385000 = surface 0x6, 0x12ffa000 = surface 0xc, 3bnd-dp) are WindowServer's; no flip is submitted, so HUBP1 keeps one. The follow picks the buffer whose `AMDAccelResource::complete` ran most recently and writes HUBP1 to its segment. Stage in the hooks, chain read and write on the refresh thread only.
+
+**Pieces.**
+- `src/common/rb_follow.h` (pure): candidate table (stage, note, newest), shape and chain checks, stale check, arm verdict, write plan, dial. Why codes `rb_fo_why` 0..16.
+- `src/plugin/kern_start.cpp`:
+  - The IOSurface hook (3bnd-dj) stages a candidate when the surface is 1280x720, 'l10r', bytes per row 5120 (`rb_fo_shape`). Stage only.
+  - `hooked_fo_complete` on `__ZN31AMDRadeonX6000_AMDAccelResource8completeEv` (25G342 0xbdda2b8, prologue 55 48 89 e5, text range checked). Routed from `processX6000`. It stamps a held candidate with the next sequence number and calls the original. No read, log or allocation.
+  - `rbgpu_follow_source` (refresh thread): reads res (vtable), res+0x70 (p1: alloc size must be 0x384000), p1+0x118 (p2: segment at +0x20, mask at +0x28 = 0xfff) with the nofault copy. A pointer that fails the read is a refusal, not a fault. A vtable change or a size other than the frame drops the candidate. The newest by sequence is chosen; if it fails any check the whole follow refuses (no fallback to the older buffer).
+  - `rb_fo_plan`: format pair (0x42fa, 0x3b81 = 0xa) only with a surface change or when the format is marked lost (after a bring-up), pitch 0x3ba3 when HUBP1 holds another, then hi 0x3ba7 and lo 0x3ba6, MPCC top 0x9020 once on the first surface write. Every dword passes `rb_pipe1_dw_ok` (no pipe-0 dword in the table). A write failure stops pipe 1 (stage 3, why 16), as the bring-up does.
+  - The pipe-1 stub `rbgpu_pipe1_source` (always 0) is removed.
+- `src/plugin/RembrandtGPUPeer.cpp`: setProperties key `RBGPUFollow` (0 off, 1 on when routed).
+- `tools/followdial.m` (`make followdial`): `followdial state | off | on`. `state` only reads; `off`/`on` need root.
+
+**Arming.** `-rbgpufollow` alone does nothing: it needs `-rbgpupipe1` (and so `-rbgpudalpipe`) and a non-stock boot. Exact boot-arg name; no other arg is a prefix of it or it of another. The complete route is made only when the boot arm is set (`fo_boot_why` says why not).
+
+**Diag (refresh).** `fo_want`, `fo_routed`, `fo_boot_why`, `fo_armed`, `fo_disarm`, `fo_why` (the verdict, the why codes below), `fo_ok`, `fo_nok`, `fo_writes`, `fo_flips` (surface address changes written), `fo_stale` (candidates dropped), `fo_cands` (held), `fo_hits` (complete calls on a candidate), `fo_newest` (index), `fo_seq` (its last completion), `fo_match` (HUBP1 equals the newest chain), `fo_src_lo/hi`, `fo_tile_assumed` = 1.
+Why codes: 0 OK, 1 disarmed (boot), 2 dial off, 3 not routed, 4 pipe 1 not in stage 1/2 or preflight failed, 5 no candidate, 6 newest never completed, 7 kernel read failed, 8 size not the frame, 9 segment mask, zero or high dword not the carve-out, 10 not l10r, 11 pitch, 12 address check (alignment or range), 13 symbol not solved, 14 prologue or text range, 15 route refused, 16 pipe-1 write refused.
+
+**Assumptions, stated.** (1) Tiling is not read: linear is assumed (3bnd-de measured these surfaces linear). `fo_tile_assumed` says so. (2) Every l10r 1280x720 surface counts as a candidate. Another such surface that completes would compete for "newest"; the picture check is what proves the choice, not the counter.
+
+**Verified (no boot).**
+- `make hosttest`: `follow: ok`. `tools/hosttest/follow_test.c` has 10 case groups (stage and ring, note and newest, shape, chain with one guard per refusal, stale, plan order and table, arm, dial, prologue).
+- Break-it, 15 mutants of rb_follow.h (scratch script, not kept): newest picks oldest, note does not stamp, stage accepts res 0, seg hi unchecked, size unchecked, fmt unchecked, pitch unchecked, addr unchecked, plan writes pipe 0, no format pair, no MPCC, dial 0 does not disarm, stock ignored, vtable unchecked, prologue last byte unchecked, ring replaces newest. All 16 caught with FAIL lines and rc 1 (one by one: "stage accepts res 0" 1 FAIL, "newest picks oldest" 4 FAIL, ...); unmutated rc 0.
+- `make plugin`: rc 0. Plugin warnings unchanged except one preexisting `-Wshadow` at kern_start.cpp 2kz (not this change).
+- `kmutil libraries -p build/out/RembrandtGPU.kext`: rc 0, 0 references to SystemKernelExtensions, no undefined symbols.
+
+**Proof on the next armed boot** (`-rbgpufollow -rbgpupipe1` with the usual external set; the user loads, Claude does not):
+1. `fo_routed` 1, `fo_boot_why` 0, `fo_cands` 2, `fo_why` 0 and `fo_ok` growing, `fo_match` 1 (HUBP1 equals the newest chain).
+2. `fo_hits` growing (the complete hook sees the two buffers).
+3. At a clock-minute change (the scanned buffer updated first in 3bnd-dq): `fo_flips` >= 1 and `fo_src_lo` moves to the buffer that was drawn last. Pixel check: `build/out/...` or `tools/re/desk_chain.py --png DIR` on the two segments shows the newer clock on the scanned buffer.
+4. If `fo_hits` grows but `fo_flips` never moves while the clock changes, the newest attribution is wrong. Read `fo_seq` against `fo_newest` first.
+5. A refusal shows in `fo_why`; `fo_stale` counts dropped candidates; `followdial off` stops writes (HUBP1 keeps its last address).
+
+**Not done.** No boot, no load, no install. The release build (`make plugin RELEASE=1`, no VBIOS) is the one for hand-out; this is a dev build.

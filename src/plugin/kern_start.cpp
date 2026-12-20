@@ -55,6 +55,7 @@
 #include "rb_pipe1.h"
 #include "rb_surfres.h"  /* 3bnd-dj: -rbgpupipe1, RBSurfRes (IOSurface resource record) */
 #include "rb_extflip.h" /* 3bnd-dm: -rbgpuextflip, completion for the external pipes */
+#include "rb_follow.h"  /* 3bnd-dr: -rbgpufollow, HUBP1 follows the newest external buffer */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
@@ -12893,6 +12894,30 @@ struct rb_sr_track {
 };
 static struct rb_sr_track g_sr_tr[RB_SURFRES_N_TRACK];
 
+/* 3bnd-dr: -rbgpufollow, the newest-buffer follow. Pure logic in src/common/rb_follow.h. The
+ * candidates are staged by the IOSurface hook above (1280x720 'l10r' only). The complete hook
+ * (routed from processX6000) only stamps a sequence number on a held candidate. The refresh
+ * thread reads the chain and writes HUBP1. Armed by -rbgpufollow with -rbgpupipe1; not stock. */
+static struct rb_fo_cand g_fo_c[RB_FO_N];
+static uint64_t g_fo_gseq   = 0u;                  /* the complete sequence (hook)         */
+static uint64_t g_fo_hits   = 0u;                  /* complete calls on a candidate (diag) */
+static uint32_t g_fo_want   = 0u;                  /* boot arm: -rbgpufollow and pipe 1    */
+static uint32_t g_fo_routed = 0u;                  /* the complete hook is routed          */
+static uint32_t g_fo_disarm = 0u;                  /* RBGPUFollow dial: 1 = off            */
+static uint32_t g_fo_boot_why = RB_FO_W_DISARMED;  /* why the complete route was not made  */
+static uint32_t g_fo_why    = RB_FO_W_DISARMED;    /* the last refresh's verdict           */
+static uint32_t g_fo_ok     = 0u;                  /* refreshes with a verdict OK          */
+static uint32_t g_fo_nok    = 0u;                  /* refreshes refused                    */
+static uint32_t g_fo_writes = 0u;                  /* follow write batches accepted        */
+static uint32_t g_fo_flips  = 0u;                  /* surface address changes written      */
+static uint32_t g_fo_stale  = 0u;                  /* candidates dropped (vtable or size)  */
+static uint32_t g_fo_fmt_need = 0u;                /* format pair must be written again    */
+static uint32_t g_fo_match  = 0u;                  /* HUBP1 equals the newest chain        */
+static uint32_t g_fo_src_lo = 0u, g_fo_src_hi = 0u;
+static uint32_t g_fo_best   = RB_FO_N;             /* index of the newest candidate        */
+typedef void (*t_fo_complete)(void *res);
+static t_fo_complete orig_fo_complete = nullptr;
+
 /* Zero dst, then copy bytes from src with the nofault copy. 1 on a full copy. */
 static int rbgpu_sr_read(uint64_t src, uint32_t *dst, uint32_t bytes) {
     uint32_t i;
@@ -12956,6 +12981,12 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     rb_surfres_entry_hdr(e, static_cast<uint32_t>(g_sr_mtotal + 1u), flags, w, h, bpr, fmt, sid,
                          alloc, plane, a5, ms, res, mem);
     g_sr_mtotal = g_sr_mtotal + 1u;
+
+    /* 3bnd-dr: a 1280x720 'l10r' resource with a readable vtable is a follow candidate. */
+    if (!(flags & RB_SURFRES_F_RESBAD) &&
+        rb_fo_shape(fmt, static_cast<uint32_t>(bpr), static_cast<uint32_t>(w), static_cast<uint32_t>(h)) == RB_FO_OK)
+        rb_fo_stage(g_fo_c, RB_FO_N, res, rbgpu_sr_q(rd, 0u), fmt, static_cast<uint32_t>(bpr),
+                    static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 
     /* Follow it on the refresh, unless its vtable could not be read. */
     if (!(flags & RB_SURFRES_F_RESBAD)) {
@@ -13137,6 +13168,58 @@ static void rbgpu_surfres_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("sr_routed", g_sr_routed);
     rbgpu_log("3bnd-dj: RBSurfRes newResourceWithIOSurface %s (why %u)",
               g_sr_routed ? "ARMED" : "NOT routed", g_sr_why);
+}
+
+/* 3bnd-dr: the completion hook on AMDAccelResource::complete (25G342, AMDRadeonX6000
+ * 0xbdda2b8; the resource is `this`, the same pointer the IOSurface hook staged). It stamps
+ * a held candidate and calls the original. Nothing else: no read, no log, no allocation. */
+__attribute__((noinline))
+static void hooked_fo_complete(void *res) {
+    if (rb_fo_note(g_fo_c, RB_FO_N, &g_fo_gseq, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res))))
+        g_fo_hits++;
+    if (orig_fo_complete)
+        orig_fo_complete(res);
+}
+
+/* Route AMDAccelResource::complete once (rule 3), after the text range and the prologue are
+ * checked (rule 2). Called from processX6000 (the AMD kext). Armed only with -rbgpufollow. */
+__attribute__((noinline))
+static void rbgpu_follow_apply_x6000(KernelPatcher &patcher, size_t id,
+                                     mach_vm_address_t address, size_t size) {
+    static const char *const kName = "__ZN31AMDRadeonX6000_AMDAccelResource8completeEv";
+    g_fo_routed = 0u;
+    if (!g_fo_want) {
+        g_fo_boot_why = RB_FO_W_DISARMED;
+    } else {
+        const mach_vm_address_t fn = patcher.solveSymbol(id, kName, address, size);
+        if (!fn) {
+            patcher.clearError();
+            g_fo_boot_why = RB_FO_W_NOSYM;
+        } else if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn)) ||
+                   !rb_fo_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)))) {
+            g_fo_boot_why = RB_FO_W_PRO;
+        } else {
+            KernelPatcher::RouteRequest rq(kName, hooked_fo_complete, orig_fo_complete);
+            if (patcher.routeMultiple(id, &rq, 1, address, size)) {
+                g_fo_routed = 1u;
+                g_fo_boot_why = RB_FO_OK;
+            } else {
+                patcher.clearError();
+                g_fo_boot_why = RB_FO_W_ROUTE;
+            }
+        }
+    }
+    rbgpu_diag_set_num("fo_routed",   g_fo_routed);
+    rbgpu_diag_set_num("fo_boot_why", g_fo_boot_why);
+    rbgpu_log("3bnd-dr: AMDAccelResource::complete %s (why %u)",
+              g_fo_routed ? "ROUTED" : "not routed", g_fo_boot_why);
+}
+
+/* setProperties dial (RBGPUFollow): 0 stops the HUBP1 follow, 1 re-arms it when routed. */
+uint32_t rbgpu_follow_dial(uint32_t v) {
+    const uint32_t r = rb_fo_dial(&g_fo_disarm, g_fo_routed, v);
+    rbgpu_diag_set_num("fo_disarm", g_fo_disarm);
+    return r;
 }
 
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
@@ -15988,13 +16071,69 @@ static uint32_t g_pipe1_up     = 0u;   /* sticky: we wrote or adopted pipe 1 */
 static uint32_t g_pipe1_force  = 0u;   /* re-apply the bring-up on the next OK refresh */
 static uint32_t g_pipe1_lost   = 0u;   /* times the bring-up was found lost (sleep, modeset) */
 
-/* The surface source. NONE is established yet (journal 3bnd-dh), so this returns 0 and
- * the surface stage never runs. tools/pipe1_src.d is the read-only recorder that settles
- * which kernel object carries the address; the kernel side of it is not built. */
-static int rbgpu_pipe1_source(uint32_t *lo, uint32_t *hi) {
-    (void)lo;
-    (void)hi;
-    return 0;
+/* 3bnd-dr: the newest-buffer source (refresh thread only). Each held candidate is read through
+ * the chain (res -> p1 -> p2 -> segment, 3bnd-dp) with the nofault copy, so a freed pointer
+ * fails the read instead of faulting. A candidate whose vtable changed, or whose allocation is
+ * not the frame, is dropped. The newest by completion sequence is chosen, and it must pass
+ * every check: a failed check on the newest refuses the whole follow (no older fallback).
+ * Returns 1 with *lo and *hi set when the newest passes; the verdict is g_fo_why. */
+static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
+                               uint32_t *lo, uint32_t *hi) {
+    uint32_t resd[RB_FO_RES_BYTES / 4u], p1d[RB_FO_P1_BYTES / 4u], p2d[RB_FO_P2_BYTES / 4u];
+    uint32_t vc[RB_FO_N], vlo[RB_FO_N], vhi[RB_FO_N];
+    uint64_t vt, p1, p2, size, seg, mask;
+    uint32_t i, best;
+    for (i = 0u; i < RB_FO_N; i++) {
+        struct rb_fo_cand *c = &g_fo_c[i];
+        vc[i] = RB_FO_OK; vlo[i] = 0u; vhi[i] = 0u;
+        if (!c->used)
+            continue;
+        if (!rbgpu_sr_read(c->res, resd, RB_FO_RES_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
+        vt = rbgpu_sr_q(resd, 0u);
+        p1 = rbgpu_sr_q(resd, RB_FO_R_P1);
+        if (!rbgpu_sr_read(p1, p1d, RB_FO_P1_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
+        size = rbgpu_sr_q(p1d, RB_FO_P1_SIZE);
+        if (rb_fo_stale(c->vt, vt, size)) { c->used = 0u; g_fo_stale++; continue; }
+        p2 = rbgpu_sr_q(p1d, RB_FO_P1_P2);
+        if (!rbgpu_sr_read(p2, p2d, RB_FO_P2_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
+        seg = rbgpu_sr_q(p2d, RB_FO_P2_SEG);
+        mask = rbgpu_sr_q(p2d, RB_FO_P2_MASK);
+        vc[i] = rb_fo_chain(size, mask, seg, carve_hi, g, c->fmt, c->bpr, c->w, c->h, &vlo[i], &vhi[i]);
+    }
+    best = rb_fo_newest(g_fo_c, RB_FO_N);
+    g_fo_best = best;
+    if (best == RB_FO_N) { g_fo_why = RB_FO_W_NOCAND; return 0; }
+    if (g_fo_c[best].seq == 0u) { g_fo_why = RB_FO_W_NOSEQ; return 0; }
+    if (vc[best] != RB_FO_OK) { g_fo_why = vc[best]; return 0; }
+    *lo = vlo[best];
+    *hi = vhi[best];
+    g_fo_why = RB_FO_OK;
+    return 1;
+}
+
+/* 3bnd-dr: the follow counters, every refresh (absence is explained: fo_why says which check). */
+static void rbgpu_follow_diag(void) {
+    uint64_t held = 0u;
+    uint32_t i;
+    for (i = 0u; i < RB_FO_N; i++) {
+        if (g_fo_c[i].used) held++;
+    }
+    rbgpu_diag_set_num("fo_why",     g_fo_why);
+    rbgpu_diag_set_num("fo_ok",      g_fo_ok);
+    rbgpu_diag_set_num("fo_nok",     g_fo_nok);
+    rbgpu_diag_set_num("fo_writes",  g_fo_writes);
+    rbgpu_diag_set_num("fo_flips",   g_fo_flips);
+    rbgpu_diag_set_num("fo_stale",   g_fo_stale);
+    rbgpu_diag_set_num("fo_cands",   held);
+    rbgpu_diag_set_num("fo_hits",    g_fo_hits);
+    rbgpu_diag_set_num("fo_newest",  g_fo_best);
+    rbgpu_diag_set_num("fo_seq",     g_fo_best < RB_FO_N ? g_fo_c[g_fo_best].seq : 0u);
+    rbgpu_diag_set_num("fo_match",   g_fo_match);
+    rbgpu_diag_set_num("fo_src_lo",  g_fo_src_lo);
+    rbgpu_diag_set_num("fo_src_hi",  g_fo_src_hi);
+    rbgpu_diag_set_num("fo_armed",   (g_fo_want && !g_fo_disarm && g_fo_routed && g_sr_armed) ? 1u : 0u);
+    rbgpu_diag_set_num("fo_disarm",  g_fo_disarm);
+    rbgpu_diag_set_num("fo_routed",  g_fo_routed);
 }
 
 static uint32_t rbgpu_p1_rd(uint32_t dw) {
@@ -16065,8 +16204,12 @@ void rbgpu_pipe1_refresh(void) {
     rbgpu_diag_set_num("p1_writes", g_pipe1_writes);
     rbgpu_diag_set_num("p1_refuse", g_pipe1_refused);
     rbgpu_diag_set_num("p1_mism",   g_pipe1_mism);
-    if (why != RB_P1_OK || g_pipe1_stage == 3u)
+    if (g_fo_want)
+        g_fo_why = (why != RB_P1_OK || g_pipe1_stage == 3u) ? RB_FO_W_NOPIPE : g_fo_why;
+    if (why != RB_P1_OK || g_pipe1_stage == 3u) {
+        if (g_fo_want) rbgpu_follow_diag();
         return;
+    }
 
     if (g_pipe1_stage == 0u) {
         if (g_pipe1_force || rb_pipe1_stage1_needed(&in)) {
@@ -16078,6 +16221,7 @@ void rbgpu_pipe1_refresh(void) {
             if (ok) {
                 g_pipe1_force = 0u;
                 g_pipe1_up = 1u;
+                g_fo_fmt_need = 1u;   /* 3bnd-dr: the format pair is written again with the surface */
             }
         } else {
             g_pipe1_adopted = 1u;
@@ -16087,24 +16231,47 @@ void rbgpu_pipe1_refresh(void) {
     }
 
     if (g_pipe1_stage == 1u || g_pipe1_stage == 2u) {
-        if (rbgpu_pipe1_source(&lo, &hi)) {
+        /* 3bnd-dr: -rbgpufollow. Off unless armed; the verdict says why not (fo_why). */
+        if (!g_fo_want) {
+            g_fo_why = RB_FO_W_DISARMED;
+        } else if (g_fo_disarm) {
+            g_fo_why = RB_FO_W_DIAL;
+        } else if (!g_fo_routed || !g_sr_armed) {
+            g_fo_why = RB_FO_W_NOROUTE;
+        } else if (rbgpu_follow_source(&g, rbgpu_p1_rd(RB_P1_HUBP0_HI), &lo, &hi)) {
             code = rb_pipe1_addr_check(lo, hi, rbgpu_p1_rd(RB_P1_HUBP0_HI), &g);
             cur_lo = rbgpu_p1_rd(RB_P1_HUBP1_LO);
             cur_hi = rbgpu_p1_rd(RB_P1_HUBP1_HI);
-            if (rb_pipe1_follow(code, lo, hi, cur_lo, cur_hi)) {
-                n = rb_pipe1_plan_surface(lo, hi, g_pipe1_stage == 1u ? 1u : 0u, plan, RB_PIPE1_MAX);
-                ok = (n != 0u) ? 1u : 0u;
+            n = rb_fo_plan(lo, hi, cur_lo, cur_hi, g_pipe1_stage == 1u ? 1u : 0u, g_fo_fmt_need,
+                           g.pitch_m1, rbgpu_p1_rd(RB_P1_HUBP1_PITCH), plan, RB_PIPE1_MAX);
+            if (n == 0u) {
+                g_fo_ok++;
+            } else {
+                ok = 1u;
                 for (i = 0u; i < n && ok; i++)
                     ok = rbgpu_p1_wr(plan[i].dw, plan[i].val) ? 1u : 0u;
                 if (ok) {
+                    g_fo_writes++;
+                    g_fo_ok++;
+                    g_fo_fmt_need = 0u;
+                    if (cur_lo != lo || cur_hi != hi) {
+                        g_fo_flips++;
+                        g_pipe1_src_lo = lo;
+                        g_pipe1_src_hi = hi;
+                        g_fo_src_lo = lo;
+                        g_fo_src_hi = hi;
+                    }
                     g_pipe1_stage = 2u;
-                    g_pipe1_src_lo = lo;
-                    g_pipe1_src_hi = hi;
                 } else {
+                    g_fo_why = RB_FO_W_WRITE;
                     g_pipe1_stage = 3u;
                 }
             }
         }
+        if (g_fo_want && g_fo_why != RB_FO_OK)
+            g_fo_nok++;
+        g_fo_match = (g_fo_why == RB_FO_OK && rbgpu_p1_rd(RB_P1_HUBP1_LO) == lo &&
+                      rbgpu_p1_rd(RB_P1_HUBP1_HI) == hi) ? 1u : 0u;
     }
     rbgpu_diag_set_num("p1_stage",  g_pipe1_stage);
     rbgpu_diag_set_num("p1_adopt",  g_pipe1_adopted);
@@ -16115,6 +16282,8 @@ void rbgpu_pipe1_refresh(void) {
     rbgpu_diag_set_num("p1_src_lo", g_pipe1_src_lo);
     rbgpu_diag_set_num("p1_src_hi", g_pipe1_src_hi);
     rbgpu_diag_set_num("p1_code",   code);
+    if (g_fo_want)
+        rbgpu_follow_diag();
 }
 
 /* 3dlp: -rbgpudallinkpref, the DP link preference for EXTERNAL links. Pure logic
@@ -18034,6 +18203,11 @@ void RGPU::init() {
      * Exact boot-arg match; never on a stock boot. Writes only on the refresh thread. */
     g_pipe1_armed = (checkKernelArgument("-rbgpupipe1") && g_dal_pipe && !rbgpu_stock());
     rbgpu_diag_set_num("pipe1_armed", g_pipe1_armed ? 1u : 0u);
+    /* 3bnd-dr: -rbgpufollow, the HUBP1 newest-buffer follow. Needs -rbgpupipe1 (and so
+     * -rbgpudalpipe). Exact boot-arg match; never on a stock boot. */
+    g_fo_want = (checkKernelArgument("-rbgpufollow") && g_pipe1_armed && !rbgpu_stock()) ? 1u : 0u;
+    rbgpu_diag_set_num("fo_want", g_fo_want);
+    rbgpu_diag_set_num("fo_tile_assumed", 1);   /* linear assumed (3bnd-de), not read */
     /* 3bnd-bz: the VRAM dump dial takes the MM_INDEX lock the walk uses. The walk and the
      * sampler run only under -rbgpudmubwin, so with the poke arm alone nothing else takes
      * this lock, and allocating it here is the only change. */
@@ -23109,6 +23283,8 @@ static void rbgpu_route_hwregwrite_2ic(KernelPatcher &patcher, size_t id,
             rbgpu_log("2le: FAILED to hook AMDAccelResourceAddr2::initialize");
         }
     }
+
+    rbgpu_follow_apply_x6000(patcher, id, address, size);   /* 3bnd-dr: -rbgpufollow */
 
     {   // 2la: observe-only, the per-surface layout decisions
         KernelPatcher::RouteRequest rs(
