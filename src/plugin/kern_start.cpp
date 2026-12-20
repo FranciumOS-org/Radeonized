@@ -12228,7 +12228,7 @@ static void rbgpu_txlog_read(void *self, void *txn, int *idOk, uint32_t *id,
     *idOk = 0;
     *id = RB_TXLOG_ID_NONE;
     *extra = 0u;
-    *fbix = RB_TXLOG_ID_NONE;
+    *fbix = RB_TXLOG_FBIX_NONE;
     if (rb_txlog_ptr_ok(reinterpret_cast<uint64_t>(txn), RB_FBSTUBS_HEAP_FLOOR)) {
         *id = *reinterpret_cast<const uint32_t *>(reinterpret_cast<const uint8_t *>(txn) + RB_TXLOG_OFF_TXN_ID);
         *idOk = 1;
@@ -12241,28 +12241,36 @@ static void rbgpu_txlog_read(void *self, void *txn, int *idOk, uint32_t *id,
     }
 }
 
+/* After each external event: stage the line (if any), and ask for a publish when a line
+ * was staged, every 64th event (counts), or when a note is due. The panel (seen 0) never
+ * requests anything: its events are only counted. */
+static void rbgpu_txlog_after(uint32_t seen, int lined, uint32_t now) {
+    if (seen == 0u)
+        return;
+    if (lined || (seen & 63u) == 0u || rb_txlog_pub_wanted(&g_tx, now))
+        rbgpu_pub_request(RB_TXLOG_PUB_BIT);
+}
+
 static void rbgpu_txlog_enter_note(uint32_t step, int idOk, uint32_t id, uint32_t extra,
                                    uint32_t fbix) {
-    const uint32_t seen = rb_txlog_enter(&g_tx, step, idOk, id, extra);
-    if (rb_txlog_want_line(&g_tx, step, seen, 0, 0u)) {
-        rbgpu_log("3bnd-db: %s in txn=%u fbix=%u flags=0x%x (#%u)", kTxStep[step], id, fbix,
+    const uint32_t now = rbgpu_uptime_ms32();
+    const uint32_t seen = rb_txlog_enter(&g_tx, step, idOk, id, fbix, extra, now);
+    const int lined = rb_txlog_want_line(&g_tx, step, seen, 0, 0u);
+    if (lined)
+        rbgpu_log("3bnd-db: %s in fbix=%u txn=%u flags=0x%x (#%u)", kTxStep[step], fbix, id,
                   extra, seen);
-        rbgpu_pub_request(RB_TXLOG_PUB_BIT);
-    } else if ((seen & 63u) == 0u) {
-        rbgpu_pub_request(RB_TXLOG_PUB_BIT);   /* counts, periodically */
-    }
+    rbgpu_txlog_after(seen, lined, now);
 }
 
 static void rbgpu_txlog_leave_note(uint32_t step, int idOk, uint32_t id, uint32_t fbix,
                                    uint32_t ret) {
-    const uint32_t seen = rb_txlog_leave(&g_tx, step, idOk, id, ret);
-    if (rb_txlog_want_line(&g_tx, step, seen, 1, ret)) {
-        rbgpu_log("3bnd-db: %s out txn=%u fbix=%u ret=0x%08x cls=%u (#%u)", kTxStep[step], id,
-                  fbix, ret, rb_txlog_exec_class(ret), seen);
-        rbgpu_pub_request(RB_TXLOG_PUB_BIT);
-    } else if ((seen & 63u) == 0u) {
-        rbgpu_pub_request(RB_TXLOG_PUB_BIT);
-    }
+    const uint32_t now = rbgpu_uptime_ms32();
+    const uint32_t seen = rb_txlog_leave(&g_tx, step, idOk, id, fbix, ret, now);
+    const int lined = rb_txlog_want_line(&g_tx, step, seen, 1, ret);
+    if (lined)
+        rbgpu_log("3bnd-db: %s out fbix=%u txn=%u ret=0x%08x cls=%u (#%u)", kTxStep[step], fbix,
+                  id, ret, rb_txlog_exec_class(ret), seen);
+    rbgpu_txlog_after(seen, lined, now);
 }
 
 static IOReturn hooked_tx_submit(void *self, void *txn) {
@@ -12307,33 +12315,54 @@ static bool hooked_tx_cmp(void *self, void *txn) {
     return ret;
 }
 
-/* The refresh thread's publisher: the blob, the counters, and one NVRAM note when the
- * last state moved (rb_txlog_note_due: unchanged while a stall repeats). */
+/* The refresh thread's publisher. The blob and the counters every time. Then, at most
+ * two NVRAM notes, each from its own budget (rb_txlog.h):
+ *   rbgpu-txlog   CLASS note, on a change of the last external state.
+ *   rbgpu-txstuck STUCK note, the newest stuck transaction, once per episode.
+ * Note format (the caller adds "b=<boot> "; the limit is 352 bytes):
+ *   class: "k=c f=<last fbix> id=<last id> x=<exec class>:<exec ret> m=<cmp> s=<sub> p=<perf>
+ *           e=<exec> c=<cmp> panel=<index-0 events>"  (enters per step, external only)
+ *   stuck: "k=s f=<fbix> id=<txn> age=<ms> fl=<flags> sub=<ret> perf=<ret> x=<exec ret>
+ *           m=<cmp ret> panel=<index-0 events>"  (fl: RB_TXLOG_F_* bits, IN/OUT per step) */
 static void rbgpu_txlog_publish(void) {
+    const uint32_t now = rbgpu_uptime_ms32();
+    char note[320];
     rbgpu_publish_blob("RBTxLog", &g_tx, static_cast<uint32_t>(sizeof(g_tx)));
-    rbgpu_diag_set_num("txlog_armed",    g_tx.armed);
-    rbgpu_diag_set_num("txlog_why",      g_tx.why);
-    rbgpu_diag_set_num("txlog_sub",      g_tx.total[RB_TXLOG_SUBMIT]);
-    rbgpu_diag_set_num("txlog_perf",     g_tx.total[RB_TXLOG_PERFORM]);
-    rbgpu_diag_set_num("txlog_exec",     g_tx.total[RB_TXLOG_EXEC]);
-    rbgpu_diag_set_num("txlog_cmp",      g_tx.total[RB_TXLOG_CMP]);
-    rbgpu_diag_set_num("txlog_exec_out", g_tx.out[RB_TXLOG_EXEC]);
-    rbgpu_diag_set_num("txlog_cmp_out",  g_tx.out[RB_TXLOG_CMP]);
-    rbgpu_diag_set_num("txlog_exec_cls", g_tx.last_exec_cls);
-    rbgpu_diag_set_num("txlog_exec_ret", g_tx.last_exec_ret);
-    rbgpu_diag_set_num("txlog_cmp_ret",  g_tx.last_cmp_ret);
-    rbgpu_diag_set_num("txlog_lines",    g_tx.lines);
-    rbgpu_diag_set_num("txlog_drop",     g_tx.lines_dropped);
-    if (rb_txlog_note_due(&g_tx)) {
-        char note[300];
+    rbgpu_diag_set_num("txlog_panel",       g_tx.panel);
+    rbgpu_diag_set_num("txlog_sub",         g_tx.total[RB_TXLOG_SUBMIT]);
+    rbgpu_diag_set_num("txlog_perf",        g_tx.total[RB_TXLOG_PERFORM]);
+    rbgpu_diag_set_num("txlog_exec",        g_tx.total[RB_TXLOG_EXEC]);
+    rbgpu_diag_set_num("txlog_cmp",         g_tx.total[RB_TXLOG_CMP]);
+    rbgpu_diag_set_num("txlog_exec_cls",    g_tx.last_exec_cls);
+    rbgpu_diag_set_num("txlog_exec_ret",    g_tx.last_exec_ret);
+    rbgpu_diag_set_num("txlog_cmp_ret",     g_tx.last_cmp_ret);
+    rbgpu_diag_set_num("txlog_lines",       g_tx.lines);
+    rbgpu_diag_set_num("txlog_drop",        g_tx.lines_dropped);
+    rbgpu_diag_set_num("txlog_notes_class", g_tx.class_notes);
+    rbgpu_diag_set_num("txlog_notes_stuck", g_tx.stuck_notes);
+    rbgpu_diag_set_num("txlog_blocked",     g_tx.stuck_blocked);
+
+    if (rb_txlog_class_due(&g_tx, now)) {
         snprintf(note, sizeof(note),
-                 "id=%u s=%u p=%u e=%u c=%u eo=%u co=%u x=%u:%08x m=%u n=%u",
-                 g_tx.last_id, g_tx.total[RB_TXLOG_SUBMIT], g_tx.total[RB_TXLOG_PERFORM],
-                 g_tx.total[RB_TXLOG_EXEC], g_tx.total[RB_TXLOG_CMP],
-                 g_tx.out[RB_TXLOG_EXEC], g_tx.out[RB_TXLOG_CMP],
-                 g_tx.last_exec_cls, g_tx.last_exec_ret, g_tx.last_cmp_ret, g_tx.lines);
+                 "k=c f=%u id=%u x=%u:%08x m=%u s=%u p=%u e=%u c=%u panel=%u",
+                 g_tx.last_fbix, g_tx.last_id, g_tx.last_exec_cls, g_tx.last_exec_ret,
+                 g_tx.last_cmp_ret, g_tx.total[RB_TXLOG_SUBMIT], g_tx.total[RB_TXLOG_PERFORM],
+                 g_tx.total[RB_TXLOG_EXEC], g_tx.total[RB_TXLOG_CMP], g_tx.panel);
         rbgpu_nvram_note("rbgpu-txlog", note);
-        rb_txlog_note_done(&g_tx, 1);      /* rbgpu_nvram_note returns no status */
+        rb_txlog_class_done(&g_tx, now, 1);       /* rbgpu_nvram_note returns no status */
+    }
+
+    const int idx = rb_txlog_stuck_due(&g_tx, now);
+    if (idx >= 0) {
+        const rb_txlog_ent_t *e = &g_tx.ring[idx];
+        snprintf(note, sizeof(note),
+                 "k=s f=%u id=%u age=%u fl=%04x sub=%08x perf=%08x x=%08x m=%08x panel=%u",
+                 e->fbix, e->id, now - e->t_first, e->flags, e->sub_ret, e->perf_ret,
+                 e->exec_ret, e->cmp_ret, g_tx.panel);
+        rbgpu_nvram_note("rbgpu-txstuck", note);
+        rb_txlog_stuck_done(&g_tx, idx, 1);
+    } else if (rb_txlog_stuck_scan(&g_tx, now) >= 0 && g_tx.stuck_blocked != 0xffffffffu) {
+        g_tx.stuck_blocked++;                     /* a stuck candidate, no budget or open episode */
     }
 }
 

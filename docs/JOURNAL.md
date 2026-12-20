@@ -77416,3 +77416,64 @@ not after a reboot.
 
 **Next (for the user to decide):** one armed boot with `-rbgputxlog` (the normal arm, not stock), then
 `nvram rbgpu-txlog` and `ioreg` after the stall. Then identify the object at pipe+0x330 (gate 2 and gate C use it).
+
+### 3bnd-db revision 2 — control boot showed the panel floods the recorder; panel excluded, notes split (2026-12-19, built, not booted)
+
+**Why.** The control boot with `-rbgputxlog` routed correctly, but framebufferIndex 0 (the internal panel) produced
+~1100 transactions. That used up the 160-line cap and the NVRAM budget, and the 16-entry ring was overwritten by
+panel traffic before any external stall. Transaction IDs also repeat across pipes, so the ring could not key on ID alone.
+
+**What changed (`src/common/rb_txlog.h` VER 2; `src/plugin/kern_start.cpp`; `tools/hosttest/txlog_test.c`).**
+- **Panel (fbix 0) is counted only.** One total, `panel` in the RBTxLog blob and `txlog_panel` diag. It never enters the
+  ring, the line budget, the `last_*` state, or the class signature, and it never requests a publish.
+- **Every other index is recorded**, and so is an unreadable one (`RB_TXLOG_FBIX_NONE`, when the pipe pointer is refused).
+- **Ring keyed by (fbix, id).** Eviction order: an empty slot, then a COMPLETED entry (oldest first), then one with no
+  stuck note, then the oldest. A stuck entry survives while anything else can be evicted.
+- **Two NVRAM variables, two budgets, so neither can use up the other:**
+  - `rbgpu-txlog` = CLASS note, written on a change of the last external state (fbix, exec class, completion bool).
+    At most 16 per boot, at least 2000 ms apart. Healthy traffic with new IDs does not change the state.
+  - `rbgpu-txstuck` = STUCK note, written once per EPISODE, for the newest stuck transaction. Stuck means: external,
+    not completed, aged >= 1000 ms, and either the completion check returned 0 or execute was entered and never returned.
+    A submitted transaction that nobody checked is not stuck. An episode ends only when an external completion returns 1.
+    At most 8 per boot. A repeating stall therefore writes one note, and cannot touch the class budget.
+- **Note contents** (the code adds `b=<seq> `; the limit is 352 bytes; each text is under 200):
+  - class: `k=c f=<last fbix> id=<last id> x=<exec class>:<exec ret hex> m=<last cmp> s=<sub enters> p=<perf enters> e=<exec enters> c=<cmp enters> panel=<index-0 events>`
+  - stuck: `k=s f=<fbix> id=<txn> age=<ms> fl=<flags hex> sub=<ret hex> perf=<ret hex> x=<exec ret hex> m=<cmp ret hex> panel=<index-0 events>`
+  - `fl` bits: IN(step)=bit 2*step, OUT(step)=bit 2*step+1 (submit 0/1, perform 2/3, exec 4/5, cmp 6/7); CUR 0x100
+    (txn is the pipe's current one); FLAG 0x200 (execute's bool argument); TXN 0x400 (txn pointer read); PIPE 0x800
+    (pipe pointer read); CMPOK 0x1000; CMPZ 0x2000; NOTED 0x4000 (this txn has its stuck note).
+- Counts in the notes and the blob are EXTERNAL events only; `panel` is the index-0 total, both directions, so the
+  panel's volume is visible without its records.
+- Line rule unchanged for external events (first 16 per step, then change-only, cap 160). Panel events never log.
+- Publish requests: on a staged line, every 64th external event, or when a note is due. The panel never requests one.
+
+**Readings.** Stuck note present: the transaction on that fbix stayed checked-incomplete (`m=0`, bit CMPZ) or inside
+execute (IN(exec) set, OUT(exec) clear) for >= 1 s. Read `fl` first: IN(exec) without OUT(exec) means the original
+never returned; CMPZ without CMPOK means gate 1-3 said incomplete. `x` is the last exec return (class in the blob's
+`last_exec_cls`). `panel` gives the index-0 volume during the stall. Class notes give the sequence of states; their
+spacing is the change, not the rate. The blob holds the full ring, so read it when a stuck note is absent but a stall is suspected.
+
+**Hosttest.** `make hosttest` passes (`txlog: ok (0 failures)`). Break-it: 21 mutations, each caught (listed in
+`tools/hosttest/txlog_test.c`): panel counted into the ring; unreadable fbix dropped; ring keyed by ID only; eviction
+ignores completion; stuck age removed; unchecked transaction counted as stuck; episode not held; NOTED flag not set;
+completion keeps the episode; class signature includes last_id; class gap removed; class cap removed; budgets coupled;
+seen-0 logs; no line cap; no FIRST rule; saturation wraps; class note before the first event; prologue refusal removed;
+arm ignores stock; CUR without txn. Two of these exposed real bugs before this entry: a class note fired on the empty
+state (fixed: no note before the first external event), and the stuck scan named an older stuck transaction (fixed: newest).
+
+**Build.** `make plugin` exit 0; no warning in the txlog block (lines 12200-12500). `kmutil libraries -p
+build/out/RembrandtGPU.kext` exit 0, no unresolved line. Plugin UUID **9498C1E7-3537-3535-9D90-D6462F73A04F** (replaces
+E32E6B7C-79C3-3C6B-92A6-EC5B0043010B).
+
+**Budget and risk.** Diag keys: 16 armed (`txlog_armed/routed/why` plus 13 publish keys, incl. `txlog_notes_class`,
+`txlog_notes_stuck`, `txlog_blocked`), 3 disarmed. Revision 1 had 14. Read `diag_used` on the first armed boot. NVRAM: at most 16 + 8 forced writes per boot
+(the 2fo flash-write concern), against the previous cap of 40 that the panel exhausted. `rbgpu_nvram_note` returns no
+status: `notes_class` and `notes_stuck` count attempts, and `dropped_notes` in the blob is the caller-reported refusals
+(not yet wired to a real status; a write that silently fails is counted as written).
+
+**Not verified.** The boot (not loaded; the user loads it). Whether the stuck note appears in a live stall (no armed
+boot with this build yet). The `log show` predicate (rule 36: plugin lines do not reach `log show`; use NVRAM and the
+blob). Gate 2's object at pipe+0x330 and the global at 0xbf1e1b0 are still unidentified.
+
+**Next (user's decision):** one armed boot with `-rbgputxlog`; then `nvram rbgpu-txstuck` and `nvram rbgpu-txlog`, and
+`ioreg -rl -c RembrandtGPUPeer` for `RBTxLog` and `txlog_*`.
