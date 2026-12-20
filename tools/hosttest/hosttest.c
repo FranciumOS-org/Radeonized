@@ -108,6 +108,7 @@ int dcio_tests(const struct rb_disc *real);   /* 3ext-n */
 int retire_tests(void);
 int gpuname_tests(void);   /* 2C9 */
 int backlight_tests(void);
+int fbsleep_tests(void);     /* 3bnd-eb */
 int defaults_tests(void);
 int dmub_tests(void);          /* 2zn */
 int osver_tests(void);
@@ -1017,6 +1018,7 @@ int main(int argc, char **argv)
     failures += retire_tests();
     failures += gpuname_tests();
     failures += backlight_tests();
+    failures += fbsleep_tests();      /* 3bnd-eb */
     failures += defaults_tests();
     failures += dmub_tests();
     failures += osver_tests();

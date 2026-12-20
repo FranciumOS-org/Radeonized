@@ -133,6 +133,11 @@ static const char *const rb_default_on_tokens[] = {
      * while each was unbooted; the standard this table asks for is a measured
      * boot, and they now have four between them. */
     "-rbgpufbbacklight", "-rbgpufbbuiltin", "-rbgpufbblparm",
+    /* 3bnd-eb: the panel's backlight goes dark with display sleep and comes
+     * back on wake (src/common/rb_fbsleep.h). Default on; disarm with
+     * -rbgpunofbsleep. Gated on the same measured configuration as every
+     * other default, so an unmeasured OS or -rbgpustock never runs it. */
+    "-rbgpufbsleep",
     /* 3ret: THE VBLANK-DRIVEN RETIRE, and the regression that earned it this
      * line. It was opt-in "for its first boot" because 2zd's failure mode -
      * the vblank stops offering and the watchdog is wrong - is 2xe's

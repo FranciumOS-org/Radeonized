@@ -18,7 +18,7 @@ static const char *const known[] = {
     "-rbgpumtlknolate", "-rbgpufbmatch", "-rbgpuagdcearly", "-rbgpuagdcpolicy",
     "-rbgpumcnew", "-rbgpumcreg", "-rbgpufbbacklight", "-rbgpufbbuiltin",
     "-rbgpufbblparm", "-rbgpufbdrr", "-rbgpufbmodes", "-rbgpufbdmubbl",
-    "-rbgpufbnocrumb",
+    "-rbgpufbnocrumb", "-rbgpufbsleep", "-rbgpufbstrm",
     "-rbgpufbvramrange", "-rbgpufbvramrangeall", "-rbgpunosentinel",
     "-rbgpunodisppanic", "-rbgpusdmahook", "-rbgpustampraw", "-rbgpuregdump",
     "-rbgpupdefix", "-rbgpubeat", "-rbgpunosmu", "-rbgpunoguard",
@@ -44,11 +44,23 @@ int defaults_tests(void)
      * number is asserted so the table cannot drift by accident - a token
      * arriving or leaving should cost a line in a journal entry, not go
      * unnoticed, and this assertion is what made 2z4 say so. */
-    CHECK(RB_DEFAULT_ON_COUNT == 55,
+    CHECK(RB_DEFAULT_ON_COUNT == 56,
           "the table holds boot 231's 45 tokens, 2y2's three brightness "
           "tokens, 2z4's -rbgpunopg, 2CA's -rbgpufbgpuname, 2CE's "
           "-rbgpumtlname, 3rgr-f's -rbgpufbmodes, 3ret's "
-          "-rbgpuretirevbl and 3bnd-dq's -rbgpufbnative");
+          "-rbgpuretirevbl, 3bnd-dq's -rbgpufbnative and 3bnd-eb's "
+          "-rbgpufbsleep");
+    /* 3bnd-eb: the backlight follows display sleep. Default on, and the
+     * disarm is the derived -rbgpunofbsleep (rule 30: the neighbour -rbgpufbstrm
+     * is not default on, and -rbgpufbsleep does not prefix it). */
+    {
+        char off[64];
+        CHECK(rb_default_on("-rbgpufbsleep") == 1 &&
+              rb_default_on("-rbgpufbstrm") == 0 &&
+              rb_off_token("-rbgpufbsleep", off, sizeof(off)) == 1 &&
+              !strcmp(off, "-rbgpunofbsleep"),
+              "3bnd-eb: -rbgpufbsleep is default on, disarm is -rbgpunofbsleep");
+    }
     /* 3bnd-dq: the native refresh is derived on every boot, so the token that
      * arms it must be on by default, and must be the default-on one and not a
      * neighbour (rule 30). */

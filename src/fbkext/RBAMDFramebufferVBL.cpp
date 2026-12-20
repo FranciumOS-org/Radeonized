@@ -724,6 +724,28 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBBlBuiltIn", blBuiltIn);
     setProperty("RBFBBlFlagsGets", blFlagsGets, 64);
     setProperty("RBFBBlSenseGets", blSenseGets, 64);
+    /* 3bnd-eb: the sleep path. RBFBSlArmed says the feature was on; the
+     * counts separate the two entry points (pow = setAttribute 'powr', conn =
+     * setAttributeForConnection 'powr') and the outcomes. RBFBSlDark is 1
+     * while the panel is held dark. RBFBSlLastAttr/Value is the last event
+     * as received, the evidence for the inferred encoding (rb_fbsleep.h). */
+    setProperty("RBFBSlArmed", fbslArmed);
+    setProperty("RBFBSlSeenOn", fbsl.seen_on, 32);
+    setProperty("RBFBSlDark", fbsl.dark, 32);
+    setProperty("RBFBSlPowCalls", fbslPowCalls, 64);
+    setProperty("RBFBSlConnCalls", fbslConnCalls, 64);
+    setProperty("RBFBSlOffCalls", fbslOffCalls, 64);
+    setProperty("RBFBSlOnCalls", fbslOnCalls, 64);
+    setProperty("RBFBSlUnknown", fbslUnknown, 64);
+    setProperty("RBFBSlIgnored", fbslIgnored, 64);
+    setProperty("RBFBSlDarkens", fbslDarkens, 64);
+    setProperty("RBFBSlLightens", fbslLightens, 64);
+    setProperty("RBFBSlWriteFail", fbslWriteFail, 64);
+    setProperty("RBFBSlWhileDark", fbslWhileDark, 64);
+    setProperty("RBFBSlSavedCount", (uint64_t)fbslSavedCount, 32);
+    setProperty("RBFBSlLastCount", (uint64_t)fbslLastCount, 32);
+    setProperty("RBFBSlLastAttr", (uint64_t)fbslLastAttr, 32);
+    setProperty("RBFBSlLastValue", fbslLastValue, 64);
     /* 2y0: each of these separates a distinct outcome - see the comment on
      * the members in RBAMDFramebuffer.hpp. */
     setProperty("RBFBBlParmArmed", blParmArmed);

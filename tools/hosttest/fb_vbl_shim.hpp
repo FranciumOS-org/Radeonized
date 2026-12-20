@@ -15,6 +15,7 @@ extern "C" {
 #include "rb_aux.h"
 #include "rb_dpcd.h"
 #include "rb_dptx.h"
+#include "rb_fbsleep.h"   /* 3bnd-eb: the sleep state, read by publishVBLState */
 }
 #include <map>
 #include <string>
@@ -293,6 +294,14 @@ public:
     uint8_t  dmubReplySent[RB_DMUB_CMD_SIZE]={0};
     uint8_t  dmubReplyGot[RB_DMUB_CMD_SIZE]={0};
     uint64_t blSets=0;            /* 2xs */
+    /* 3bnd-eb: the sleep path, mirrored for publishVBLState. The real
+     * members are in RBAMDFramebuffer.hpp, next to the backlight's. */
+    bool     fbslArmed=false;
+    struct rb_fbsleep_state fbsl{0,0};
+    uint32_t fbslSavedCount=0, fbslLastCount=0, fbslLastAttr=0;
+    uint64_t fbslLastValue=0, fbslPowCalls=0, fbslConnCalls=0, fbslOffCalls=0;
+    uint64_t fbslOnCalls=0, fbslUnknown=0, fbslIgnored=0, fbslDarkens=0;
+    uint64_t fbslLightens=0, fbslWriteFail=0, fbslWhileDark=0;
     uint64_t blGets=0;            /* 2xs */
     uint64_t blPendTimeouts=0;    /* 2xs */
     uint64_t blDeadReads=0;       /* 3dre-b */

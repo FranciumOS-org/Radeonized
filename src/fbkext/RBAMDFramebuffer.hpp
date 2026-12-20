@@ -45,6 +45,7 @@ extern "C" {
 #include "rb_dcio.h"
 #include "rb_dpcspipe.h"
 #include "rb_strenc.h"
+#include "rb_fbsleep.h"
 #include "rb_strprog.h"
 #include "rb_dpcsphy.h"
 #include "rb_phyfsm.h"
@@ -732,6 +733,29 @@ private:
      * else produces on the ring, so the FIRST values are kept beside the
      * current ones and the move counts are separate - "never moved" and "we
      * never looked" must not read alike (rule 14). */
+    /* 3bnd-eb: the panel's backlight follows display power. fbslArmed is
+     * -rbgpufbsleep (default on, disarm -rbgpunofbsleep). fbsl is the state
+     * machine in rb_fbsleep.h: seen_on (an ON has arrived this boot) and
+     * dark (the panel was darkened and the restore has not succeeded). The
+     * counters separate the two entry points and the outcomes, and the last
+     * attribute/value is kept so the first boot can check the inferred
+     * encoding (rule 14: a refusal is a count, not an absence). */
+    bool               fbslArmed;
+    struct rb_fbsleep_state fbsl;
+    uint32_t           fbslSavedCount;  /* the count to restore to */
+    uint32_t           fbslLastCount;   /* the count the last sleep write stored */
+    uint32_t           fbslLastAttr;    /* 'powr' via setAttribute or connection */
+    uint64_t           fbslLastValue;   /* the raw value, whatever it was */
+    uint64_t           fbslPowCalls;    /* setAttribute(kIOPowerAttribute) */
+    uint64_t           fbslConnCalls;   /* setAttributeForConnection(kConnectionPower) */
+    uint64_t           fbslOffCalls;    /* events decoded as OFF, acted on or not */
+    uint64_t           fbslOnCalls;     /* events decoded as ON */
+    uint64_t           fbslUnknown;     /* events decoded as neither */
+    uint64_t           fbslIgnored;     /* OFF before any ON this boot (boot guard) */
+    uint64_t           fbslDarkens;     /* OFF writes that succeeded */
+    uint64_t           fbslLightens;    /* restores that succeeded */
+    uint64_t           fbslWriteFail;   /* sleep writes the gate or the chip refused */
+    uint64_t           fbslWhileDark;   /* brightness requests saved while dark */
     uint32_t           dmubInboxBase;
     uint32_t           dmubInboxSize;
     uint32_t           dmubWptr0;
@@ -1459,10 +1483,18 @@ private:
     bool blParamsSetup(void);
     void blParamsTeardown(void);
     uint32_t blCurrentLevel(void);
+    uint32_t blLivePeriod(void);    /* 3bnd-eb: BL_PWM_PERIOD now, or all-ones unmapped */
     bool blSetLevel(uint32_t level);
     /* 2zi: re-read BL_PWM_CNTL and the group lock on the periodic path, so a
      * second writer between our stores becomes visible. Read-only. */
     void blSampleLive(void);
+    /* 3bnd-eb: the gate's register reads and decision, shared by the brightness
+     * write and the sleep writes; the store sequence itself; and the sleep
+     * path. See RBAMDFramebufferBacklight.cpp. */
+    uint32_t blGate(uint32_t *cntlOut, uint32_t *periodOut, uint32_t *lockOut);
+    void blWriteDuty(uint32_t cntl, uint32_t lock0, uint32_t count, uint32_t want);
+    bool blSleepWrite(uint32_t count, uint32_t want);
+    void fbslEvent(int ev, uint32_t attr, uint64_t raw);
     /* 2zn: the DMCUB inbox. dmubInit/dmubSetup/dmubTeardown bracket the
      * mapping, dmubScan is the read-only control, and dmubPush is the only
      * function in the project that writes to the ring - every send goes

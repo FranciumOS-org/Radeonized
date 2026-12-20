@@ -358,9 +358,20 @@ void RBAMDFramebuffer::blTeardown(void)
      * (rule 9), but leaving a machine at 8 % because a kext unloaded would be
      * a poor failure mode when restoring it costs one store. */
     if (blReady && blRegs && blOrigCntl) {
+        /* 3bnd-eb: if the panel is dark from display sleep, restore the level
+         * the user had (floored), not the firmware's start count. A kext that
+         * stops while dark must not leave the panel dark. */
+        uint32_t restoreCntl = blOrigCntl;
+        if (fbsl.dark) {
+            const uint32_t period = blRegs[kRbDmuSeg2Bl + RB_BL_DW_PERIOD];
+            if (!rb_bl_dead(period)) {
+                restoreCntl = rb_bl_cntl_with_count(blOrigCntl,
+                    rb_fbsleep_restore_count(fbslSavedCount, period));
+            }
+        }
         blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK] =
             (blLock & ~RB_BL_LOCK_UPDATE_PENDING) | RB_BL_LOCK_REG_LOCK;
-        blRegs[kRbDmuSeg2Bl + RB_BL_DW_CNTL] = blOrigCntl;
+        blRegs[kRbDmuSeg2Bl + RB_BL_DW_CNTL] = restoreCntl;
         blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK] =
             blLock & ~(RB_BL_LOCK_REG_LOCK | RB_BL_LOCK_UPDATE_PENDING);
     }
@@ -392,34 +403,85 @@ uint32_t RBAMDFramebuffer::blCurrentLevel(void)
  * Runs on IOGraphics' gated workloop, so it allocates nothing, logs nothing
  * and blocks on nothing (rule 31); the bounded IODelay spin is the only wait
  * and a timeout is counted, not retried. */
-bool RBAMDFramebuffer::blSetLevel(uint32_t level)
+/* 3bnd-eb: BL_PWM_PERIOD as the chip says it is now. All-ones (dead) when the
+ * block is not mapped, so a caller that checks rb_bl_dead() refuses rather than
+ * computing from nothing. The register offsets live in this file, which is why
+ * the RBAMDFramebuffer.cpp sleep path asks here instead of reading them. */
+uint32_t RBAMDFramebuffer::blLivePeriod(void)
 {
-    if (!blReady || !blRegs) { return false; }
+    if (!blReady || !blRegs) { return RB_BL_DEAD; }
+    return blRegs[kRbDmuSeg2Bl + RB_BL_DW_PERIOD];
+}
 
+/* 3bnd-eb: the three reads and the gate, shared by every writer. The reads
+ * are taken BEFORE the first store and the decision is rb_bl_set_gate(), so a
+ * refusal is decided on the same values that would have been written. A
+ * refusal is recorded in blRefuse (sticky, as 6 always was) and dead reads
+ * are counted. Caller has checked blReady and blRegs. */
+uint32_t RBAMDFramebuffer::blGate(uint32_t *cntlOut, uint32_t *periodOut, uint32_t *lockOut)
+{
     const uint32_t period = blRegs[kRbDmuSeg2Bl + RB_BL_DW_PERIOD];
     const uint32_t cntl   = blRegs[kRbDmuSeg2Bl + RB_BL_DW_CNTL];
     const uint32_t lock0  = blRegs[kRbDmuSeg2Bl + RB_BL_DW_LOCK];
+    *cntlOut   = cntl;
+    *periodOut = period;
+    *lockOut   = lock0;
 
     /* Re-check the gate against what the chip says NOW, not against what it
      * said in start(). If the PWM has been disabled or the period zeroed
      * since, a duty cycle computed from it would be meaningless.
      *
-     * 3dre-b: all three reads are taken BEFORE the first store, and an all-ones
-     * read on any of them is refused as RB_BL_REFUSE_DEAD (7), not GATE (6).
-     * Boot evidence: after powerUp the block reads all-ones, and the old gate
-     * accepted that (PWM_EN set, period non-zero), so the store went ahead and
-     * the 2000-spin pending wait below ran on dead reads inside WindowServer's
-     * IOFramebufferOpen. The decision is rb_bl_set_gate() so the hosttest owns it. */
+     * 3dre-b: an all-ones read on any of the three is refused as
+     * RB_BL_REFUSE_DEAD (7), not GATE (6). Boot evidence: after powerUp the
+     * block reads all-ones, and the old gate accepted that (PWM_EN set, period
+     * non-zero), so the store went ahead and the 2000-spin pending wait ran on
+     * dead reads inside WindowServer's IOFramebufferOpen. The decision is
+     * rb_bl_set_gate() so the hosttest owns it. */
     const uint32_t gate = rb_bl_set_gate(cntl, period, lock0);
     if (gate != RB_BL_REFUSE_OK) {
         if (gate == RB_BL_REFUSE_DEAD) { blDeadReads++; }
         blRefuse = gate;
+    }
+    return gate;
+}
+
+bool RBAMDFramebuffer::blSetLevel(uint32_t level)
+{
+    if (!blReady || !blRegs) { return false; }
+
+    uint32_t cntl, period, lock0;
+    if (blGate(&cntl, &period, &lock0) != RB_BL_REFUSE_OK) {
         return false;
     }
 
     const uint32_t want = rb_bl_clamp(level, blFloor);
     const uint32_t count = rb_bl_count_from_level(want, period);
+    blWriteDuty(cntl, lock0, count, want);
+    return true;
+}
 
+/* 3bnd-eb: the sleep path's writer. The same gate and the same store, with the
+ * count given directly: OFF is count 0, which blSetLevel can never produce
+ * (its clamp has a floor), and RESTORE is a saved count, never below the
+ * floor (rb_fbsleep_restore_count). `want` is the level it corresponds to,
+ * recorded in blLastLevel so the readouts stay one history. */
+bool RBAMDFramebuffer::blSleepWrite(uint32_t count, uint32_t want)
+{
+    if (!blReady || !blRegs) { return false; }
+
+    uint32_t cntl, period, lock0;
+    if (blGate(&cntl, &period, &lock0) != RB_BL_REFUSE_OK) {
+        return false;
+    }
+    blWriteDuty(cntl, lock0, count & RB_BL_CNTL_ACTIVE_CNT_MASK, want);
+    return true;
+}
+
+/* The lock / write / unlock / wait / readback sequence, given a gate that has
+ * already passed on these exact cntl and lock0 values. Verbatim from the
+ * 2xs-era blSetLevel body except that the gate moved to blGate(). */
+void RBAMDFramebuffer::blWriteDuty(uint32_t cntl, uint32_t lock0, uint32_t count, uint32_t want)
+{
     /* 2.1 Lock group 1, ignoring the master lock, exactly as Linux does -
      * REG_UPDATE_2(BL_PWM_GRP1_IGNORE_MASTER_LOCK_EN, 1, BL_PWM_GRP1_REG_LOCK, 1).
      * Read-modify-write so the frame-start and readback bits keep whatever
@@ -465,7 +527,65 @@ bool RBAMDFramebuffer::blSetLevel(uint32_t level)
     blLastCount = count;
     blLastLevel = want;
     blSets++;
-    return true;
+}
+
+/* 3bnd-eb: the sleep state machine, called from setAttribute(kIOPowerAttribute)
+ * and setAttributeForConnection(kConnectionPower). Runs on IOGraphics' gated
+ * workloop like blSetLevel, so the same rules hold: no allocation, no logging,
+ * and the only wait is blWriteDuty's bounded spin.
+ *
+ * Counted before anything can decline, so a boot where the events never
+ * arrive reads zero rather than nothing (rule 14). Disarmed, it counts and
+ * does nothing else. */
+void RBAMDFramebuffer::fbslEvent(int ev, uint32_t attr, uint64_t raw)
+{
+    fbslLastAttr  = attr;
+    fbslLastValue = raw;
+    if (ev == RB_FBSLEEP_EV_OFF) {
+        fbslOffCalls++;
+    } else if (ev == RB_FBSLEEP_EV_ON) {
+        fbslOnCalls++;
+    } else {
+        fbslUnknown++;
+    }
+    if (!fbslArmed) {
+        return;
+    }
+    if (ev == RB_FBSLEEP_EV_OFF && fbsl.seen_on == 0u) {
+        fbslIgnored++;
+    }
+
+    const int act = rb_fbsleep_step(&fbsl, ev);
+    if (act == RB_FBSLEEP_ACT_NONE) {
+        return;
+    }
+
+    bool ok = false;
+    if (act == RB_FBSLEEP_ACT_DARKEN) {
+        /* Save what the chip holds NOW, so the restore is the level the user
+         * had, read from the register and not from our own last write. */
+        if (blReady && blRegs) {
+            fbslSavedCount = blRegs[kRbDmuSeg2Bl + RB_BL_DW_CNTL] & RB_BL_CNTL_ACTIVE_CNT_MASK;
+            fbslLastCount  = RB_FBSLEEP_OFF_COUNT;
+            ok = blSleepWrite(RB_FBSLEEP_OFF_COUNT, 0u);
+        }
+        if (ok) { fbslDarkens++; } else { fbslWriteFail++; }
+    } else {
+        /* LIGHTEN. The period is read live; a dead period is a refusal, not
+         * a guess (rule 19: a value we cannot trust is not written). */
+        if (blReady && blRegs) {
+            const uint32_t period = blRegs[kRbDmuSeg2Bl + RB_BL_DW_PERIOD];
+            if (!rb_bl_dead(period)) {
+                const uint32_t rc = rb_fbsleep_restore_count(fbslSavedCount, period);
+                fbslLastCount = rc;
+                if (rc != RB_FBSLEEP_OFF_COUNT) {
+                    ok = blSleepWrite(rc, rb_bl_level_from_pwm(rc, period));
+                }
+            }
+        }
+        if (ok) { fbslLightens++; } else { fbslWriteFail++; }
+    }
+    rb_fbsleep_commit(&fbsl, act, ok ? 1 : 0);
 }
 
 /* 2zi: what the register holds BETWEEN our writes.

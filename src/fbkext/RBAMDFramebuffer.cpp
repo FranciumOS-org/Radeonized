@@ -599,11 +599,34 @@ bool RBAMDFramebuffer::start(IOService *provider)
     dmubInit();
     dmubBlArmed = false;
     blArmed = false;
+    /* 3bnd-eb: the sleep path. Zeroed here, before any power call can arrive,
+     * and published whether or not the feature is armed. */
+    fbslArmed = false;
+    fbsl.seen_on = 0u;
+    fbsl.dark = 0u;
+    fbslSavedCount = 0u;
+    fbslLastCount = 0u;
+    fbslLastAttr = 0u;
+    fbslLastValue = 0u;
+    fbslPowCalls = 0u;
+    fbslConnCalls = 0u;
+    fbslOffCalls = 0u;
+    fbslOnCalls = 0u;
+    fbslUnknown = 0u;
+    fbslIgnored = 0u;
+    fbslDarkens = 0u;
+    fbslLightens = 0u;
+    fbslWriteFail = 0u;
+    fbslWhileDark = 0u;
     blBuiltIn = false;
     blFloor = RB_BL_LEVEL_FLOOR;
     blFloorRefused = 0;
     {
         blArmed = argOn("-rbgpufbbacklight");
+        /* 3bnd-eb: -rbgpufbsleep, default on, disarm -rbgpunofbsleep. Separately
+         * armed from the backlight itself: with it off, the panel is never
+         * darkened, and the events are still counted. */
+        fbslArmed = argOn("-rbgpufbsleep");
         /* 2xy: -rbgpufbbuiltin, the AppleBacklightDisplay match. Deliberately
          * NOT `&& blArmed`: arming the match with the write off is a useful
          * boot - it answers "does AppleBacklightDisplay match on this
@@ -1840,6 +1863,13 @@ IOReturn RBAMDFramebuffer::setAttributeForConnection(IOIndex connectIndex,
     }
     switch (attribute) {
     case kConnectionPower:
+        /* 3bnd-eb: display power for the panel. Before this it was only
+         * acknowledged, so a display sleep never reached the backlight. The
+         * acknowledgement is still returned as before. */
+        fbslConnCalls++;
+        fbslEvent(rb_fbsleep_decode_conn((uint64_t)value),
+                  (uint32_t)kConnectionPower, (uint64_t)value);
+        return kIOReturnSuccess;
     case kConnectionProbe:
         /* Acknowledged; the firmware's modeset is the only one there is. */
         return kIOReturnSuccess;
@@ -1850,6 +1880,20 @@ IOReturn RBAMDFramebuffer::setAttributeForConnection(IOIndex connectIndex,
     case RB_BL_ATTR_BRIGHTNESS:
         if (!blReady) {
             return kIOReturnUnsupported;
+        }
+        /* 3bnd-eb: while the display sleeps, the request is kept, not written.
+         * The level is clamped and converted exactly as blSetLevel would, and
+         * it is what the panel restores to on wake. A period we cannot trust
+         * is refused, the same as blSetLevel's gate. */
+        if (fbslArmed && fbsl.dark) {
+            const uint32_t period = blLivePeriod();
+            if (rb_bl_dead(period)) {
+                blDeadReads++;
+                return kIOReturnNotReady;
+            }
+            fbslSavedCount = rb_fbsleep_count_for_level((uint32_t)value, blFloor, period);
+            fbslWhileDark++;
+            return kIOReturnSuccess;
         }
         return blSetLevel((uint32_t)value) ? kIOReturnSuccess
                                            : kIOReturnNotReady;
@@ -2050,6 +2094,17 @@ IOReturn RBAMDFramebuffer::getAttribute(IOSelect attribute, uintptr_t *value)
 
 IOReturn RBAMDFramebuffer::setAttribute(IOSelect attribute, uintptr_t value)
 {
+    /* 3bnd-eb: the base class's power state change arrives here as
+     * kIOPowerAttribute (IOFramebuffer.h:737: "the subclass should carry out
+     * the power management state change with this attribute"). The panel's
+     * part is done first, then the superclass as always, so the base's own
+     * power bookkeeping still runs for every value. */
+    if (attribute == kIOPowerAttribute) {
+        fbslPowCalls++;
+        fbslEvent(rb_fbsleep_decode_power((uint64_t)value),
+                  (uint32_t)kIOPowerAttribute, (uint64_t)value);
+        return IOFramebuffer::setAttribute(attribute, value);
+    }
     if (attribute == kRBAttrAMDTransaction && amtrArmed) {
         amtrSets++;
         /* 2A0: the transaction clock. t0 is taken before anything that can
