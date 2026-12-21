@@ -76,17 +76,35 @@ static void case_hold_then_ready(void) {
     fresh(&s);
     ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u) == 0u, "first sight: held, not yet ready");
     ck(s.pend_valid == 1u && s.pend_id == 3u && s.held == 1u, "first sight: pending recorded");
-    ck(rb_extflip_tick(&s, 1u) == 1u, "tick with pending and pipe: signal the pipe");
+    ck(rb_extflip_tick(&s, 1u, 1u) == 1u, "tick with pending, pipe and cur active: signal the pipe");
     ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u) == 1u, "after HOLD ticks: ready, complete");
-    ck(s.ready == 1u && s.pend_valid == 0u, "ready: counted, pending cleared");
+    ck(s.ready == 1u && s.pend_valid == 1u, "ready: counted, pending kept until cur_active drops");
+    ck(rb_extflip_tick(&s, 1u, 0u) == 0u, "tick after cur_active drops: no signal");
+    ck(s.pend_valid == 0u && s.vbl_skip == 1u, "tick after cur_active drops: pending cleared and skip counted");
+}
+
+static void case_timeout_race(void) {
+    struct rb_extflip_st s;
+    uint32_t i;
+    fresh(&s);
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 5u) == 0u, "race: first sight held");
+    ck(rb_extflip_tick(&s, 1u, 1u) == 1u, "race: tick 1 signals");
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 5u) == 1u && s.ready == 1u, "race: timeout timer sees ready=1");
+    ck(rb_extflip_tick(&s, 1u, 1u) == 1u && s.vbl_called == 2u,
+       "race: still signals while cur_active remains 1 after ready=1");
+    ck(rb_extflip_tick(&s, 1u, 0u) == 0u && s.pend_valid == 0u,
+       "race: clears pending once completeTransaction clears cur_active");
+    for (i = 0u; i < 200u; i++) rb_extflip_tick(&s, 1u, 0u);
+    ck(s.armed == 1u && s.stall_disarm == 0u && s.vbl_called == 2u,
+       "race: 200 idle ticks never signal or disarm watchdog");
 }
 
 static void case_new_id_restarts(void) {
     struct rb_extflip_st s;
     fresh(&s);
     rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
-    rb_extflip_tick(&s, 1u);
-    rb_extflip_tick(&s, 1u);
+    rb_extflip_tick(&s, 1u, 1u);
+    rb_extflip_tick(&s, 1u, 1u);
     ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 4u) == 0u, "new txn ID: age restarts, not ready");
     ck(s.pend_id == 4u, "new txn ID: pending ID updated");
 }
@@ -95,11 +113,11 @@ static void case_tick_no_pipe(void) {
     struct rb_extflip_st s;
     fresh(&s);
     rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
-    ck(rb_extflip_tick(&s, 0u) == 0u, "tick without pipe pointer: no call");
+    ck(rb_extflip_tick(&s, 0u, 1u) == 0u, "tick without pipe pointer: no call");
     ck(s.vbl_skip == 1u, "tick without pipe pointer: skip counted");
     struct rb_extflip_st idle;
     fresh(&idle);
-    ck(rb_extflip_tick(&idle, 1u) == 0u, "tick with nothing pending: no call");
+    ck(rb_extflip_tick(&idle, 1u, 0u) == 0u, "tick with nothing pending: no call");
 }
 
 static void case_watchdog(void) {
@@ -107,9 +125,9 @@ static void case_watchdog(void) {
     uint32_t i;
     fresh(&s);
     rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
-    for (i = 0u; i < RB_EXTFLIP_STALL; i++) rb_extflip_tick(&s, 1u);
+    for (i = 0u; i < RB_EXTFLIP_STALL; i++) rb_extflip_tick(&s, 1u, 1u);
     ck(s.armed == 1u, "watchdog: pending age at STALL does not yet disarm");
-    rb_extflip_tick(&s, 1u);
+    rb_extflip_tick(&s, 1u, 1u);
     ck(s.armed == 0u && s.why == RB_EXTFLIP_STALLED, "watchdog: pending past STALL disarms");
     ck(s.stall_disarm == 1u && s.note_due == 1u, "watchdog: counted and note requested");
     ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u) == 0u, "after disarm: the override never answers");
@@ -121,9 +139,9 @@ static void case_watchdog_clears_on_completion(void) {
     uint32_t i;
     fresh(&s);
     rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 3u);
-    for (i = 0u; i < 50u; i++) rb_extflip_tick(&s, 1u);
+    for (i = 0u; i < 50u; i++) rb_extflip_tick(&s, 1u, 1u);
     ck(rb_extflip_cmp(&s, 1u, 1u, 1u, 1u, 3u) == 1u, "completion by the original");
-    for (i = 0u; i < 200u; i++) rb_extflip_tick(&s, 1u);
+    for (i = 0u; i < 200u; i++) rb_extflip_tick(&s, 1u, 0u);
     ck(s.armed == 1u && s.stall_disarm == 0u, "watchdog: no pending transaction, no disarm");
 }
 
@@ -172,6 +190,7 @@ int extflip_tests(void) {
     case_orig_done();
     case_not_current();
     case_hold_then_ready();
+    case_timeout_race();
     case_new_id_restarts();
     case_tick_no_pipe();
     case_watchdog();

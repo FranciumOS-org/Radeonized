@@ -78825,3 +78825,45 @@ pipe is tried live by replugging the cable, and a reboot returns to today's stat
 - `rbgpu-pipetry` consumed to `0`; `rbgpu-pipetry-log` shows `a=1/6/...`, `e=1/0/1/1` (`ext_routed=1`, `ext_why=0`, `ext_sig_ok=1`), `fo=0/0`, `fb=1/6` (`fbadopt_probe_calls=1`, `fbadopt_probe_fbs=6`, `fbadopt_probe_why=0`), and `fbadopt_1..4` timestamp ~13 s (well before WindowServer's `Creating FB 1 of 6`).
 - WindowServer creates an `IOAccelDisplayPipeUserClient2` for the MSI (no `0x2002` / `"Unable to find display pipe"`), transactions reach `isTransactionComplete` (`c > 0`, `r > 0`, `v > 0`, `sd = 0`).
 - Note on picture: `extflip` retires transactions (`r > 0`) without itself programming `HUBP1` (`h1` may still stay `0` / white if `-rbgpudalpass` is OFF and DAL does not write `HUBP1` — the readout will prove whether Apple's flip path writes `HUBP1` or whether the next step is feeding the transaction's plane address from `RBFlipRaw` / `executeTransaction` to `HUBP1`).
+
+## 3bnd-fg (2026-12-20): boot 775 readout (`HUBP1` written by Apple's DAL!) + `extflip` signaling fix (`signalTransactionInterrupt`)
+
+**Boot 775 readout (hangcap `/var/tmp/rbgpu-hangcap/20261220-214352-306/`, plugin UUID `1C921226-5C9B-3056-A8A1-2A9D2A87E281`, `rbgpu-pipetry=1`, both screens black after hang, stock recovery boot followed).**
+- Both `3bnd-ff` fixes succeeded:
+  - Early FB adoption succeeded on call 1 (`fbadopt_probe_calls=1`, `fbadopt_probe_fbs=6`, `fbadopt_probe_ret=0`, `fbadopt_probe_why=0`, `fbadopt_1=1050542083` -> `ms=16030`, `cnt=0`, `passed=1`, `ret=1`). WindowServer saw `fb0:1..fb4:5, fb5:0` and opened all 6 FBs (`Created FB 6 of 6`, `GPU: FB: 6 of 6 opened`).
+  - `-rbgpuextflip` routed and armed (`e=1/0/1/1`, `txlog_routed=1`, `txlog_why=0`, `ext_routed=1`, `ext_why=0`, `ext_sig_ok=1`, `fo=0/0`, `diag_used=1657/2048`).
+- **Major milestone:** WindowServer submitted a real 1920x1080 flip on `fbindex=1` (MSI, `RBFlipRaw` slot 1 `+0x594=0x148ff000`), and **Apple's DAL wrote `HUBP1=0x148ff000`** (`h1=148ff000` in `rbgpu-pipetry-log` sample 02, `t=38488`) with **both** `-rbgpudalpass` and the pipe-1 follower OFF.
+- `rbgpu-pipetry-log` progression:
+  - `00`: `n=10 t=22487 g=602 st=6/90/f a=1/6/1/0 e=1/0/1/1 tk=191 c=0 r=0 h=0 d=0 v=0 p=0 sd=0 fo=0/0 p1=0 h1=0 fb=1/6`
+  - `01`: `n=14 t=30488 g=602 st=6/90/f a=1/6/7/1840 e=1/0/1/1 tk=582 c=0 r=0 h=0 d=0 v=0 p=178 sd=0 fo=0/0 p1=1 h1=0 fb=1/6`
+  - `02`: `n=18 t=38488 g=602 st=6/90/f a=1/6/7/1840 e=1/0/1/1 tk=975 c=2 r=1 h=1 d=0 v=15 p=249 sd=0 fo=0/0 p1=1 h1=148ff000 fb=1/6`
+  - `08`: `n=43 t=88496 g=602 st=6/90/f a=1/6/7/1840 e=1/0/1/1 tk=3437 c=2 r=1 h=1 d=0 v=15 p=249 sd=0 fo=0/0 p1=1 h1=148ff000 fb=1/6`
+- Hang signature (`02-dmesg.raw`..`07-dmesg.raw`):
+  - `AMDRadeonAccelerator: IOAccelDisplayPipe (fbindex=1) transaction stamp index 60 time out` (repeating every 1 s)
+  - `[54:0:0]: Timestamp 0x3 on channel 60 DisplayPipe1 is not expired; stamp: 0x0 -> 0x0; HW stamps: read 0x0 -> 0x0, sent 0x0; wait time 5101ms, ret 0xe00002d6`
+  - WindowServer blocked at ~31 s before drawing either screen (`ext_panel` frozen at 249, `RBFBAmtrGets` frozen at 366).
+
+**Root cause of the boot 775 hang (proven, `build/re/AMDRadeonX6000` + `build/re/IOAcceleratorFamily2` 25G342).**
+1. `AMDRadeonX6000_AMDAccelDisplayPipe::enableTransactionInterrupt()` (`0xbdd0ece`) calls `fb->setInterruptState(0x390, 1)`. On `ATY,Belknap@0` (`fbindex=1`) that returns `0` (`%r15b=1`), so it returns without calling `super::enableTransactionInterrupt()` (`0x14bb2634`), leaving `pipe+0x281 == 0`.
+2. `extflip` called `IOAccelDisplayPipe::signalVBLInterrupt(pipe, nullptr)` (`0x14baf886`), which gates its call to `signalTransactionInterrupt` on `pipe+0x281 != 0`. All 15 ticks (`v=15`, `15 * 20 ms = 300 ms`) were complete no-ops.
+3. At +300 ms, `IOAccelDisplayPipe::transaction_timeout_timer_fired` (`0x14bb1e62`) called `isTransactionComplete(txn1)` (`c=2, r=1`). `rb_extflip_cmp()` returned `true` and cleared `pend_valid = 0`. When `isTransactionComplete` returns `true`, `transaction_timeout_timer_fired` returns without calling `completeTransaction()` (`0x14bb2326`).
+4. `txn1` stayed stuck in `pipe+0x248` forever, `AMDAccelDisplayPipe::signalTransactionComplete()` (`0xbdd2030`) never ran, Channel 60 (`DisplayPipe1`) stamp stayed `0x0`, and WindowServer blocked indefinitely (both screens black).
+5. By contrast, `IOAccelDisplayPipe::event_interrupt_gated` (`0x14bb19ff`) unconditionally sets `pipe+0x2a4 = 1`, `setup_workloop` (`0x14bb175d..0x14bb1786`) enables `0xd0(%rbx)` (`transaction_interrupt_gated`), and `AMDAccelDisplayPipe::processTransactionInterrupt` (`0xbdd0e76`) directly tail-calls `IOAccelDisplayPipe::signalTransactionInterrupt(void*)` (`0x14bafd20`), which checks `pipe+0x2a4 != 0` and triggers `0xd0->interruptOccurred(0, 0, 0)` -> `transaction_interrupt_gated` -> `completeTransaction` -> `signalTransactionComplete`.
+
+**Fixes built (hosttested, NOT loaded).**
+1. `src/common/rb_extflip.h`:
+   - `rb_extflip_cmp()`: keeps `s->pend_valid = 1` when returning `1u` after `RB_EXTFLIP_HOLD` ticks, so if `transaction_timeout_timer_fired` races ahead of `transaction_interrupt_gated`, the pacing timer still fires `signalTransactionInterrupt` until `completeTransaction` clears `pipe+0x248`.
+   - `rb_extflip_tick(s, pipe_ok, cur_active)`: accepts `cur_active` (`pipe+0x248 != 0`). Clears `s->pend_valid = 0` and skips signaling/watchdog when `s->pend_valid && !cur_active`.
+2. `src/plugin/kern_start.cpp`:
+   - `rbgpu_extflip_apply_iaf2()` solves `__ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv` instead of `signalVBLInterrupt`.
+   - `rbgpu_extflip_action()` validates `g_ext_pipe` once via `rb_txlog_ptr_ok`, reads `pipe+RB_TXLOG_OFF_PIPE_CUR`, passes `cur_active` to `rb_extflip_tick()`, and calls `g_ext_sigvbl(p, nullptr)` only when `call && p_ok`.
+3. `tools/hosttest/extflip_test.c`: updated all `rb_extflip_tick` calls to 3 args, updated `case_hold_then_ready()`, added `case_timeout_race()`.
+
+**Verified.**
+- `env -u DYLD_INSERT_LIBRARIES make hosttest`: `extflip: ok`, `fbadopt: all checks passed`, `pipetry: ok`, `hosttest: all passed`.
+- Rule 48 break-it sweep on `src/common/rb_extflip.h` (`M1_cmp_clears_pend`, `M2_tick_ignores_cur_inactive`, `M3_tick_clears_pend_when_active`, `M4_watchdog_bypass`): 4/4 caught.
+- `env -u DYLD_INSERT_LIBRARIES make plugin`: built `UUID CDB09271-E3F1-3F81-90D9-8ECDE53594E4` (45 pre-existing warnings, 0 new); `plutil -lint` `OK`; `kmutil libraries -p`: `SystemKernelExtensions=0`, `IOGraphicsFamily=0`; `nm -u`: `OwnUndef_hits=0`.
+
+**Pre-boot predictions (boot 776 after install + `sudo nvram rbgpu-pipetry=1`).**
+- `rbgpu-pipetry` consumed to `0`; `rbgpu-pipetry-log` shows `fb=1/6`, `e=1/0/1/1`, `fo=0/0`, `c > 2`, `r > 1`, `v > 0`, `sd=0`, and `p` advancing continuously past 249.
+- No `Timestamp 0x3 on channel 60 DisplayPipe1 is not expired` hang; desktop comes up on both the internal panel and the MSI, with `h1` updating on Apple's own flips.

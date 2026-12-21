@@ -12590,12 +12590,13 @@ static IOReturn hooked_tx_exec(void *self, void *txn, bool flag) {
  * in src/common/rb_extflip.h (rb_extflip_cmp, rb_extflip_tick, rb_extflip_dial; hosttest
  * extflip_test.c). The hook here only reads pointer-checked fields, decides, and returns.
  * Hook rules (3bnd-af): no lock, no log, no allocation, no publish. The state is plain
- * integers. The pacing thread_call calls IOAccelDisplayPipe::signalVBLInterrupt on the
- * captured pipe while a transaction is pending; the refresh thread publishes and writes
- * the NVRAM note the watchdog asks for. g_ext_pipe is cleared by the pipe's free route. */
+ * integers. The pacing thread_call calls IOAccelDisplayPipe::signalTransactionInterrupt
+ * on the captured pipe while a transaction is live (pipe+0x248 != 0); the refresh thread
+ * publishes and writes the NVRAM note the watchdog asks for. g_ext_pipe is cleared by the
+ * pipe's free route. */
 static rb_extflip_st          g_ext;                       /* read and written without a lock */
 static volatile uintptr_t     g_ext_pipe = 0;              /* last non-panel pipe seen by the hook */
-static void                  (*g_ext_sigvbl)(void *, void *) = nullptr; /* solved in the IOAcceleratorFamily2 apply */
+static void                  (*g_ext_sigvbl)(void *, void *) = nullptr; /* signalTransactionInterrupt, solved in IAF2 apply */
 static uint32_t               g_ext_sig_ok = 0u;                  /* 3bnd-fe: 1 when g_ext_sigvbl solved */
 static thread_call_t          g_ext_call = nullptr;
 typedef void (*t_extfree)(void *self);
@@ -12652,17 +12653,24 @@ static void rbgpu_extflip_start_timer(void) {
     thread_call_enter_delayed(g_ext_call, deadline);
 }
 
-/* The pacing tick (thread context). Calls signalVBLInterrupt on the captured pipe only
- * while a non-panel transaction is pending, so the accelerator re-checks completion. The
- * pipe pointer is re-checked and the tick stops when the watchdog disarms. */
+/* The pacing tick (thread context). Calls signalTransactionInterrupt on the captured pipe
+ * only while a non-panel transaction is pending and pipe+0x248 is still live, so the
+ * accelerator runs transaction_interrupt_gated -> completeTransaction. The pipe pointer
+ * is re-checked and the tick stops when the watchdog disarms. */
 static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1) {
     (void)p0; (void)p1;
-    const uint32_t call = rb_extflip_tick(&g_ext, (g_ext_pipe != 0u && g_ext_sigvbl) ? 1u : 0u);
-    if (call) {
-        const uintptr_t p = g_ext_pipe;
-        if (p != 0u && rb_txlog_ptr_ok(static_cast<uint64_t>(p), RB_FBSTUBS_HEAP_FLOOR))
-            g_ext_sigvbl(reinterpret_cast<void *>(p), nullptr);
+    const uintptr_t p = g_ext_pipe;
+    const uint32_t p_ok = (p != 0u && g_ext_sigvbl &&
+                           rb_txlog_ptr_ok(static_cast<uint64_t>(p), RB_FBSTUBS_HEAP_FLOOR)) ? 1u : 0u;
+    uint32_t cur_active = 0u;
+    if (p_ok) {
+        const uint64_t cur = *reinterpret_cast<const uint64_t *>(
+            reinterpret_cast<const uint8_t *>(p) + RB_TXLOG_OFF_PIPE_CUR);
+        cur_active = (cur != 0u) ? 1u : 0u;
     }
+    const uint32_t call = rb_extflip_tick(&g_ext, p_ok, cur_active);
+    if (call && p_ok)
+        g_ext_sigvbl(reinterpret_cast<void *>(p), nullptr);
     if (!g_ext.armed)
         g_ext_pipe = 0;
     if ((g_ext.tick & 63u) == 0u || g_ext.note_due)
@@ -12671,12 +12679,14 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
         rbgpu_extflip_start_timer();
 }
 
-/* The IOAcceleratorFamily2 side: solve signalVBLInterrupt (one symbol, text-checked).
+/* The IOAcceleratorFamily2 side: solve signalTransactionInterrupt (one symbol, text-checked).
  * 3bnd-fe: IOAcceleratorFamily2 loads before AMDRadeonX6000 (where g_ext.armed is set),
- * so solve unconditionally unless -rbgpuoff or -rbgpustock. Read-only when extflip is off. */
+ * so solve unconditionally unless -rbgpuoff or -rbgpustock. Read-only when extflip is off.
+ * 3bnd-fg: signalTransactionInterrupt gates on pipe+0x2a4 (always set), unlike
+ * signalVBLInterrupt which gates on pipe+0x281 (left 0 on ATY,Belknap). */
 static void rbgpu_extflip_apply_iaf2(KernelPatcher &patcher, size_t id,
                                      mach_vm_address_t address, size_t size) {
-    static const char *const kSig = "__ZN18IOAccelDisplayPipe18signalVBLInterruptEPv";
+    static const char *const kSig = "__ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv";
     if (checkKernelArgument("-rbgpuoff") || checkKernelArgument("-rbgpustock"))
         return;
     const mach_vm_address_t fn = patcher.solveSymbol(id, kSig, address, size);

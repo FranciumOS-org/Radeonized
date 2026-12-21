@@ -19,8 +19,20 @@
  * WHAT IT DOES. For fbIdx != 0 only, while armed, a transaction that is the pipe's current
  * one and is still pending after RB_EXTFLIP_HOLD ticks of our own pacing timer is reported
  * complete. Ticks come from a thread_call (RB_EXTFLIP_TICK_MS). Each tick, while a
- * transaction is pending, calls IOAccelDisplayPipe::signalVBLInterrupt on the pipe so the
- * accelerator re-checks completion. Panel (fbIdx 0) answers are the original's, always.
+ * transaction is pending and pipe+0x248 is still active, calls
+ * IOAccelDisplayPipe::signalTransactionInterrupt(pipe, nullptr) (25G342 0x14bafd20) so the
+ * accelerator re-checks completion on transaction_interrupt_gated -> completeTransaction ->
+ * signalTransactionComplete. (3bnd-fg: signalVBLInterrupt at 0x14baf886 gates on pipe+0x281,
+ * which stays 0 on ATY,Belknap because AMDAccelDisplayPipe::enableTransactionInterrupt at
+ * 0xbdd0ece returns early when setInterruptState(0x390, 1) returns 0; signalTransactionInterrupt
+ * gates on pipe+0x2a4, which event_interrupt_gated at 0x14bb19ff sets unconditionally.)
+ * Panel (fbIdx 0) answers are the original's, always.
+ *
+ * TIMEOUT RACE (3bnd-fg). rb_extflip_cmp leaves pend_valid set when returning 1 so that if
+ * IOAccelDisplayPipe::transaction_timeout_timer_fired (0x14bb1e62) calls isTransactionComplete
+ * before transaction_interrupt_gated (and returns without calling completeTransaction), the
+ * pacing timer still calls signalTransactionInterrupt until completeTransaction clears
+ * pipe+0x248 (observed as cur_active == 0 in rb_extflip_tick).
  *
  * WATCHDOG. A pending transaction older than RB_EXTFLIP_STALL ticks means the re-check
  * stopped. The override then disarms for the boot (armed 0, why STALLED), the original
@@ -147,20 +159,31 @@ static inline uint32_t rb_extflip_cmp(struct rb_extflip_st *s, uint32_t orig, ui
     }
     if (s->tick - s->pend_tick >= RB_EXTFLIP_HOLD) {
         s->ready = rb_extflip_sat(s->ready);
-        s->pend_valid = 0u;
+        /* 3bnd-fg: keep pend_valid set until rb_extflip_tick sees cur_active == 0
+         * (pipe+0x248 cleared by completeTransaction), so transaction_timeout_timer_fired
+         * racing ahead cannot strand the transaction. */
         return 1u;
     }
     s->held = rb_extflip_sat(s->held);
     return 0u;
 }
 
-/* One pacing tick (the thread_call). pipe_ok: the kern side holds a pipe pointer and the
- * signal function. Returns 1 when the kern side must call signalVBLInterrupt on the pipe.
- * The watchdog runs here: a pending transaction older than RB_EXTFLIP_STALL ticks disarms
- * the override for the boot and requests the note. */
-static inline uint32_t rb_extflip_tick(struct rb_extflip_st *s, uint32_t pipe_ok) {
+/* One pacing tick (the thread_call). pipe_ok: the kern side holds a validated pipe pointer
+ * and the signal function. cur_active: pipe+0x248 is non-null (a transaction is live).
+ * Returns 1 when the kern side must call signalTransactionInterrupt on the pipe.
+ * When cur_active drops to 0 after a pending transaction, pend_valid clears cleanly without
+ * signaling an idle pipe or tripping the stall watchdog. The watchdog runs here: a pending
+ * transaction still active past RB_EXTFLIP_STALL ticks disarms the override for the boot
+ * and requests the note. */
+static inline uint32_t rb_extflip_tick(struct rb_extflip_st *s, uint32_t pipe_ok,
+                                       uint32_t cur_active) {
     s->tick++;
     if (!s->armed) return 0u;
+    if (s->pend_valid && !cur_active) {
+        s->pend_valid = 0u;
+        s->vbl_skip = rb_extflip_sat(s->vbl_skip);
+        return 0u;
+    }
     if (s->pend_valid && (s->tick - s->pend_tick) > RB_EXTFLIP_STALL) {
         s->armed = 0u;
         s->why = RB_EXTFLIP_STALLED;
