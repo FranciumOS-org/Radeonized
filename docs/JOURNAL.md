@@ -78728,3 +78728,17 @@ Open risk: macOS may reuse these layer buffers after we point at them (stale lik
   RBGPU_MAX_DIAGS 1664 -> 2048.
 - Next: live on pipe 1 (followdial off), try HUBP1 TILING_CONFIG 0x3b83 SW_MODE on these.
 - Earlier result: 0xf4_00700000 is VRAM heap, not the MSI scanout.
+
+## 3bnd-fb: boot 773, where the MSI desktop is
+
+- MSI is Belknap@0 (1080p60, ARGB2101010). WindowServer holds two 'CoreDisplay Scanout' l10r
+  1920x1080 IOSurfaces for it (vmmap, IDs 0x19/0x1b0); the panel has three BGRA ones.
+- At a 720p/1080p mode change the kernel sees l10r resources, linear, top-down, complete desktop
+  (dumped at 720p; seen on the MSI at 1080p). About 14 s later they are destroyed and none is
+  created again (sr_l10r_n stayed 10) despite YouTube, Mission Control, a wallpaper change.
+- The follower then picks BGRA 1080p layers (icons layer). RBLayers surfaces are window textures.
+- screencapture -D 2 shows the whole MSI desktop correctly, so WindowServer can compose it; by
+  inference it is not presenting frames to it. Hypothesis, untested: no vblank/flip completion
+  for that display.
+- Flip (0x608) is wrong for the l10r desktop (top-down); `followdial flip off` at runtime.
+- 0x700000 (ATY,fb_offset) is not the image (earlier dumps).
