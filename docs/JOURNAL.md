@@ -78791,3 +78791,37 @@ pipe is tried live by replugging the cable, and a reboot returns to today's stat
 
 **Pre-boot predictions (next boot after `sudo nvram rbgpu-pipetry=1`).**
 `nvram rbgpu-pipetry` reads `0` after the boot (consumed before arming). `nvram rbgpu-pipetry-log` advances `n=0,1,2,...` every 2 s with `a=1/...`, `e=1/0/1/1` (`ext_sig_ok=1`), and `fo=0/0`. If the boot stalls or freezes, the last `n=` note pins the exact stage (`g`, `st`, `a`, `e`, `tk`, `c`, `r`, `h`, `d`, `v`, `p1`, `h1`), and a plain restart returns to today's normal boot.
+
+## 3bnd-ff (2026-12-20): boot 774 readout (`rbgpu-pipetry`) + two root causes fixed (`extflip` prologue + early FB adoption)
+
+**Boot 774 live readout (plugin UUID `9A9DE9A5-5A4F-3103-BA60-40C0DFF023C8`, armed, desktop responsive on laptop panel, MSI solid white).**
+- `rbgpu-boot=774`, `armed=1`, `arm_why=0`, `diag_used=1632` (`diag_max=2048`), `rbgpu-safe=0` (sentinel cleared after 180 s).
+- One-shot NVRAM `rbgpu-pipetry` worked as designed: consumed to `0`, `pipetry_on=1`, `pipetry_why=0`, `pipetry_notes=45`, `fo_want=0`, `fo_routed=0`.
+- `rbgpu-pipetry-log`: `b=774 n=44 t=90387 g=602 st=6/90/f a=1/6/7/0 e=0/4/0/1 tk=0 c=0 r=0 h=0 d=0 v=0 p=0 sd=0 fo=0/0 p1=1 h1=0`.
+- AGDC external listing worked (`agdc_ext_on=1`, `agdc_ext_count=6`, `agdc_ext_calls=7`, `agdc_ext_seen=5`, `agdc_ext_overflow=0`).
+- `p1_stage=1`, `p1_src_lo=0` (expected white on MSI: follower OFF, HUBP1 address 0, no flips arrived).
+- Two distinct bugs blocked external flips in boot 774:
+
+**Root cause 1 (proven, `build/re/AMDRadeonX6000` 25G342): `-rbgpuextflip` refused to route (`ext_routed=0`, `ext_why=4`, `ext_sig_ok=1`).**
+- `rbgpu_txlog_apply()` (`src/plugin/kern_start.cpp`) validated every symbol in `names_r[]` — including `kFree` (`__ZN34AMDRadeonX6000_AMDAccelDisplayPipe4freeEv`) — with `rb_txlog_prologue_ok()` (`55 48 89 e5 41`).
+- Disassembly of `AMDRadeonX6000_AMDAccelDisplayPipe::freeEv` (`0xbdd066c`): `55 48 89 e5 53 50 48 89 fb` (`push rbp; mov rbp,rsp; push rbx; push rax; mov rdi,rbx`). Byte 4 is `0x53`, not `0x41`, so `rb_txlog_prologue_ok()` rejected it on every boot (`3bnd-do` and boot 774). `3bnd-fe`'s load-order fix for `IOAcceleratorFamily2` worked (`ext_sig_ok=1`).
+
+**Root cause 2 (proven, `build/re/IOGraphicsFamily`, `IOAcceleratorFamily2`, `AppleGPUWrangler` 25G342): boot-ordering race leaves `framebufferCount == 0` when WindowServer opens `ATY,Belknap@0..4`.**
+- `IOGraphicsAccelerator2::start()` allocates `fDisplayMachine` (`accel+0x378`) and calls `init(accel)` but does NOT call `displayMachine->start(pci)`. The sole caller of `IOAccelDisplayMachine::start(IOPCIDevice*)` (`0x14b72c52`) is `IOGraphicsAccelerator2::requestProbe(1)` (`0x14ba2780`), called only by `IOFramebuffer::probeAccelerator()` (`0x14cf54e2`, called from `IOFramebuffer::open()` at `0x14cfdc17` and `IOFramebuffer::message(0xe0016002)` at `0x14d00348`, sent by `AppleGPUWrangler` at `0x13d399f5`).
+- `IOFramebuffer::probeAccelerator()` (`0x14cf5504..0x14cf5519`) sets bit 2 (`0x04`) of `IOFBController+0x1b3` **before** scanning `IGPU` for an `IOAccelerator`. On boot 774, `ATY,Belknap@0..4` published at `12473 ms`, 268 ms before `AMDRadeonX6000_AMDNavi21GraphicsAccelerator` (`12741 ms`). `AppleGPUWrangler`'s `0xe0016002` ran `probeAccelerator()` early, found no accelerator (`0xe00002f0`), and left bit 2 permanently set on `AmdRadeonControllerNavi21`'s shared `IOFBController`.
+- At `24933..24961 ms`, WindowServer's `Creating FB 1..5 of 6` (`ATY,Belknap@0..4`) skipped `requestProbe(1)` because bit 2 was already set; `getFramebufferCount()` was `0`, so `IOAccelDisplayPipeUserClient2::setPipeIndex` returned `0xe00002c2` (`0x2002`, `"Unable to find display pipe for IOFB service"`). At `24961 ms`, `Creating FB 6 of 6` (`RBAMDFramebuffer`, separate `IOFBController`) finally ran `requestProbe(1)` and adopted all 6 framebuffers (`fbadopt_1..4 = 24961 ms`) — 28 ms too late for `FB 1..5`. (Boots 739/740 adopted early at `12571`/`14548 ms` and created external pipes.)
+
+**Fixes built (hosttested, NOT loaded).**
+1. `src/common/rb_extflip.h` + `src/plugin/kern_start.cpp`: added `rb_extflip_free_prologue_ok()` matching `{ 0x55, 0x48, 0x89, 0xe5, 0x53 }` (`RB_EXTFLIP_FREE_PRO_N = 5`) and used it for `kFree` in `rbgpu_txlog_apply()`. Also tightened `g_ext_sigvbl` to `void (*)(void *, void *)` passing `nullptr` as arg 2 (matching `IOAccelDisplayPipe::signalVBLInterrupt(void *)`; disassembly at `0x14baf886` and `signalTransactionInterrupt` at `0x14bafd20` confirmed `%rsi` unused and lock/interrupt flow safe).
+2. `src/common/rb_fbadopt.h` + `src/plugin/RembrandtGPUPeer.cpp` / `.hpp` + `src/common/rb_pipetry.h`: added pure early-adoption state machine (`rb_fbadopt_probe_arm/init/decide/after`, goal `2`, cap `12`). Armed only when non-stock, `-rbgpudisplaypipe`, and external listing (`-rbgpuagdcext` or `rbgpu-pipetry`) are active; waits until `g_rb_peer_stage & 4` (`powerUpHW` done), `IOGraphicsAccelerator2` + `displayMachine` pass class-size/pointer checks, and BOTH `RBAMDFramebuffer` (preserving panel `IOAccelIndex 0`) and `AMDRadeonX6000_AmdRadeonFramebuffer` exist on `pciDevice`; then calls `acc->requestProbe(1)` from `handlePostRegister()` (with retry in `performRefreshDiag()` before `g_diagLock`) and verifies `fbCount` readback at `dm+0x108`. Idempotent (`found_framebuffer` deduplicates existing FBs). Publishes `fbadopt_probe_{calls,ret,fbs,why}` (4 keys) and appends `fb=<calls>/<fbs>` to `rbgpu-pipetry-log`.
+3. Tests: updated `tools/hosttest/extflip_test.c`, `tools/hosttest/fbadopt_test.c`, `tools/hosttest/pipetry_test.c`.
+
+**Verified.**
+- `env -u DYLD_INSERT_LIBRARIES make hosttest`: `extflip: ok`, `fbadopt: all checks passed`, `pipetry: ok`, `hosttest: all passed`, plus `agdc_lookup_test`, `otg_kernel_test`, `fb_vbl_test` all passed.
+- Rule 48 break-it sweep (12 mutants across `rb_extflip.h`, `rb_fbadopt.h`, `rb_pipetry.h`): 12/12 caught.
+- `env -u DYLD_INSERT_LIBRARIES make plugin`: built `UUID 1C921226-5C9B-3056-A8A1-2A9D2A87E281`; `plutil -lint` `OK`; `kmutil libraries -p`: `SystemKernelExtensions=0`, `IOGraphicsFamily=0`; `nm -u`: `OwnUndef_hits=0`.
+
+**Pre-boot predictions (next boot after install + `sudo nvram rbgpu-pipetry=1`).**
+- `rbgpu-pipetry` consumed to `0`; `rbgpu-pipetry-log` shows `a=1/6/...`, `e=1/0/1/1` (`ext_routed=1`, `ext_why=0`, `ext_sig_ok=1`), `fo=0/0`, `fb=1/6` (`fbadopt_probe_calls=1`, `fbadopt_probe_fbs=6`, `fbadopt_probe_why=0`), and `fbadopt_1..4` timestamp ~13 s (well before WindowServer's `Creating FB 1 of 6`).
+- WindowServer creates an `IOAccelDisplayPipeUserClient2` for the MSI (no `0x2002` / `"Unable to find display pipe"`), transactions reach `isTransactionComplete` (`c > 0`, `r > 0`, `v > 0`, `sd = 0`).
+- Note on picture: `extflip` retires transactions (`r > 0`) without itself programming `HUBP1` (`h1` may still stay `0` / white if `-rbgpudalpass` is OFF and DAL does not write `HUBP1` — the readout will prove whether Apple's flip path writes `HUBP1` or whether the next step is feeding the transaction's plane address from `RBFlipRaw` / `executeTransaction` to `HUBP1`).

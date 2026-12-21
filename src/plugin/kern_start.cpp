@@ -12595,7 +12595,7 @@ static IOReturn hooked_tx_exec(void *self, void *txn, bool flag) {
  * the NVRAM note the watchdog asks for. g_ext_pipe is cleared by the pipe's free route. */
 static rb_extflip_st          g_ext;                       /* read and written without a lock */
 static volatile uintptr_t     g_ext_pipe = 0;              /* last non-panel pipe seen by the hook */
-static void                  (*g_ext_sigvbl)(void *) = nullptr;   /* solved in the IOAcceleratorFamily2 apply */
+static void                  (*g_ext_sigvbl)(void *, void *) = nullptr; /* solved in the IOAcceleratorFamily2 apply */
 static uint32_t               g_ext_sig_ok = 0u;                  /* 3bnd-fe: 1 when g_ext_sigvbl solved */
 static thread_call_t          g_ext_call = nullptr;
 typedef void (*t_extfree)(void *self);
@@ -12661,7 +12661,7 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
     if (call) {
         const uintptr_t p = g_ext_pipe;
         if (p != 0u && rb_txlog_ptr_ok(static_cast<uint64_t>(p), RB_FBSTUBS_HEAP_FLOOR))
-            g_ext_sigvbl(reinterpret_cast<void *>(p));
+            g_ext_sigvbl(reinterpret_cast<void *>(p), nullptr);
     }
     if (!g_ext.armed)
         g_ext_pipe = 0;
@@ -12691,7 +12691,7 @@ static void rbgpu_extflip_apply_iaf2(KernelPatcher &patcher, size_t id,
         rbgpu_diag_set_num("ext_sig_ok", 0);
         return;
     }
-    g_ext_sigvbl = reinterpret_cast<void (*)(void *)>(static_cast<uintptr_t>(fn));
+    g_ext_sigvbl = reinterpret_cast<void (*)(void *, void *)>(static_cast<uintptr_t>(fn));
     g_ext_sig_ok = 1u;
     rbgpu_diag_set_num("ext_sig_ok", 1);
 }
@@ -12845,10 +12845,13 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
         if (!fn) {
             patcher.clearError();
             ok = false;
-        } else if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn)) ||
-                   !rb_txlog_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn)),
-                                         RB_TXLOG_PRO_N)) {
-            ok = false;
+        } else {
+            const uint8_t *pro = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fn));
+            const int pro_ok = (names_r[k] == kFree)
+                ? rb_extflip_free_prologue_ok(pro, RB_EXTFLIP_FREE_PRO_N)
+                : rb_txlog_prologue_ok(pro, RB_TXLOG_PRO_N);
+            if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn)) || !pro_ok)
+                ok = false;
         }
     }
     if (ok && arm) {

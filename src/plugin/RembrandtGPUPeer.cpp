@@ -25,6 +25,7 @@
 #include "rb_pend.h"     /* 3bnd-af: hook-safe diag and log staging */
 #include "rb_authz.h"    /* 3bnd-dz: dial key test, kernel-address scrub */
 #include "rb_pipetry.h"  /* 3bnd-fe: one-shot rbgpu-pipetry */
+#include "rb_fbadopt.h"  /* 3bnd-ff: early framebuffer adoption probe */
 #include "rbgpu_agdc.hpp"
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSCollection.h>
@@ -1001,6 +1002,17 @@ static volatile uint32_t g_rbPipeTryWhy = RB_PIPETRY_UNDECIDED;
 static uint32_t g_rbPipeTrySeq = 0u;
 static thread_call_t g_rbPipeTryCall = nullptr;
 
+/* 3bnd-ff: early framebuffer adoption probe state (pure logic in src/common/rb_fbadopt.h). */
+static struct rb_fbadopt_probe_st g_rbFbAdoptProbe = {};
+static volatile UInt32 g_rbFbAdoptProbeBusy = 0;
+
+static void rbgpu_fbadopt_probe_publish(void) {
+    rbgpu_diag_set_num("fbadopt_probe_calls", g_rbFbAdoptProbe.calls);
+    rbgpu_diag_set_num("fbadopt_probe_ret",   g_rbFbAdoptProbe.last_ret);
+    rbgpu_diag_set_num("fbadopt_probe_fbs",   g_rbFbAdoptProbe.fbs);
+    rbgpu_diag_set_num("fbadopt_probe_why",   g_rbFbAdoptProbe.why);
+}
+
 bool rbgpu_pipetry_active(void) {
     return g_rbPipeTryOn != 0u;
 }
@@ -1024,6 +1036,8 @@ static void rbgpu_pipetry_write_note(void) {
     rbgpu_agdc_pipetry_stats(&snap.agdc_ext_on, &snap.agdc_count,
                              &snap.agdc_cap, &snap.agdc_req);
     rbgpu_pipetry_fill_kern(&snap);
+    snap.fb_probe_calls = g_rbFbAdoptProbe.calls;
+    snap.fb_probe_fbs = g_rbFbAdoptProbe.fbs;
     if (rb_pipetry_format(&snap, s_buf, static_cast<uint32_t>(sizeof(s_buf))) == 0u) {
         rbgpu_diag_set_num("pipetry_fmt_err", 1);
         return;
@@ -1101,6 +1115,15 @@ bool RembrandtGPUPeer::start(IOService *provider) {
 
     rbgpu_sentinel_begin();
     rbgpu_pipetry_begin();
+    {
+        const int arm = rb_fbadopt_probe_arm(
+            rbgpu_stock() ? 1 : 0,
+            rbgpu_arg("-rbgpudisplaypipe") ? 1 : 0,
+            rb_pipetry_agdcext(rbgpu_arg("-rbgpuagdcext") ? 1 : 0,
+                               rbgpu_pipetry_active() ? 1 : 0));
+        rb_fbadopt_probe_init(&g_rbFbAdoptProbe, arm);
+        rbgpu_fbadopt_probe_publish();
+    }
 
     // 3bnd-e: -rbgpudaldmub can stop and restart the display firmware, and a
     // black screen that stays alive past 60 s would otherwise leave the latch
@@ -4287,6 +4310,9 @@ void RembrandtGPUPeer::performRefreshDiag() {
      * case - so this is what eventually publishes it. One successful publish
      * and `atyNameDone` stops the retries; it is not a periodic write. */
     publishAtyName2CB();
+    /* 3bnd-ff: retry early framebuffer adoption if ATY,Belknap or RBAMDFramebuffer
+     * published after handlePostRegister. Single-branch no-op once done or disarmed. */
+    probeEarlyFbAdoption();
 
     /* 3bnd-af: apply the queued diag and log ops (takes g_diagLock itself). */
     rbgpu_pend_drain();
@@ -4680,6 +4706,8 @@ void RembrandtGPUPeer::handlePostRegister() {
         snprintf(buf, sizeof(buf), "s=6 0x1B RETURNED 0x%08X", ret1B);
         rbgpu_nvram_note("rbgpu-prog", buf);
     }
+    /* 3bnd-ff: adopt RBAMDFramebuffer + ATY,Belknap@0..4 before WindowServer opens FB 1..5. */
+    probeEarlyFbAdoption();
 }
 
 /* 3bnd-dz: the dial gate. Every key this setter takes is RB-prefixed (src/common/rb_authz.h).
@@ -5174,6 +5202,105 @@ static volatile uint32_t g_rbgpuAxSeq;
 // these are OSObjects, so the kernel's own base is the right one.
 static bool rbgpu_ax_plausible(const void *p) {
     return reinterpret_cast<uintptr_t>(p) >= 0xffffff8000000000ULL;
+}
+
+static bool rbgpu_has_class_on_pci(IOPCIDevice *pci, const char *clsName) {
+    if (!pci || !clsName) return false;
+    OSDictionary *m = IOService::serviceMatching(clsName);
+    if (!m) return false;
+    OSIterator *it = IOService::getMatchingServices(m);
+    m->release();
+    if (!it) return false;
+    bool found = false;
+    while (OSObject *obj = it->getNextObject()) {
+        IOService *s = OSDynamicCast(IOService, obj);
+        if (!s) continue;
+        IOService *p = s->getProvider();
+        for (unsigned hop = 0; p && hop < 8; hop++) {
+            if (p == pci) { found = true; break; }
+            p = p->getProvider();
+        }
+        if (found) break;
+    }
+    it->release();
+    return found;
+}
+
+/* 3bnd-ff: call accelerator->requestProbe(1) (IOGraphicsAccelerator2::requestProbe at
+ * 25G342 0x14ba2780) once both RBAMDFramebuffer and ATY,Belknap exist on pciDevice,
+ * so IOAccelDisplayMachine::start() adopts all framebuffers before WindowServer opens
+ * FB 1..5. Runs on postRegisterCall / refreshDiagCall only (never inside a hook). */
+void RembrandtGPUPeer::probeEarlyFbAdoption() {
+    if (!g_rbFbAdoptProbe.armed || g_rbFbAdoptProbe.done || !pciDevice ||
+        (g_rb_peer_stage & 4u) == 0u) {
+        return;
+    }
+    if (!OSCompareAndSwap(0, 1, &g_rbFbAdoptProbeBusy)) {
+        return;
+    }
+    struct RbBusyGuard { volatile UInt32 *p; ~RbBusyGuard() { *p = 0; } } busyGuard{&g_rbFbAdoptProbeBusy};
+
+    static const char *const kAccelClasses[2] = {
+        "IOGraphicsAccelerator2",
+        "AMDRadeonX6000_AMDNavi21GraphicsAccelerator",
+    };
+    IOService *acc = nullptr;
+    for (unsigned c = 0; c < 2 && !acc; c++) {
+        OSDictionary *m = IOService::serviceMatching(kAccelClasses[c]);
+        if (!m) continue;
+        OSIterator *it = IOService::getMatchingServices(m);
+        m->release();
+        if (!it) continue;
+        while (OSObject *obj = it->getNextObject()) {
+            IOService *s = OSDynamicCast(IOService, obj);
+            if (s && s->getProvider() == pciDevice) {
+                s->retain();
+                acc = s;
+                break;
+            }
+        }
+        it->release();
+    }
+    struct RbAccRef { IOService *p; ~RbAccRef() { if (p) p->release(); } } accRef{acc};
+
+    int accelOk = 0;
+    int dmOk = 0;
+    uint32_t fbBefore = 0u;
+    const uint8_t *dmBytes = nullptr;
+    if (acc) {
+        const OSMetaClass *mc = acc->getMetaClass();
+        const unsigned sz = mc ? static_cast<unsigned>(mc->getClassSize()) : 0u;
+        if (sz >= RB_AX_MIN_SIZE) {
+            accelOk = 1;
+            const uint8_t *a = reinterpret_cast<const uint8_t *>(acc);
+            IOService *dm = *reinterpret_cast<IOService *const *>(a + RB_AX_MACHINE_OFF);
+            if (rbgpu_ax_plausible(dm)) {
+                const OSMetaClass *dmc = dm->getMetaClass();
+                const unsigned dsz = dmc ? static_cast<unsigned>(dmc->getClassSize()) : 0u;
+                if (dsz >= RB_DM_MIN_SIZE) {
+                    dmOk = 1;
+                    dmBytes = reinterpret_cast<const uint8_t *>(dm);
+                    fbBefore = *reinterpret_cast<const uint32_t *>(dmBytes + RB_DM_COUNT_OFF);
+                }
+            }
+        }
+    }
+
+    int panelPresent = 0;
+    int extPresent = 0;
+    if (accelOk && dmOk && fbBefore < RB_FBADOPT_PROBE_GOAL) {
+        panelPresent = rbgpu_has_class_on_pci(pciDevice, "RBAMDFramebuffer") ? 1 : 0;
+        extPresent = rbgpu_has_class_on_pci(pciDevice, "AMDRadeonX6000_AmdRadeonFramebuffer") ? 1 : 0;
+    }
+
+    if (rb_fbadopt_probe_decide(&g_rbFbAdoptProbe, accelOk, dmOk, fbBefore, panelPresent, extPresent)) {
+        const IOReturn kr = acc->requestProbe(1);
+        const uint32_t fbAfter = *reinterpret_cast<const uint32_t *>(dmBytes + RB_DM_COUNT_OFF);
+        rb_fbadopt_probe_after(&g_rbFbAdoptProbe, static_cast<uint32_t>(kr), fbAfter);
+        rbgpu_log("3bnd-ff: early requestProbe(1) ret=0x%08x fbs %u -> %u (call %u, why %u)",
+                  kr, fbBefore, fbAfter, g_rbFbAdoptProbe.calls, g_rbFbAdoptProbe.why);
+    }
+    rbgpu_fbadopt_probe_publish();
 }
 
 static void rbgpu_ax_action(thread_call_param_t p0, thread_call_param_t) {

@@ -127,6 +127,8 @@ private:
     uint32_t         atyNameDone{0};
     uint32_t         atyNameTries{0};
     void publishAtyName2CB();
+    /* 3bnd-ff: early framebuffer adoption via accelerator->requestProbe(1). */
+    void probeEarlyFbAdoption();
 
     void handlePostRegister();
     void performRefreshDiag();

@@ -86,6 +86,8 @@ static void case_format(void) {
     s.fo_routed = 0u;
     s.p1_stage = 1u;
     s.hubp1_lo = 0xcae4000u;
+    s.fb_probe_calls = 1u;
+    s.fb_probe_fbs = 6u;
 
     ck(rb_pipetry_format(NULL, buf, (uint32_t)sizeof(buf)) == 0u, "NULL snap refused");
     ck(rb_pipetry_format(&s, NULL, 64u) == 0u, "NULL buf refused");
@@ -96,7 +98,7 @@ static void case_format(void) {
 
     len = rb_pipetry_format(&s, buf, (uint32_t)sizeof(buf));
     const char *want =
-        "n=3 t=6123 g=155 st=2/9/f a=1/6/4/2 e=1/0/1/1 tk=12 c=5 r=2 h=3 d=1 v=4 p=7 sd=0 fo=0/0 p1=1 h1=cae4000";
+        "n=3 t=6123 g=155 st=2/9/f a=1/6/4/2 e=1/0/1/1 tk=12 c=5 r=2 h=3 d=1 v=4 p=7 sd=0 fo=0/0 p1=1 h1=cae4000 fb=1/6";
     ck(len == (uint32_t)strlen(want), "exact formatted length");
     ck(strcmp(buf, want) == 0, "exact formatted string");
 

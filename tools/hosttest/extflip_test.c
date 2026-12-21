@@ -144,9 +144,28 @@ static void case_dial(void) {
     ck(rb_extflip_dial(&w, 1u) == 1u && w.armed == 0u, "dial 1: refused after the watchdog disarm");
 }
 
+static void case_free_prologue(void) {
+    static const uint8_t good[RB_EXTFLIP_FREE_PRO_N] = { 0x55u, 0x48u, 0x89u, 0xe5u, 0x53u };
+    static const uint8_t txlog_pro[RB_EXTFLIP_FREE_PRO_N] = { 0x55u, 0x48u, 0x89u, 0xe5u, 0x41u };
+    uint32_t i;
+    ck(rb_extflip_free_prologue_ok(good, RB_EXTFLIP_FREE_PRO_N) == 1, "free prologue: exact 25G342 bytes pass");
+    ck(rb_extflip_free_prologue_ok(good, 8u) == 1, "free prologue: longer buffer passes");
+    ck(rb_extflip_free_prologue_ok(NULL, RB_EXTFLIP_FREE_PRO_N) == 0, "free prologue: NULL refused");
+    ck(rb_extflip_free_prologue_ok(good, RB_EXTFLIP_FREE_PRO_N - 1u) == 0, "free prologue: short length refused");
+    ck(rb_extflip_free_prologue_ok(txlog_pro, RB_EXTFLIP_FREE_PRO_N) == 0, "free prologue: 0x41 txlog prologue refused");
+    for (i = 0u; i < RB_EXTFLIP_FREE_PRO_N; i++) {
+        uint8_t bad[RB_EXTFLIP_FREE_PRO_N];
+        uint32_t j;
+        for (j = 0u; j < RB_EXTFLIP_FREE_PRO_N; j++) bad[j] = good[j];
+        bad[i] ^= 0x01u;
+        ck(rb_extflip_free_prologue_ok(bad, RB_EXTFLIP_FREE_PRO_N) == 0, "free prologue: single byte flip refused");
+    }
+}
+
 int extflip_tests(void) {
     const int before = fails;
     case_arm();
+    case_free_prologue();
     case_disarmed_is_orig();
     case_panel();
     case_unreadable();

@@ -42,6 +42,27 @@
 #define RB_EXTFLIP_STALL       100u    /* pending ticks with no re-check: watchdog disarms (2 s) */
 #define RB_EXTFLIP_PANEL       0u      /* framebufferIndex of the panel pipe: never answered here */
 #define RB_EXTFLIP_FBIX_NONE   0xffffffffu
+#define RB_EXTFLIP_FREE_PRO_N  5u      /* 3bnd-ff: AMDAccelDisplayPipe::free prologue length */
+
+/* 3bnd-ff: prologue check for AMDRadeonX6000_AMDAccelDisplayPipe::freeEv (25G342 0xbdd066c):
+ *   55             pushq %rbp
+ *   48 89 e5       movq  %rsp, %rbp
+ *   53             pushq %rbx
+ *   50             pushq %rax
+ *   48 89 fb       movq  %rdi, %rbx
+ * Byte 4 is 0x53 (push rbx), not 0x41 (REX.B) like submit/perform/execute/isTransactionComplete,
+ * so reusing rb_txlog_prologue_ok() always refused the route (boot 774: ext_routed=0, ext_why=4). */
+static inline int rb_extflip_free_prologue_ok(const uint8_t *p, uint32_t n) {
+    static const uint8_t want[RB_EXTFLIP_FREE_PRO_N] = { 0x55u, 0x48u, 0x89u, 0xe5u, 0x53u };
+    uint32_t i;
+    if (p == 0 || n < RB_EXTFLIP_FREE_PRO_N)
+        return 0;
+    for (i = 0u; i < RB_EXTFLIP_FREE_PRO_N; i++) {
+        if (p[i] != want[i])
+            return 0;
+    }
+    return 1;
+}
 
 enum rb_extflip_why {
     RB_EXTFLIP_OK       = 0,
