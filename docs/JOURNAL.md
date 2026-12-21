@@ -78910,3 +78910,20 @@ pipe is tried live by replugging the cable, and a reboot returns to today's stat
 
 **Pre-boot predictions (boot 777+ after install + `sudo nvram rbgpu-pipetry=1`).**
 - `rbgpu-pipetry` consumed to `0`; `rbgpu-pipetry-log` shows `fb=1/6`, `e=1/0/1/1`, `pr=1/<seen>/<deq>/<busy>` with `<seen> > 0` and `<deq> > 0`, `d > 0` (native `isTransactionComplete` returning `true`), `c > 2`, `p` advancing continuously, `sd=0`, and `h1` updating on Apple's own flips without `Timestamp 0x3` `stamp: 0x1 -> 0x1`.
+
+**Boot 777 readout (2026-12-20, plugin `711C0049-D19C-3DEF-80BC-773559D33556`, commit `056d04f4`) — WORKING.**
+- User reports: desktop is up and working with no lines!
+- `rbgpu-pipetry` auto-consumed to `0`; `rbgpu-safe` is `1` (held by `-rbgpudaldmub` sentinel).
+- `rbgpu-pipetry-log`: `b=777 n=44 t=96928 g=602 st=6/90/f a=1/6/7/2400 e=1/0/1/1 tk=3588 c=2223 r=0 h=1115 d=1108 v=1102 p=7005 sd=0 fo=0/0 p1=1 h1=1453a000 fb=1/6 pr=1/1108/1108/0`
+- Live `RBGPUDiag` (all predictions met with zero fake overrides):
+  - `ext_armed=1`, `ext_why=0`, `ext_routed=1`, `ext_sig_ok=1`, `ext_stall=0`, `ext_notcur=0`
+  - `ext_ready=0` (ZERO synthetic overrides needed!)
+  - `ext_calls=6076`, `ext_held=3045`, `ext_done=3031` (native `isTransactionComplete` returning `true`)
+  - `ext_pres_routed=1`, `ext_pres_why=0`, `ext_pres_seen=3031`, `ext_pres_deq=3031`, `ext_pres_busy=0`, `ext_pres_zero=0`
+  - `ext_vbl=3020`, `ext_panel=14875`
+  - `si_seq=3027`, `si_p0_calls=3027`, `si_bad=0`
+  - `p1_stage=1`, `p1_uflow=0`, `p1_mism=0`, `p1_lost=0`, `p1_refuse=0`, `h1=1453a000`
+  - `fo_want=0`, `fo_routed=0` (follower OFF), `-rbgpudalpass` OFF
+  - `fbadopt_probe_calls=1`, `fbadopt_probe_fbs=6`, `fbadopt_probe_why=0`, `fbadopt_probe_ret=0`
+- Zero `DisplayPipe1` / `transaction stamp index 60` timeouts in the last 3 minutes of kernel log.
+- Note: `rbgpu-pipetry` is one-shot (now `0`), so the next reboot will revert unless boot-args (`-rbgpuagdcext -rbgpuextflip`) are made permanent or `rbgpu-pipetry=1` is re-armed.
