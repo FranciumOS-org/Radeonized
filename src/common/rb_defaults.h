@@ -377,8 +377,8 @@ static const char *const rb_board_on_tokens[] = {
     "-rbgpudallinkset", "-rbgpudallinkpref", "-rbgpudigfe",
     "-rbgpumodeallow", "-rbgpudalnopipe0", "-rbgpudaldprefclk",
     "-rbgpudalfields", "-rbgpudalnovsc", "-rbgpudalpg",
-    /* pipe 1 and the follower that carries the external picture */
-    "-rbgpupipe1", "-rbgpufollow",
+    /* pipe 1 and Apple's display-pipe flip path (3bnd-fi: agdcext + extflip on, follower off) */
+    "-rbgpupipe1", "-rbgpuagdcext", "-rbgpuextflip",
 };
 #define RB_BOARD_ON_COUNT \
     (sizeof(rb_board_on_tokens) / sizeof(rb_board_on_tokens[0]))

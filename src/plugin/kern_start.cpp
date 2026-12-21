@@ -12870,7 +12870,7 @@ static void rbgpu_extflip_apply_x6000fb(KernelPatcher &patcher, size_t id,
         "__ZTV29AMDRadeonX6000_AmdFbPresenter";
 
     const int ptOn = rbgpu_pipetry_active() ? 1 : 0;
-    const int extFlag = rb_pipetry_extflip(checkKernelArgument("-rbgpuextflip") ? 1 : 0, ptOn);
+    const int extFlag = rb_pipetry_extflip(rbgpu_arg("-rbgpuextflip") ? 1 : 0, ptOn);
     const int agdcExtFlag = rb_pipetry_agdcext(rbgpu_arg("-rbgpuagdcext") ? 1 : 0, ptOn);
     const uint32_t armWhy = rb_extflip_arm(extFlag,
                                            rbgpu_stock() ? 1 : 0,
@@ -13033,7 +13033,7 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
                                         rbgpu_stock() ? 1 : 0);
     /* 3bnd-dm: -rbgpuextflip needs this route's accelerator path and pipe 1 too. */
     const int ptOn = rbgpu_pipetry_active() ? 1 : 0;
-    const int extFlag = rb_pipetry_extflip(checkKernelArgument("-rbgpuextflip") ? 1 : 0, ptOn);
+    const int extFlag = rb_pipetry_extflip(rbgpu_arg("-rbgpuextflip") ? 1 : 0, ptOn);
     const int agdcExtFlag = rb_pipetry_agdcext(rbgpu_arg("-rbgpuagdcext") ? 1 : 0, ptOn);
     const uint32_t extwhy = rb_extflip_arm(extFlag,
                                            rbgpu_stock() ? 1 : 0,

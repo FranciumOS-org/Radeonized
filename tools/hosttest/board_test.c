@@ -54,8 +54,11 @@ int board_tests(void)
     }
 
     /* the table: the working set, minus the diagnostics, pinned by count */
-    CHECK(RB_BOARD_ON_COUNT == 29,
-          "the board table holds the 29 working-set tokens (3bnd-ed)");
+    CHECK(RB_BOARD_ON_COUNT == 30,
+          "the board table holds the 30 working-set tokens (3bnd-fi)");
+    CHECK(rb_board_default_on("-rbgpuagdcext") && rb_board_default_on("-rbgpuextflip") &&
+          !rb_board_default_on("-rbgpufollow"),
+          "3bnd-fi: agdcext and extflip are board defaults; follower stays opt-in");
     CHECK(!rb_board_default_on("-rbgpudalpoke") && !rb_board_default_on("-rbgputxlog") &&
           !rb_board_default_on("-rbgpuphyregs"),
           "the diagnostics -rbgpudalpoke, -rbgputxlog, -rbgpuphyregs stay opt-in");
@@ -130,6 +133,10 @@ int board_tests(void)
           "-rbgpudalfb is disarmed by -rbgpunodalfb");
     CHECK(rb_off_token("-rbgpudal", off, sizeof(off)) && !strcmp(off, "-rbgpunodal"),
           "-rbgpudal is disarmed by -rbgpunodal");
+    CHECK(rb_off_token("-rbgpuagdcext", off, sizeof(off)) && !strcmp(off, "-rbgpunoagdcext"),
+          "-rbgpuagdcext is disarmed by -rbgpunoagdcext");
+    CHECK(rb_off_token("-rbgpuextflip", off, sizeof(off)) && !strcmp(off, "-rbgpunoextflip"),
+          "-rbgpuextflip is disarmed by -rbgpunoextflip");
 
     /* applies: the four ways the board default is refused, and the one way it is not */
     CHECK(rb_board_applies("-rbgpudal", 1, 0, 0, 1) == 1,

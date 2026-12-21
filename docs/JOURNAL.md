@@ -78927,3 +78927,32 @@ pipe is tried live by replugging the cable, and a reboot returns to today's stat
   - `fbadopt_probe_calls=1`, `fbadopt_probe_fbs=6`, `fbadopt_probe_why=0`, `fbadopt_probe_ret=0`
 - Zero `DisplayPipe1` / `transaction stamp index 60` timeouts in the last 3 minutes of kernel log.
 - Note: `rbgpu-pipetry` is one-shot (now `0`), so the next reboot will revert unless boot-args (`-rbgpuagdcext -rbgpuextflip`) are made permanent or `rbgpu-pipetry=1` is re-armed.
+
+## 3bnd-fi (2026-12-20): MSI confirmed 60 Hz clean + promote `pipetry` setup to board defaults
+
+**User confirmation on Boot 777 (installed plugin UUID `711C0049-D19C-3DEF-80BC-773559D33556`, commit `056d04f4`).**
+- MSI external monitor works at **60 Hz** with **no lines, no artifacts, and good color**.
+- Exact `boot-args` on Boot 777 (no `-rbgpuagdcext`, `-rbgpuextflip`, or `-rbgpudalpass` in boot-args; armed via one-shot `rbgpu-pipetry=1`):
+  `-v keepsyms=1 -vi2c-force-polling -lilubetaall amfi_get_out_of_my_way=0x1 amfi=0x80 alcid=66 -nvoff -wegnoegpu wdt=-1 -amfipassbeta msgbuf=1048576 -s0ixnogpureset -s0ixd3 -btleadv -itlawdlcoexprobe -itlawdliface -itlawdlnativeup -itlawdlcoexrx -itlawdlcoextx -itlawdlcoexmulti -itlawdlcoexdata -itlawdlmitx -itlawdlelicit -itlawdlcaps -itlawdlsvcmerge -itlawdlawsync itlawdlintcoal=4 -itlawdlcoexbatx -itlawdlcoexpeerpause -itlawdlcoexbatrace itlawdltxqueue=4096 -broadtekdbg -broadtekrw xhcipoke=10 darkwake=0 -s0ixdbg -rbgpu1080 -rbgpudalpoke -rbgpudbgptr -rbgpuflipprobe`
+
+**Changes made (built & hosttested, NOT yet installed — display logic unchanged).**
+1. `src/common/rb_defaults.h`:
+   - In `rb_board_on_tokens[]` (ASUS TUF A15 FA507NU, `1002:1681` sub `1043:14c3`): **removed** `"-rbgpufollow"` (follower is now OFF by default; opt-in via `-rbgpufollow`), **added** `"-rbgpuagdcext"` and `"-rbgpuextflip"` (both ON by default).
+   - `RB_BOARD_ON_COUNT` is now `30`.
+2. `src/plugin/kern_start.cpp`:
+   - Changed `checkKernelArgument("-rbgpuextflip")` to `rbgpu_arg("-rbgpuextflip")` in both `rbgpu_extflip_apply_x6000fb()` and `rbgpu_txlog_apply()` so `-rbgpuextflip` honors the board default, per-feature disarm, master disarm, and sentinel auto-recovery.
+3. `tools/hosttest/board_test.c`:
+   - Updated pinned count `29 -> 30`.
+   - Added explicit assertions that `-rbgpuagdcext` and `-rbgpuextflip` are board defaults, `-rbgpufollow` is NOT a board default, and derived negatives are `-rbgpunoagdcext` and `-rbgpunoextflip`.
+
+**Disarm & auto-recovery preserved.**
+- Per-feature disarms: `-rbgpunoagdcext`, `-rbgpunoextflip` (auto-derived by `rb_off_token`, collision-checked by `board_test.c`).
+- Master disarm (whole board table): `-rbgpunoboard`.
+- Stock / off: `-rbgpustock` or `-rbgpuoff`.
+- Auto-recovery on failed boot: unchanged. `rbgpu-safe` sentinel latch sets `rbgpu_stock() = 1`, which forces `rb_board_applies() = 0` so `agdcext`, `extflip`, `pipe1`, and DAL defaults all disarm automatically on the next boot.
+- `rbgpu-pipetry` remains available as an optional one-shot diagnostic logger.
+
+**Plugin UUIDs & verification.**
+- Currently installed in EFI (running Boot 777): `711C0049-D19C-3DEF-80BC-773559D33556`.
+- Newly built `build/out/RembrandtGPU.kext` (has `3bnd-fi` defaults, NOT installed yet): `E12DF041-D3AE-3190-9B44-95BE3D59F075`.
+- `env -u DYLD_INSERT_LIBRARIES make plugin` (includes `hosttest`): passed (`board_test`, `extflip: ok`, `pipetry: ok`, `hosttest: all passed`; 45 pre-existing warnings, 0 new); `plutil -lint` `OK`; `nm -u`: `OwnUndef_hits=0`; `kmutil libraries -p`: `kmutil_rc=0`.
