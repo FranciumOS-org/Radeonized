@@ -64,6 +64,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_pipe1.h"
 #include "rb_surfres.h"  /* 3bnd-dj: -rbgpupipe1, RBSurfRes (IOSurface resource record) */
 #include "rb_extflip.h" /* 3bnd-dm: -rbgpuextflip, completion for the external pipes */
+#include "rb_pipetry.h" /* 3bnd-fe: one-shot rbgpu-pipetry */
 #include "rb_follow.h"  /* 3bnd-dr: -rbgpufollow, HUBP1 follows the newest external buffer */
 #include "rb_layers.h"  /* 3bnd-ey: -rbgpupipe1, RBLayers (every IOSurface size, read only) */
 #include "rb_surfsizes.h"  /* 3bnd-en: 1080p reject classes, RBSurfSizes table (diagnostics only) */
@@ -12595,6 +12596,7 @@ static IOReturn hooked_tx_exec(void *self, void *txn, bool flag) {
 static rb_extflip_st          g_ext;                       /* read and written without a lock */
 static volatile uintptr_t     g_ext_pipe = 0;              /* last non-panel pipe seen by the hook */
 static void                  (*g_ext_sigvbl)(void *) = nullptr;   /* solved in the IOAcceleratorFamily2 apply */
+static uint32_t               g_ext_sig_ok = 0u;                  /* 3bnd-fe: 1 when g_ext_sigvbl solved */
 static thread_call_t          g_ext_call = nullptr;
 typedef void (*t_extfree)(void *self);
 static t_extfree              orig_pipe_free_ext = nullptr;
@@ -12669,23 +12671,28 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
         rbgpu_extflip_start_timer();
 }
 
-/* The IOAcceleratorFamily2 side: solve signalVBLInterrupt (one symbol, text-checked). */
+/* The IOAcceleratorFamily2 side: solve signalVBLInterrupt (one symbol, text-checked).
+ * 3bnd-fe: IOAcceleratorFamily2 loads before AMDRadeonX6000 (where g_ext.armed is set),
+ * so solve unconditionally unless -rbgpuoff or -rbgpustock. Read-only when extflip is off. */
 static void rbgpu_extflip_apply_iaf2(KernelPatcher &patcher, size_t id,
                                      mach_vm_address_t address, size_t size) {
     static const char *const kSig = "__ZN18IOAccelDisplayPipe18signalVBLInterruptEPv";
-    if (!g_ext.armed)
+    if (checkKernelArgument("-rbgpuoff") || checkKernelArgument("-rbgpustock"))
         return;
     const mach_vm_address_t fn = patcher.solveSymbol(id, kSig, address, size);
     if (!fn) {
         patcher.clearError();
+        g_ext_sig_ok = 0u;
         rbgpu_diag_set_num("ext_sig_ok", 0);
         return;
     }
     if (!rb_dalbind_text_ok(static_cast<uint64_t>(fn))) {
+        g_ext_sig_ok = 0u;
         rbgpu_diag_set_num("ext_sig_ok", 0);
         return;
     }
     g_ext_sigvbl = reinterpret_cast<void (*)(void *)>(static_cast<uintptr_t>(fn));
+    g_ext_sig_ok = 1u;
     rbgpu_diag_set_num("ext_sig_ok", 1);
 }
 
@@ -12799,9 +12806,12 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
     const uint32_t arm = rb_txlog_armed(checkKernelArgument("-rbgputxlog") ? 1 : 0,
                                         rbgpu_stock() ? 1 : 0);
     /* 3bnd-dm: -rbgpuextflip needs this route's accelerator path and pipe 1 too. */
-    const uint32_t extwhy = rb_extflip_arm(checkKernelArgument("-rbgpuextflip") ? 1 : 0,
+    const int ptOn = rbgpu_pipetry_active() ? 1 : 0;
+    const int extFlag = rb_pipetry_extflip(checkKernelArgument("-rbgpuextflip") ? 1 : 0, ptOn);
+    const int agdcExtFlag = rb_pipetry_agdcext(rbgpu_arg("-rbgpuagdcext") ? 1 : 0, ptOn);
+    const uint32_t extwhy = rb_extflip_arm(extFlag,
                                            rbgpu_stock() ? 1 : 0,
-                                           checkKernelArgument("-rbgpuagdcext") ? 1 : 0,
+                                           agdcExtFlag,
                                            rbgpu_arg("-rbgpupipe1") ? 1 : 0);
     const int ext = (extwhy == RB_EXTFLIP_OK) ? 1 : 0;
     rb_txlog_init(&g_tx, arm, 0u, arm ? RB_TXLOG_WHY_REFUSED : RB_TXLOG_WHY_DISARMED);
@@ -13545,6 +13555,9 @@ __attribute__((noinline))
 static void rbgpu_follow_apply_x6000(KernelPatcher &patcher, size_t id,
                                      mach_vm_address_t address, size_t size) {
     static const char *const kName = "__ZN31AMDRadeonX6000_AMDAccelResource8completeEv";
+    g_fo_want = static_cast<uint32_t>(rb_pipetry_follow(g_fo_want ? 1 : 0,
+                                                        rbgpu_pipetry_active() ? 1 : 0));
+    rbgpu_diag_set_num("fo_want", g_fo_want);
     g_fo_routed = 0u;
     if (!g_fo_want) {
         g_fo_boot_why = RB_FO_W_DISARMED;
@@ -16755,6 +16768,28 @@ static void rbgpu_follow_diag(void) {
     rbgpu_diag_set_num("fo_routed",  g_fo_routed);
 }
 
+static uint32_t g_p1_last_hubp1_lo = 0u; /* 3bnd-fe: cached on refresh thread for pipetry */
+void rbgpu_pipetry_fill_kern(struct rb_pipetry_snap *s) {
+    if (!s) return;
+    s->ms         = rbgpu_uptime_ms32();
+    s->ext_armed  = g_ext.armed;
+    s->ext_why    = g_ext.why;
+    s->ext_routed = g_ext.routed;
+    s->ext_sig_ok = g_ext_sig_ok;
+    s->ext_tick   = g_ext.tick;
+    s->ext_calls  = g_ext.calls;
+    s->ext_ready  = g_ext.ready;
+    s->ext_held   = g_ext.held;
+    s->ext_done   = g_ext.done_orig;
+    s->ext_vbl    = g_ext.vbl_called;
+    s->ext_panel  = g_ext.panel_skip;
+    s->ext_stall  = g_ext.stall_disarm;
+    s->fo_want    = g_fo_want;
+    s->fo_routed  = g_fo_routed;
+    s->p1_stage   = g_pipe1_stage;
+    s->hubp1_lo   = g_p1_last_hubp1_lo;
+}
+
 static uint32_t rbgpu_p1_rd(uint32_t dw) {
     return orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
 }
@@ -16896,6 +16931,7 @@ void rbgpu_pipe1_refresh(void) {
         in.hubp1_vp    = rbgpu_p1_rd(RB_P1_HUBP1_VP);
         in.hubp1_pitch = rbgpu_p1_rd(RB_P1_HUBP1_PITCH);
         in.det1   = rbgpu_p1_rd(RB_P1_DET1);
+        g_p1_last_hubp1_lo = rbgpu_p1_rd(RB_P1_HUBP1_LO);
         hubp1_cntl = rbgpu_p1_rd(RB_P1_HUBP1_CNTL);   /* 3bnd-dy: read only */
     }
     g.hact = 0u; g.vact = 0u; g.viewport = 0u; g.pitch_m1 = 0u; g.measured = 0u;
@@ -16944,6 +16980,8 @@ void rbgpu_pipe1_refresh(void) {
     /* 3bnd-ey / 3bnd-ez: RBLayers resolve, every refresh once routed (read only, no register). */
     if (g_sr_armed)
         rbgpu_layers_resolve();
+    if (rbgpu_pipetry_active())
+        g_fo_want = 0u;
     if (g_fo_want)
         g_fo_why = (why != RB_P1_OK || g_pipe1_stage == 3u) ? RB_FO_W_NOPIPE : g_fo_why;
     if (why != RB_P1_OK || g_pipe1_stage == 3u) {

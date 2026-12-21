@@ -6,6 +6,7 @@
 #include "RembrandtGPUPeer.hpp"
 #include "rb_agdc.h"
 #include "rb_agdc_ext.h"   /* 3bnd-cq: -rbgpuagdcext capability list (pure) */
+#include "rb_pipetry.h"    /* 3bnd-fe: one-shot rbgpu-pipetry */
 #include "rb_otg.h"
 #include "rb_wrangler.h"   /* 3bnd-ck: AppleGPUWrangler reply recorder (pure logic) */
 #include <Headers/kern_util.hpp>
@@ -70,6 +71,12 @@ volatile UInt32 extBusy;
 rb_agdc_fb_t extList[RB_AGDC_EXT_MAX];
 unsigned extN;
 volatile UInt32 extListed;   // 1 + extN; the 0x711 index check reads it
+volatile uint32_t agdcCapCalls;
+volatile uint32_t agdcExtReq;
+volatile uint32_t agdcExtOnPub;
+static inline bool extActive() {
+    return rb_pipetry_agdcext(extMode ? 1 : 0, rbgpu_pipetry_active() ? 1 : 0) != 0;
+}
 // 2rx: run() may now be entered from THREE places (the wrangler notification,
 // rbgpu_agdc_load and the framebuffer hook) where the restored tree had one
 // live site, because `work` used to be NULL at load time. thread_call_enter on
@@ -395,7 +402,7 @@ IOReturn vendor(void *,unsigned attr,unsigned long *,unsigned long inSize,
     rbgpu_diag_set_num("agdc_vendor_in",inSize);
     rbgpu_diag_set_num("agdc_vendor_out",outSize ? *outSize : 0);
     if (attr==1) rbgpu_diag_inc("agdc_vendor_calls");
-    if (attr==0x980) rbgpu_diag_inc("agdc_cap_calls");
+    if (attr==0x980) { agdcCapCalls++; rbgpu_diag_inc("agdc_cap_calls"); }
     if (attr==0x921) rbgpu_diag_inc("agdc_link_calls");
     if (attr==0x711) {
         rbgpu_diag_inc("agdc_extcap_calls");
@@ -434,20 +441,23 @@ IOReturn vendor(void *,unsigned attr,unsigned long *,unsigned long inSize,
     // still converts these before copying anything to userspace.
     // 3bnd-cq: -rbgpuagdcext lists the whole GPU in 0x980 and accepts a 0x711
     // index that names a listed entry. Default: the panel alone, index 0 only.
-    const int result=(extMode && attr==0x980)
+    const bool extOn=extActive();
+    if (extOn && !agdcExtOnPub) { agdcExtOnPub=1u; rbgpu_diag_set_num("agdc_ext_on",1); }
+    const int result=(extOn && attr==0x980)
         ? extCapReply(out,outSize)
         : rb_agdc_reply_n(attr,inSize,out,outSize,
               reinterpret_cast<uint64_t>(pci),reinterpret_cast<uint64_t>(framebuffer),v2,
-              extMode ? static_cast<unsigned>(extListed) : 1u);
+              extOn ? static_cast<unsigned>(extListed) : 1u);
     if (attr==0x921) rbgpu_diag_set_num("agdc_link_result",
                                         static_cast<uint64_t>(result));
     if (attr==0x711) {
         rbgpu_diag_set_num("agdc_extcap_result",static_cast<uint64_t>(result));
         // 3bnd-cq: which non-zero index was asked for, and whether it was
         // answered. Index 0 is the panel and is not counted here.
-        if (extMode && out && outSize && *outSize>=1) {
+        if (extOn && out && outSize && *outSize>=1) {
             const uint8_t k=reinterpret_cast<const uint8_t *>(out)[0];
             if (k) {
+                agdcExtReq++;
                 rbgpu_diag_inc("agdc_ext_req");
                 rbgpu_diag_set_num("agdc_ext_last_fb",k);
                 rbgpu_diag_set_num("agdc_ext_last_ok",result==0 ? 1u : 0u);
@@ -1013,7 +1023,7 @@ void rbgpu_agdc_load(KernelPatcher &p,size_t id,mach_vm_address_t base,size_t si
     // panel alone, byte for byte what the boots before it booted.
     extMode=rbgpu_arg("-rbgpuagdcext");
     extListed=1;
-    if (extMode) rbgpu_diag_set_num("agdc_ext_on",1);
+    if (extActive()) { agdcExtOnPub=1u; rbgpu_diag_set_num("agdc_ext_on",1); }
     if (!early) {
         // 2rz: the pre-2rx shape, which is the one boot 163 booted clean. The
         // framebuffer hook is then the ONLY trigger, so the publish lands
@@ -1109,4 +1119,12 @@ void rbgpu_agdc_framebuffer(IOService *fb) {
     // The worker is allocated at kext-load time now; if AGDC never loaded there
     // is nothing to enter and agdc_wait_load already says so.
     if (work && !finished) thread_call_enter(work);
+}
+
+void rbgpu_agdc_pipetry_stats(uint32_t *extOn, uint32_t *listed,
+                              uint32_t *capCalls, uint32_t *extReq) {
+    if (extOn)    *extOn    = extActive() ? 1u : 0u;
+    if (listed)   *listed   = static_cast<uint32_t>(extListed);
+    if (capCalls) *capCalls = static_cast<uint32_t>(agdcCapCalls);
+    if (extReq)   *extReq   = static_cast<uint32_t>(agdcExtReq);
 }

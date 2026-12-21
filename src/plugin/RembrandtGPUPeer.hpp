@@ -62,6 +62,9 @@ bool rbgpu_dmub_hold_wanted(void);
 bool rbgpu_dmubfw_hold_wanted(void);   /* 3bnd-h: -rbgpudmubfw armed and not stock */
 
 bool rbgpu_nvram_consume_oneshot(const char *var, uint32_t *why);
+// 3bnd-fe: one-shot NVRAM rbgpu-pipetry state (read-only accessors).
+bool rbgpu_pipetry_active(void);
+uint32_t rbgpu_pipetry_why(void);
 // 2ey: an independent 250 ms NVRAM heartbeat (`nvram rbgpu-beat`), so the
 // gate trail can be told apart from a machine that died under it.
 void rbgpu_heartbeat_start(void);

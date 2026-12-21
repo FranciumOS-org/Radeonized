@@ -78770,3 +78770,24 @@ INFERENCE: no pipe -> no flips -> the follower has to guess the buffer. The pipe
 (3bnd-dd stalls: transaction 1 never completes).
 NEXT (not built, needs user's ok): runtime dials for the agdc external listing and external completion, so the
 pipe is tried live by replugging the cable, and a reboot returns to today's state.
+
+## 3bnd-fe (2026-12-20): one-shot NVRAM `rbgpu-pipetry` (`agdcext` + `extflip`, follower OFF, 2 s NVRAM progress notes)
+
+**Built, hosttested, NOT loaded.**
+- `src/common/rb_pipetry.h`: pure freestanding decision and note formatter (`rb_pipetry_decide`, `rb_pipetry_agdcext`, `rb_pipetry_extflip`, `rb_pipetry_follow`, `rb_pipetry_note_budget`, `rb_pipetry_format`). Fails closed on any non-zero `os_why` or stock boot. `RB_PIPETRY_PERIOD_MS = 2000u`, `RB_PIPETRY_MAX_NOTES = 45u` (note #0 at arm, then 1..44 every 2 s, ~90 s cap).
+- `src/plugin/RembrandtGPUPeer.cpp` / `.hpp`: `rbgpu_pipetry_begin()` runs immediately after `rbgpu_sentinel_begin()` in `RembrandtGPUPeer::start()`, consumes `rbgpu-pipetry` by overwrite (`"0"` + `IONVRAM-FORCESYNCNOW-PROPERTY` + read-back via `rbgpu_nvram_consume_oneshot`), does NOT call `rbgpu_sentinel_hold`, writes note #0 to `rbgpu-pipetry-log` synchronously, and schedules the 2 s `thread_call_t` timer. Exports `rbgpu_pipetry_active()` / `rbgpu_pipetry_why()`. Moved `g_rbgpuLastGate` definition above `rbgpu_pipetry_write_note`.
+- `src/plugin/rbgpu_agdc.cpp` / `.hpp`: `extActive()` checks `rb_pipetry_agdcext(extMode, rbgpu_pipetry_active())` dynamically in `vendor()` (so `rbgpu_agdc_load()` running before `RembrandtGPUPeer::start()` cannot miss the one-shot). Exports lock-free `rbgpu_agdc_pipetry_stats()`.
+- `src/plugin/kern_start.cpp`:
+  - **Load-order fix in `rbgpu_extflip_apply_iaf2()`:** `IOAcceleratorFamily2` loads before `AMDRadeonX6000` (where `g_ext.armed` is set), so `if (!g_ext.armed) return;` prevented `IOAccelDisplayPipe::signalVBLInterrupt` from ever being solved (`g_ext_sigvbl` stayed NULL). Now solved unconditionally unless `-rbgpuoff` / `-rbgpustock`, tracked in `g_ext_sig_ok`.
+  - `rbgpu_txlog_apply()` uses `rb_pipetry_extflip()` and `rb_pipetry_agdcext()` when calling `rb_extflip_arm()`.
+  - `rbgpu_follow_apply_x6000()` and `rbgpu_pipe1_refresh()` apply `rb_pipetry_follow()` so the pipe-1 follower is forced OFF while `rbgpu-pipetry` is active (even though `-rbgpufollow` is default-on for this board).
+  - Caches `g_p1_last_hubp1_lo` on the refresh thread and exports lock-free `rbgpu_pipetry_fill_kern()`. `-rbgpudalpass` remains OFF.
+- `tools/hosttest/pipetry_test.c` (registered in `Makefile` and `tools/hosttest/hosttest.c`): covers decide fail-closed table, full 2x2 gate truth tables, budget cap, and exact/overflow formatting bounds.
+
+**Verified.**
+- `env -u DYLD_INSERT_LIBRARIES make hosttest`: `pipetry: ok`, `hosttest: all passed`, `agdc_lookup_test`, `otg_kernel_test`, `fb_vbl_test` passed.
+- Rule 48 break-it sweep on `src/common/rb_pipetry.h` (`M1_stock_bypass`, `M2_fail_open`, `M3_follow_not_off`, `M4_budget_ignored`, `M5_overflow_drop`): 5/5 failed; restored and re-verified `pipetry: ok`.
+- `env -u DYLD_INSERT_LIBRARIES make plugin`: built `UUID 9A9DE9A5-5A4F-3103-BA60-40C0DFF023C8`; `plutil -lint` `OK`; `IOGraphicsFamily_hits=0`; `kmutil libraries -p`: `SysKC_hits=0`; `nm -u`: `OwnUndef_hits=0`.
+
+**Pre-boot predictions (next boot after `sudo nvram rbgpu-pipetry=1`).**
+`nvram rbgpu-pipetry` reads `0` after the boot (consumed before arming). `nvram rbgpu-pipetry-log` advances `n=0,1,2,...` every 2 s with `a=1/...`, `e=1/0/1/1` (`ext_sig_ok=1`), and `fo=0/0`. If the boot stalls or freezes, the last `n=` note pins the exact stage (`g`, `st`, `a`, `e`, `tk`, `c`, `r`, `h`, `d`, `v`, `p1`, `h1`), and a plain restart returns to today's normal boot.

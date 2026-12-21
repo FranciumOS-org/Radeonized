@@ -103,6 +103,7 @@ int sws_tests(void);           /* 3bnd-dx */
 int surfrec_tests(void);      /* 3bnd-dh */
 int surfres_tests(void);     /* 3bnd-dj */
 int extflip_tests(void);     /* 3bnd-dm */
+int pipetry_tests(void);     /* 3bnd-fe */
 int follow_tests(void);      /* 3bnd-dr */
 int layers_tests(void);      /* 3bnd-ey */
 int dpstream_tests(void);    /* 3bnd-dt */
@@ -1021,6 +1022,7 @@ int main(int argc, char **argv)
     failures += surfrec_tests();      /* 3bnd-dh */
     failures += surfres_tests();      /* 3bnd-dj */
     failures += extflip_tests();      /* 3bnd-dm */
+    failures += pipetry_tests();      /* 3bnd-fe */
     failures += follow_tests();       /* 3bnd-dr */
     failures += layers_tests();       /* 3bnd-ey */
     failures += dpstream_tests();     /* 3bnd-dt */

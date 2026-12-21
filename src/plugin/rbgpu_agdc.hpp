@@ -10,6 +10,8 @@ void rbgpu_wrangler_publish(void);
 void rbgpu_wrangler_diag(void);
 void rbgpu_agdc_load(KernelPatcher &, size_t, mach_vm_address_t, size_t);
 void rbgpu_agdc_framebuffer(IOService *);
+// 3bnd-fe: lock-free AGDC counters for rbgpu-pipetry-log.
+void rbgpu_agdc_pipetry_stats(uint32_t *extOn, uint32_t *listed, uint32_t *capCalls, uint32_t *extReq);
 
 // 2rd: the real boot-link timing for attribute 0x921. AGDCLinkConfig_t embeds
 // the PUBLIC IODetailedTimingInformationV2, which is exactly what

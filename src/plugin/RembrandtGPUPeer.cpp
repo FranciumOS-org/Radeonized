@@ -24,6 +24,8 @@
 #include "rb_gpuname.h"  /* 2CA: RB_GPUNAME_MAX for the handover buffer */
 #include "rb_pend.h"     /* 3bnd-af: hook-safe diag and log staging */
 #include "rb_authz.h"    /* 3bnd-dz: dial key test, kernel-address scrub */
+#include "rb_pipetry.h"  /* 3bnd-fe: one-shot rbgpu-pipetry */
+#include "rbgpu_agdc.hpp"
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSCollection.h>
 #include <kern/task.h>
@@ -31,6 +33,7 @@
 #include <libkern/OSAtomic.h>   /* 3bnd-af: OSBitOrAtomic, OSBitAndAtomic */
 extern void rbgpu_pub_run(void);   /* 3bnd-af: kern_start.cpp, refresh thread */
 extern void rbgpu_pipe1_refresh(void);   /* 3bnd-dh: kern_start.cpp, -rbgpupipe1, refresh thread */
+extern void rbgpu_pipetry_fill_kern(struct rb_pipetry_snap *s); /* 3bnd-fe: kern_start.cpp */
 
 // 2xx: the one-time migration off the pre-2xw consume-by-overwrite values.
 // Defined with the rest of the arming gate, far below; called from start()
@@ -992,6 +995,84 @@ static bool rbgpu_recovery_boot(void) {
     return cached == 1;
 }
 
+static volatile uint32_t g_rbgpuLastGate = 0;
+static volatile uint32_t g_rbPipeTryOn = 0u;
+static volatile uint32_t g_rbPipeTryWhy = RB_PIPETRY_UNDECIDED;
+static uint32_t g_rbPipeTrySeq = 0u;
+static thread_call_t g_rbPipeTryCall = nullptr;
+
+bool rbgpu_pipetry_active(void) {
+    return g_rbPipeTryOn != 0u;
+}
+
+uint32_t rbgpu_pipetry_why(void) {
+    return g_rbPipeTryWhy;
+}
+
+__attribute__((noinline))
+static void rbgpu_pipetry_write_note(void) {
+    static char s_buf[300];
+    if (!rb_pipetry_note_budget(g_rbPipeTrySeq)) {
+        return;
+    }
+    struct rb_pipetry_snap snap = {};
+    snap.seq = g_rbPipeTrySeq;
+    snap.gate = g_rbgpuLastGate;
+    snap.stage = g_rb_prog_stage;
+    snap.step = g_rb_step;
+    snap.peer_stage = g_rb_peer_stage;
+    rbgpu_agdc_pipetry_stats(&snap.agdc_ext_on, &snap.agdc_count,
+                             &snap.agdc_cap, &snap.agdc_req);
+    rbgpu_pipetry_fill_kern(&snap);
+    if (rb_pipetry_format(&snap, s_buf, static_cast<uint32_t>(sizeof(s_buf))) == 0u) {
+        rbgpu_diag_set_num("pipetry_fmt_err", 1);
+        return;
+    }
+    rbgpu_nvram_note(RB_PIPETRY_LOG_VAR, s_buf);
+    g_rbPipeTrySeq++;
+    rbgpu_diag_set_num("pipetry_notes", g_rbPipeTrySeq);
+}
+
+static void rbgpu_pipetry_action(thread_call_param_t, thread_call_param_t) {
+    rbgpu_pipetry_write_note();
+    if (g_rbPipeTryOn && g_rbPipeTryCall && rb_pipetry_note_budget(g_rbPipeTrySeq)) {
+        uint64_t deadline = 0;
+        clock_interval_to_deadline(RB_PIPETRY_PERIOD_MS, kMillisecondScale, &deadline);
+        thread_call_enter_delayed(g_rbPipeTryCall, deadline);
+    }
+}
+
+__attribute__((noinline))
+static void rbgpu_pipetry_begin(void) {
+    if (rbgpu_stock()) {
+        g_rbPipeTryWhy = rb_pipetry_decide(1, 0, 0u);
+        g_rbPipeTryOn = 0u;
+    } else {
+        uint32_t osWhy = 0u;
+        const bool consumed = rbgpu_nvram_consume_oneshot(RB_PIPETRY_VAR, &osWhy);
+        g_rbPipeTryWhy = rb_pipetry_decide(0, consumed ? 1 : 0, osWhy);
+        g_rbPipeTryOn = (g_rbPipeTryWhy == RB_PIPETRY_ON) ? 1u : 0u;
+    }
+    rbgpu_diag_set_num("pipetry_on", g_rbPipeTryOn);
+    rbgpu_diag_set_num("pipetry_why", g_rbPipeTryWhy);
+    rbgpu_diag_set_num("pipetry_notes", 0);
+    if (!g_rbPipeTryOn) {
+        rbgpu_log("3bnd-fe: rbgpu-pipetry not armed (why %u)", g_rbPipeTryWhy);
+        return;
+    }
+    rbgpu_log("3bnd-fe: rbgpu-pipetry ARMED for this boot only (agdcext + extflip, follow OFF)");
+    rbgpu_pipetry_write_note();
+    g_rbPipeTryCall = thread_call_allocate(rbgpu_pipetry_action, nullptr);
+    if (!g_rbPipeTryCall) {
+        rbgpu_diag_set_num("pipetry_timer_err", 1);
+        rbgpu_log("3bnd-fe: rbgpu-pipetry thread_call_allocate FAILED");
+        return;
+    }
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(RB_PIPETRY_PERIOD_MS, kMillisecondScale, &deadline);
+    thread_call_enter_delayed(g_rbPipeTryCall, deadline);
+}
+
 bool RembrandtGPUPeer::start(IOService *provider) {
     if (checkKernelArgument("-rbgpuoff")) {
         rbgpu_log("Peer: disabled by -rbgpuoff; aborting start");
@@ -1019,6 +1100,7 @@ bool RembrandtGPUPeer::start(IOService *provider) {
     rbgpu_gen_migrate();
 
     rbgpu_sentinel_begin();
+    rbgpu_pipetry_begin();
 
     // 3bnd-e: -rbgpudaldmub can stop and restart the display firmware, and a
     // black screen that stays alive past 60 s would otherwise leave the latch
@@ -2286,7 +2368,6 @@ static IORegistryEntry *g_rbgpuOptions = nullptr;
 //   beat absent / frozen       the whole machine stopped, and the gate the
 //                              trail ends at is incidental
 static volatile UInt32  g_rbgpuNvramBusy = 0;
-static volatile uint32_t g_rbgpuLastGate = 0;
 static thread_call_t     g_rbgpuBeatCall = nullptr;
 static volatile bool     g_rbgpuBeatOn   = false;
 static uint32_t          g_rbgpuBeatN    = 0;
