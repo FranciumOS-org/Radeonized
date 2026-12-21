@@ -78742,3 +78742,15 @@ Open risk: macOS may reuse these layer buffers after we point at them (stale lik
   for that display.
 - Flip (0x608) is wrong for the l10r desktop (top-down); `followdial flip off` at runtime.
 - 0x700000 (ATY,fb_offset) is not the image (earlier dumps).
+
+## 3bnd-fc: does the MSI get a vblank? (boot 773, live)
+
+- OTG1_GLOBAL_SYNC_STATUS 0x104104 (all INT_EN 0). Wrote 0x104125 (VSTARTUP/VUPDATE INT_EN):
+  read 0x10432d, so both INT_STATUS bits set; restored 0x104104. The DCN raises the IRQ.
+- DTrace 8 s across that write: no AMDRadeonX6000Framebuffer *VBlank*/*nterrupt* entry. No positive
+  control for those probes (the panel is not on Apple's framebuffer). handleVBL: panel only.
+- Accel pipe trace: transactions and VBL enable on the panel's pipe only; the MSI pipe asked for
+  nothing. No pipe timeout in this boot's log.
+- CVDisplayLink on the MSI ticks 60/s (software or hardware not established). So "WindowServer
+  waits for the MSI's vblank" is NOT established. Next: trace WindowServer (pid probes, read-only)
+  while something animates on the MSI, to see where its frames go.
