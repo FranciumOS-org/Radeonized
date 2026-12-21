@@ -78754,3 +78754,19 @@ Open risk: macOS may reuse these layer buffers after we point at them (stale lik
 - CVDisplayLink on the MSI ticks 60/s (software or hardware not established). So "WindowServer
   waits for the MSI's vblank" is NOT established. Next: trace WindowServer (pid probes, read-only)
   while something animates on the MSI, to see where its frames go.
+
+## 3bnd-fd [external-display][pipe]: the MSI has NO display pipe in WindowServer this boot (boot 773, live, read-only)
+
+MEASURED:
+- WindowServer logs for every MSI frame: CoreDisplay::DisplayPipeForService "Unable to find display pipe for
+  IOFB service / regID ... 0x1000005bb" (= ATY,Belknap@0, IOAccelIndex 1). DTrace: the MSI's CoreDisplay::Display
+  Present runs at the animation rate (two alternating surfaces) and never reaches DisplayPipe::Commit; the panel's does.
+- CoreDisplay creates DisplayPipe objects in CGXMappedDisplayStart from IOPresentmentGetMap (GPU wrangler association
+  map: {IOAccelerator, IOFramebuffer}), and also in the CoreDisplay::Framebuffer constructor path (hotplug; not traced).
+- HUBP1 = 0xcae4000 BGRA8 1920, unchanged across a screencapture; fo_l10r_gone = sr_l10r_n = 10, fo_why 7/5.
+  The follower points at memory no longer holding the MSI image. User saw the desktop there for a moment
+  during their own screenshot (buffer reuse, INFERENCE).
+INFERENCE: no pipe -> no flips -> the follower has to guess the buffer. The pipe is what -rbgpuagdcext adds
+(3bnd-dd stalls: transaction 1 never completes).
+NEXT (not built, needs user's ok): runtime dials for the agdc external listing and external completion, so the
+pipe is tried live by replugging the cable, and a reboot returns to today's state.
