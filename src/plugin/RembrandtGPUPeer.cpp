@@ -94,7 +94,8 @@ OSDefineMetaClassAndStructors(RembrandtGPUPeer, IOService)
 // of this table: it is a fixed key list (kRbgpuNvramKeys) read by name, so a
 // larger table does not change what it writes. The 512-byte note is unaffected.
 // 3bnd-eq (2026-12-20): raised to 1664 for the sixteen l10r ring keys (fo_l10r*).
-#define RBGPU_MAX_DIAGS 1664
+// 3bnd-fa: 1664 filled with the ly_* keys, so poke_seq was dropped and rbpoke got no reply.
+#define RBGPU_MAX_DIAGS 2048
 #define RBGPU_BUF_SIZE  4096
 
 struct LogEntry {

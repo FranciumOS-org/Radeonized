@@ -78717,3 +78717,14 @@ Design (UNVERIFIED parts marked). Pipe 1 today = HUBP1 -> DPP1 -> MPCC1 (TOP_SEL
 4. Tree order / which MPCC the OPP mux names (top or bottom of the tree): UNVERIFIED, no Linux dcn30_mpc.c in the repo; read it before writing (rule 46) or sweep live with MPC_OUT1_MUX.
 5. Every new dword goes into rb_pipe1_dws allowlist + hosttest; pipe-1 registers only, never pipe 0 (CLAUDE.md). Flip-time updates, no timers.
 Open risk: macOS may reuse these layer buffers after we point at them (stale like the earlier mirror); each layer needs its own update trigger from the IOSurface hooks.
+
+## 3bnd-fa: boot 772, layer addresses resolve; they look GPU-tiled
+
+- RBLayers (B057BA26) resolved 12/32. Dumps: 0xf4_1498d000 (1080p BGRA) is the panel's
+  composited desktop, linear and upright. 0xf4_127f3000 / 15bf0000 / 19a32000 / 06549000
+  look tiled: the pattern repeats every 128 px (64 KB blocks at 32bpp). 127f3000 has the
+  wallpaper's colours. Which display each belongs to is not established.
+- rbpoke got no reply: diag_used = diag_max = 1664, so poke_seq was dropped (rule 14).
+  RBGPU_MAX_DIAGS 1664 -> 2048.
+- Next: live on pipe 1 (followdial off), try HUBP1 TILING_CONFIG 0x3b83 SW_MODE on these.
+- Earlier result: 0xf4_00700000 is VRAM heap, not the MSI scanout.
