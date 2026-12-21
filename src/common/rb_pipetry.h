@@ -84,6 +84,10 @@ struct rb_pipetry_snap {
     uint32_t hubp1_lo;
     uint32_t fb_probe_calls;
     uint32_t fb_probe_fbs;
+    uint32_t ext_pres_routed;
+    uint32_t ext_pres_seen;
+    uint32_t ext_pres_deq;
+    uint32_t ext_pres_busy;
 };
 
 static inline int rb_pt_putc(char *buf, uint32_t cap, uint32_t *pos, char c) {
@@ -166,7 +170,11 @@ static inline uint32_t rb_pipetry_format(const struct rb_pipetry_snap *s,
         !rb_pt_puts(buf, cap, &p, " p1=")    || !rb_pt_putu(buf, cap, &p, s->p1_stage)    ||
         !rb_pt_puts(buf, cap, &p, " h1=")    || !rb_pt_putx(buf, cap, &p, s->hubp1_lo)    ||
         !rb_pt_puts(buf, cap, &p, " fb=")    || !rb_pt_putu(buf, cap, &p, s->fb_probe_calls) ||
-        !rb_pt_putc(buf, cap, &p, '/')       || !rb_pt_putu(buf, cap, &p, s->fb_probe_fbs)) {
+        !rb_pt_putc(buf, cap, &p, '/')       || !rb_pt_putu(buf, cap, &p, s->fb_probe_fbs) ||
+        !rb_pt_puts(buf, cap, &p, " pr=")    || !rb_pt_putu(buf, cap, &p, s->ext_pres_routed) ||
+        !rb_pt_putc(buf, cap, &p, '/')       || !rb_pt_putu(buf, cap, &p, s->ext_pres_seen) ||
+        !rb_pt_putc(buf, cap, &p, '/')       || !rb_pt_putu(buf, cap, &p, s->ext_pres_deq) ||
+        !rb_pt_putc(buf, cap, &p, '/')       || !rb_pt_putu(buf, cap, &p, s->ext_pres_busy)) {
         buf[0] = '\0';
         return 0u;
     }

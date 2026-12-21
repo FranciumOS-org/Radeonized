@@ -12602,6 +12602,60 @@ static thread_call_t          g_ext_call = nullptr;
 typedef void (*t_extfree)(void *self);
 static t_extfree              orig_pipe_free_ext = nullptr;
 
+/* 3bnd-fh: AmdFbPresenter capture + paced dequeueAllTransactions() pump.
+ * Only AMDRadeonX6000_AmdRadeonFramebuffer (ATY,Belknap@0..4, external) owns an
+ * AmdFbPresenter; RBAMDFramebuffer (internal panel) never touches this path.
+ * Hooks obey 3bnd-af (no lock, no log, no alloc, no setProperty). */
+typedef IOReturn (*t_extpres_handle)(void *self, void *txn);
+typedef void     (*t_extpres_free)(void *self);
+typedef bool     (*t_extpres_lock)(void *self, uint32_t timeout_ms);
+typedef uint64_t (*t_extpres_deq)(void *self);
+typedef void     (*t_extpres_unlock)(void *self);
+static volatile uintptr_t     g_ext_pres[RB_EXTFLIP_PRES_SLOTS] = { 0u, 0u, 0u, 0u };
+static uint64_t               g_ext_pres_vptr = 0u;
+static uint32_t               g_ext_pres_routed = 0u;
+static uint32_t               g_ext_pres_why = RB_EXTFLIP_PRES_DISARMED;
+static t_extpres_handle       orig_pres_handle = nullptr;
+static t_extpres_free         orig_pres_free = nullptr;
+static t_extpres_lock         g_ext_pres_lock = nullptr;
+static t_extpres_deq          g_ext_pres_deq = nullptr;
+static t_extpres_unlock       g_ext_pres_unlock = nullptr;
+
+static IOReturn hooked_pres_handle(void *self, void *txn) {
+    const IOReturn ret = orig_pres_handle(self, txn);
+    if (ret == kIOReturnSuccess && g_ext_pres_vptr != 0u) {
+        const uint64_t pp = reinterpret_cast<uint64_t>(self);
+        if (rb_txlog_ptr_ok(pp, RB_FBSTUBS_HEAP_FLOOR) && (pp & 7u) == 0u &&
+            *reinterpret_cast<const uint64_t *>(self) == g_ext_pres_vptr) {
+            bool found = false;
+            int empty = -1;
+            for (uint32_t i = 0u; i < RB_EXTFLIP_PRES_SLOTS; i++) {
+                const uintptr_t cur = g_ext_pres[i];
+                if (cur == static_cast<uintptr_t>(pp)) {
+                    found = true;
+                    break;
+                }
+                if (cur == 0u && empty < 0)
+                    empty = static_cast<int>(i);
+            }
+            if (!found && empty >= 0)
+                g_ext_pres[empty] = static_cast<uintptr_t>(pp);
+            rb_extflip_pres_note(&g_ext, 0u);
+        }
+    }
+    return ret;
+}
+
+static void hooked_pres_free(void *self) {
+    const uintptr_t pp = reinterpret_cast<uintptr_t>(self);
+    for (uint32_t i = 0u; i < RB_EXTFLIP_PRES_SLOTS; i++) {
+        if (g_ext_pres[i] == pp)
+            g_ext_pres[i] = 0u;
+    }
+    if (orig_pres_free)
+        orig_pres_free(self);
+}
+
 static bool rbgpu_ext_decide(void *self, void *txn, bool orig_ret, uint32_t fbix, int idOk, uint32_t id) {
     uint32_t is_cur = 0u;
     const uint64_t pp = reinterpret_cast<uint64_t>(self);
@@ -12659,6 +12713,50 @@ static void rbgpu_extflip_start_timer(void) {
  * is re-checked and the tick stops when the watchdog disarms. */
 static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1) {
     (void)p0; (void)p1;
+    /* 3bnd-fh Step A: drive external AmdFbPresenter completion under lock(0)
+     * BEFORE inspecting pipe+0x248, so native dequeueTransations clears 0xd8
+     * and wakes AMDAccelDisplayPipe::processTransactionInterrupt first. */
+    uintptr_t target_pres = 0u;
+    uint32_t target_idx = 0u;
+    uint32_t pres_valid = 0u;
+    uint32_t out_nz = 0u;
+    if (g_ext_pres_vptr != 0u && g_ext_pres_lock && g_ext_pres_deq && g_ext_pres_unlock) {
+        for (uint32_t i = 0u; i < RB_EXTFLIP_PRES_SLOTS; i++) {
+            const uintptr_t pr = g_ext_pres[i];
+            if (pr == 0u || !rb_txlog_ptr_ok(static_cast<uint64_t>(pr), RB_FBSTUBS_HEAP_FLOOR) ||
+                (pr & 7u) != 0u)
+                continue;
+            if (*reinterpret_cast<const uint64_t *>(pr) != g_ext_pres_vptr)
+                continue;
+            pres_valid = 1u;
+            const uint64_t out = *reinterpret_cast<const uint64_t *>(
+                reinterpret_cast<const uint8_t *>(pr) + RB_EXTFLIP_PRES_OFF_OUT);
+            if (out != 0ULL) {
+                target_pres = pr;
+                target_idx = i;
+                out_nz = 1u;
+                break;
+            }
+        }
+    }
+    const uint32_t do_deq = rb_extflip_pres_tick(&g_ext, pres_valid, out_nz);
+    uint32_t did_deq = 0u;
+    if (do_deq && target_pres != 0u && g_ext_pres[target_idx] == target_pres &&
+        *reinterpret_cast<const uint64_t *>(target_pres) == g_ext_pres_vptr) {
+        const bool locked = g_ext_pres_lock(reinterpret_cast<void *>(target_pres), 0u);
+        if (locked) {
+            const uint64_t out = *reinterpret_cast<const uint64_t *>(
+                reinterpret_cast<const uint8_t *>(target_pres) + RB_EXTFLIP_PRES_OFF_OUT);
+            if (out != 0ULL) {
+                g_ext_pres_deq(reinterpret_cast<void *>(target_pres));
+                did_deq = 1u;
+            }
+            g_ext_pres_unlock(reinterpret_cast<void *>(target_pres));
+        }
+        rb_extflip_pres_done(&g_ext, locked ? 1u : 0u, did_deq);
+    }
+
+    /* Step B: existing DisplayPipe pacing tick. */
     const uintptr_t p = g_ext_pipe;
     const uint32_t p_ok = (p != 0u && g_ext_sigvbl &&
                            rb_txlog_ptr_ok(static_cast<uint64_t>(p), RB_FBSTUBS_HEAP_FLOOR)) ? 1u : 0u;
@@ -12669,10 +12767,13 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
         cur_active = (cur != 0u) ? 1u : 0u;
     }
     const uint32_t call = rb_extflip_tick(&g_ext, p_ok, cur_active);
-    if (call && p_ok)
+    if ((call || did_deq) && p_ok)
         g_ext_sigvbl(reinterpret_cast<void *>(p), nullptr);
-    if (!g_ext.armed)
+    if (!g_ext.armed) {
         g_ext_pipe = 0;
+        for (uint32_t i = 0u; i < RB_EXTFLIP_PRES_SLOTS; i++)
+            g_ext_pres[i] = 0u;
+    }
     if ((g_ext.tick & 63u) == 0u || g_ext.note_due)
         rbgpu_pub_request(RB_EXTFLIP_PUB_BIT);
     if (g_ext.armed)
@@ -12730,8 +12831,14 @@ static void rbgpu_extflip_publish(void) {
     rbgpu_diag_set_num("ext_panel",    g_ext.panel_skip);
     rbgpu_diag_set_num("ext_notcur",   g_ext.not_cur);
     rbgpu_diag_set_num("ext_vbl",      g_ext.vbl_called);
-    rbgpu_diag_set_num("ext_vblskip",  g_ext.vbl_skip);
-    rbgpu_diag_set_num("ext_stall",    g_ext.stall_disarm);
+    rbgpu_diag_set_num("ext_vblskip",     g_ext.vbl_skip);
+    rbgpu_diag_set_num("ext_stall",       g_ext.stall_disarm);
+    rbgpu_diag_set_num("ext_pres_routed", g_ext.pres_routed);
+    rbgpu_diag_set_num("ext_pres_why",    g_ext.pres_why);
+    rbgpu_diag_set_num("ext_pres_seen",   g_ext.pres_seen);
+    rbgpu_diag_set_num("ext_pres_deq",    g_ext.pres_deq);
+    rbgpu_diag_set_num("ext_pres_busy",   g_ext.pres_busy);
+    rbgpu_diag_set_num("ext_pres_zero",   g_ext.pres_zero);
     if (g_ext.note_due) {
         snprintf(note, sizeof(note),
                  "k=x w=%u t=%u r=%u h=%u d=%u v=%u s=%u c=%u",
@@ -12742,6 +12849,115 @@ static void rbgpu_extflip_publish(void) {
     }
 }
 
+
+/* 3bnd-fh: AMDRadeonX6000Framebuffer side of extflip — capture external AmdFbPresenter
+ * instances and solve lock/dequeueAllTransactions/unlock so the 20 ms pacing tick clears
+ * presenter+0xd8 natively instead of leaving getAttribute('amtr') returning 0xe00002d8. */
+__attribute__((noinline))
+static void rbgpu_extflip_apply_x6000fb(KernelPatcher &patcher, size_t id,
+                                        mach_vm_address_t address, size_t size) {
+    static const char *const kPresHandle =
+        "__ZN29AMDRadeonX6000_AmdFbPresenter18handleTransactionsEP21_AMD_PIPE_TRANSACTION";
+    static const char *const kPresFree =
+        "__ZN29AMDRadeonX6000_AmdFbPresenter4freeEv";
+    static const char *const kPresLock =
+        "__ZN29AMDRadeonX6000_AmdFbPresenter4lockEj";
+    static const char *const kPresDeq =
+        "__ZN29AMDRadeonX6000_AmdFbPresenter22dequeueAllTransactionsEv";
+    static const char *const kPresUnlock =
+        "__ZN29AMDRadeonX6000_AmdFbPresenter6unlockEv";
+    static const char *const kPresVtv =
+        "__ZTV29AMDRadeonX6000_AmdFbPresenter";
+
+    const int ptOn = rbgpu_pipetry_active() ? 1 : 0;
+    const int extFlag = rb_pipetry_extflip(checkKernelArgument("-rbgpuextflip") ? 1 : 0, ptOn);
+    const int agdcExtFlag = rb_pipetry_agdcext(rbgpu_arg("-rbgpuagdcext") ? 1 : 0, ptOn);
+    const uint32_t armWhy = rb_extflip_arm(extFlag,
+                                           rbgpu_stock() ? 1 : 0,
+                                           agdcExtFlag,
+                                           rbgpu_arg("-rbgpupipe1") ? 1 : 0);
+    g_ext_pres_routed = 0u;
+    g_ext_pres_why = RB_EXTFLIP_PRES_DISARMED;
+    rbgpu_diag_set_num("ext_pres_routed", 0);
+    rbgpu_diag_set_num("ext_pres_why", g_ext_pres_why);
+    rbgpu_diag_set_num("ext_pres_seen", 0);
+    rbgpu_diag_set_num("ext_pres_deq", 0);
+    rbgpu_diag_set_num("ext_pres_busy", 0);
+    rbgpu_diag_set_num("ext_pres_zero", 0);
+    if (armWhy != RB_EXTFLIP_OK) {
+        rb_extflip_set_pres(&g_ext, 0u, g_ext_pres_why);
+        return;
+    }
+
+    const mach_vm_address_t fnHandle = patcher.solveSymbol(id, kPresHandle, address, size);
+    if (!fnHandle) patcher.clearError();
+    const mach_vm_address_t fnFree = patcher.solveSymbol(id, kPresFree, address, size);
+    if (!fnFree) patcher.clearError();
+    const mach_vm_address_t fnLock = patcher.solveSymbol(id, kPresLock, address, size);
+    if (!fnLock) patcher.clearError();
+    const mach_vm_address_t fnDeq = patcher.solveSymbol(id, kPresDeq, address, size);
+    if (!fnDeq) patcher.clearError();
+    const mach_vm_address_t fnUnlock = patcher.solveSymbol(id, kPresUnlock, address, size);
+    if (!fnUnlock) patcher.clearError();
+    const mach_vm_address_t fnVtv = patcher.solveSymbol(id, kPresVtv, address, size);
+    if (!fnVtv) patcher.clearError();
+
+    const bool ok =
+        fnHandle && rb_dalbind_text_ok(static_cast<uint64_t>(fnHandle)) &&
+        rb_extflip_pres_handle_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fnHandle)),
+                                           RB_EXTFLIP_PRES_HANDLE_PRO_N) &&
+        fnFree && rb_dalbind_text_ok(static_cast<uint64_t>(fnFree)) &&
+        rb_extflip_free_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fnFree)),
+                                    RB_EXTFLIP_FREE_PRO_N) &&
+        fnLock && rb_dalbind_text_ok(static_cast<uint64_t>(fnLock)) &&
+        rb_extflip_pres_handle_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fnLock)),
+                                           RB_EXTFLIP_PRES_HANDLE_PRO_N) &&
+        fnDeq && rb_dalbind_text_ok(static_cast<uint64_t>(fnDeq)) &&
+        rb_extflip_pres_deq_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fnDeq)),
+                                        RB_EXTFLIP_PRES_DEQ_PRO_N) &&
+        fnUnlock && rb_dalbind_text_ok(static_cast<uint64_t>(fnUnlock)) &&
+        rb_extflip_free_prologue_ok(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fnUnlock)),
+                                    RB_EXTFLIP_FREE_PRO_N) &&
+        fnVtv && rb_dalbind_text_ok(static_cast<uint64_t>(fnVtv)) &&
+        (static_cast<uint64_t>(fnVtv) & 7u) == 0u &&
+        rb_dalbind_text_ok(static_cast<uint64_t>(fnVtv) + RB_EXTFLIP_PRES_VPTR_OFF);
+
+    if (!ok) {
+        g_ext_pres_routed = 0u;
+        g_ext_pres_why = RB_EXTFLIP_PRES_REFUSED;
+        rb_extflip_set_pres(&g_ext, 0u, g_ext_pres_why);
+        rbgpu_diag_set_num("ext_pres_why", g_ext_pres_why);
+        rbgpu_log("3bnd-fh: AmdFbPresenter pump REFUSED (solve or prologue mismatch)");
+        return;
+    }
+
+    g_ext_pres_lock   = reinterpret_cast<t_extpres_lock>(static_cast<uintptr_t>(fnLock));
+    g_ext_pres_deq    = reinterpret_cast<t_extpres_deq>(static_cast<uintptr_t>(fnDeq));
+    g_ext_pres_unlock = reinterpret_cast<t_extpres_unlock>(static_cast<uintptr_t>(fnUnlock));
+    g_ext_pres_vptr   = static_cast<uint64_t>(fnVtv) + RB_EXTFLIP_PRES_VPTR_OFF;
+
+    KernelPatcher::RouteRequest reqs[2] = {
+        KernelPatcher::RouteRequest(kPresHandle, hooked_pres_handle, orig_pres_handle),
+        KernelPatcher::RouteRequest(kPresFree,   hooked_pres_free,   orig_pres_free),
+    };
+    if (patcher.routeMultiple(id, reqs, 2u, address, size)) {
+        g_ext_pres_routed = 1u;
+        g_ext_pres_why = RB_EXTFLIP_PRES_OK;
+    } else {
+        patcher.clearError();
+        g_ext_pres_routed = 0u;
+        g_ext_pres_why = RB_EXTFLIP_PRES_ROUTE;
+        g_ext_pres_lock = nullptr;
+        g_ext_pres_deq = nullptr;
+        g_ext_pres_unlock = nullptr;
+        g_ext_pres_vptr = 0u;
+    }
+    rb_extflip_set_pres(&g_ext, g_ext_pres_routed, g_ext_pres_why);
+    rbgpu_diag_set_num("ext_pres_routed", g_ext_pres_routed);
+    rbgpu_diag_set_num("ext_pres_why", g_ext_pres_why);
+    rbgpu_log("3bnd-fh: AmdFbPresenter pump %s (why %u)",
+              g_ext_pres_routed ? "ARMED" : "FAILED", g_ext_pres_why);
+}
 
 /* The refresh thread's publisher. The blob and the counters every time. Then, at most
  * two NVRAM notes, each from its own budget (rb_txlog.h):
@@ -12829,6 +13045,7 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("txlog_routed", 0);
     rbgpu_diag_set_num("txlog_why", g_tx.why);
     rb_extflip_init(&g_ext, extwhy);
+    rb_extflip_set_pres(&g_ext, g_ext_pres_routed, g_ext_pres_why);
     rbgpu_diag_set_num("ext_why", extwhy);
     rbgpu_diag_set_num("ext_routed", 0);
     if (!arm && !ext) {
@@ -16799,8 +17016,12 @@ void rbgpu_pipetry_fill_kern(struct rb_pipetry_snap *s) {
     s->ext_stall  = g_ext.stall_disarm;
     s->fo_want    = g_fo_want;
     s->fo_routed  = g_fo_routed;
-    s->p1_stage   = g_pipe1_stage;
-    s->hubp1_lo   = g_p1_last_hubp1_lo;
+    s->p1_stage        = g_pipe1_stage;
+    s->hubp1_lo        = g_p1_last_hubp1_lo;
+    s->ext_pres_routed = g_ext.pres_routed;
+    s->ext_pres_seen   = g_ext.pres_seen;
+    s->ext_pres_deq    = g_ext.pres_deq;
+    s->ext_pres_busy   = g_ext.pres_busy;
 }
 
 static uint32_t rbgpu_p1_rd(uint32_t dw) {
@@ -17875,6 +18096,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     rbgpu_dlp_apply(patcher, id, address, size);
 
     rbgpu_surfinfo_apply(patcher, id, address, size);   /* 3bnd-es: -rbgpuflipprobe */
+    rbgpu_extflip_apply_x6000fb(patcher, id, address, size); /* 3bnd-fh: AmdFbPresenter pump */
     KernelPatcher::RouteRequest w[] = {
         {"__ZN32AMDRadeonX6000_AmdRegisterAccess10writeReg32Ejj",
          hooked_dal_w2_2ph, orig_dal_w2_2ph},

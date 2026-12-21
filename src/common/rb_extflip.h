@@ -54,7 +54,12 @@
 #define RB_EXTFLIP_STALL       100u    /* pending ticks with no re-check: watchdog disarms (2 s) */
 #define RB_EXTFLIP_PANEL       0u      /* framebufferIndex of the panel pipe: never answered here */
 #define RB_EXTFLIP_FBIX_NONE   0xffffffffu
-#define RB_EXTFLIP_FREE_PRO_N  5u      /* 3bnd-ff: AMDAccelDisplayPipe::free prologue length */
+#define RB_EXTFLIP_FREE_PRO_N        5u  /* 3bnd-ff: AMDAccelDisplayPipe::free / AmdFbPresenter::{free,unlock} */
+#define RB_EXTFLIP_PRES_HANDLE_PRO_N 6u  /* 3bnd-fh: AmdFbPresenter::{handleTransactions,lock} */
+#define RB_EXTFLIP_PRES_DEQ_PRO_N    5u  /* 3bnd-fh: AmdFbPresenter::dequeueAllTransactions */
+#define RB_EXTFLIP_PRES_OFF_OUT      0xd8u /* 3bnd-fh: AmdFbPresenter::outstandingTransactions (uint64_t) */
+#define RB_EXTFLIP_PRES_VPTR_OFF     0x10u /* 3bnd-fh: vptr offset inside __ZTV29AMDRadeonX6000_AmdFbPresenter */
+#define RB_EXTFLIP_PRES_SLOTS        4u  /* 3bnd-fh: tracked external AmdFbPresenter instances */
 
 /* 3bnd-ff: prologue check for AMDRadeonX6000_AMDAccelDisplayPipe::freeEv (25G342 0xbdd066c):
  *   55             pushq %rbp
@@ -75,6 +80,46 @@ static inline int rb_extflip_free_prologue_ok(const uint8_t *p, uint32_t n) {
     }
     return 1;
 }
+
+/* 3bnd-fh: prologue check for AmdFbPresenter::handleTransactions (25G342 0xbf7f66a)
+ * and AmdFbPresenter::lock (0xbf7f57c):
+ *   55 48 89 e5 41 57   pushq %rbp; movq %rsp, %rbp; pushq %r15 */
+static inline int rb_extflip_pres_handle_prologue_ok(const uint8_t *p, uint32_t n) {
+    static const uint8_t want[RB_EXTFLIP_PRES_HANDLE_PRO_N] = {
+        0x55u, 0x48u, 0x89u, 0xe5u, 0x41u, 0x57u
+    };
+    uint32_t i;
+    if (p == 0 || n < RB_EXTFLIP_PRES_HANDLE_PRO_N)
+        return 0;
+    for (i = 0u; i < RB_EXTFLIP_PRES_HANDLE_PRO_N; i++) {
+        if (p[i] != want[i])
+            return 0;
+    }
+    return 1;
+}
+
+/* 3bnd-fh: prologue check for AmdFbPresenter::dequeueAllTransactions (25G342 0xbf7f5f4):
+ *   55 48 89 e5 48      pushq %rbp; movq %rsp, %rbp; movq $0, 0xe8(%rdi) */
+static inline int rb_extflip_pres_deq_prologue_ok(const uint8_t *p, uint32_t n) {
+    static const uint8_t want[RB_EXTFLIP_PRES_DEQ_PRO_N] = {
+        0x55u, 0x48u, 0x89u, 0xe5u, 0x48u
+    };
+    uint32_t i;
+    if (p == 0 || n < RB_EXTFLIP_PRES_DEQ_PRO_N)
+        return 0;
+    for (i = 0u; i < RB_EXTFLIP_PRES_DEQ_PRO_N; i++) {
+        if (p[i] != want[i])
+            return 0;
+    }
+    return 1;
+}
+
+enum rb_extflip_pres_why {
+    RB_EXTFLIP_PRES_OK       = 0,
+    RB_EXTFLIP_PRES_DISARMED = 1,
+    RB_EXTFLIP_PRES_REFUSED  = 2,
+    RB_EXTFLIP_PRES_ROUTE    = 3
+};
 
 enum rb_extflip_why {
     RB_EXTFLIP_OK       = 0,
@@ -106,6 +151,14 @@ struct rb_extflip_st {
     uint32_t vbl_skip;       /* ticks with nothing pending, or no pipe            */
     uint32_t stall_disarm;   /* watchdog disarms (0 or 1 per boot)                */
     uint32_t note_due;       /* 1 when the refresh thread should write the note   */
+    uint32_t pres_routed;    /* 3bnd-fh: 1 when AmdFbPresenter hooks/solves ready */
+    uint32_t pres_why;       /* 3bnd-fh: enum rb_extflip_pres_why                 */
+    uint32_t pres_pend;      /* 3bnd-fh: 1 while presenter has un-dequeued txn    */
+    uint32_t pres_tick;      /* 3bnd-fh: tick when pres_pend was latched          */
+    uint32_t pres_seen;      /* 3bnd-fh: successful handleTransactions calls      */
+    uint32_t pres_deq;       /* 3bnd-fh: dequeueAllTransactions calls completed   */
+    uint32_t pres_busy;      /* 3bnd-fh: lock(0) busy retries                     */
+    uint32_t pres_zero;      /* 3bnd-fh: pres_pend cleared because 0xd8 became 0  */
 };
 
 static inline uint32_t rb_extflip_sat(uint32_t v) {
@@ -131,6 +184,59 @@ static inline void rb_extflip_init(struct rb_extflip_st *s, uint32_t why) {
     s->calls = 0u; s->done_orig = 0u; s->ready = 0u; s->held = 0u; s->not_cur = 0u;
     s->panel_skip = 0u; s->unreadable = 0u; s->vbl_called = 0u; s->vbl_skip = 0u;
     s->stall_disarm = 0u; s->note_due = 0u;
+    s->pres_routed = 0u; s->pres_why = RB_EXTFLIP_PRES_DISARMED;
+    s->pres_pend = 0u; s->pres_tick = 0u;
+    s->pres_seen = 0u; s->pres_deq = 0u; s->pres_busy = 0u; s->pres_zero = 0u;
+}
+
+/* 3bnd-fh: record AmdFbPresenter route state independently of kext load order. */
+static inline void rb_extflip_set_pres(struct rb_extflip_st *s, uint32_t routed, uint32_t why) {
+    s->pres_routed = routed ? 1u : 0u;
+    s->pres_why = why;
+}
+
+/* 3bnd-fh: hook-safe note after AmdFbPresenter::handleTransactions returns. */
+static inline void rb_extflip_pres_note(struct rb_extflip_st *s, uint32_t ret) {
+    if (!s->armed || !s->pres_routed || ret != 0u) return;
+    s->pres_seen = rb_extflip_sat(s->pres_seen);
+    s->pres_pend = 1u;
+    s->pres_tick = s->tick;
+}
+
+/* 3bnd-fh: presenter pacing decision, called on the 20 ms tick BEFORE rb_extflip_tick.
+ * Returns 1 when the caller should lock(0), re-check 0xd8 != 0, dequeueAllTransactions(),
+ * unlock(), and report the outcome via rb_extflip_pres_done(). */
+static inline uint32_t rb_extflip_pres_tick(struct rb_extflip_st *s, uint32_t pres_ok,
+                                            uint32_t out_nz) {
+    if (!s->armed || !s->pres_routed || !pres_ok) return 0u;
+    if (!out_nz) {
+        if (s->pres_pend) {
+            s->pres_pend = 0u;
+            s->pres_zero = rb_extflip_sat(s->pres_zero);
+        }
+        return 0u;
+    }
+    if (!s->pres_pend) {
+        s->pres_pend = 1u;
+        s->pres_tick = s->tick;
+        return 0u;
+    }
+    if ((s->tick + 1u) - s->pres_tick < RB_EXTFLIP_HOLD) return 0u;
+    return 1u;
+}
+
+/* 3bnd-fh: report outcome of the locked dequeueAllTransactions() attempt. */
+static inline void rb_extflip_pres_done(struct rb_extflip_st *s, uint32_t locked,
+                                        uint32_t dequeued) {
+    if (!locked) {
+        s->pres_busy = rb_extflip_sat(s->pres_busy);
+        return;
+    }
+    if (dequeued)
+        s->pres_deq = rb_extflip_sat(s->pres_deq);
+    else
+        s->pres_zero = rb_extflip_sat(s->pres_zero);
+    s->pres_pend = 0u;
 }
 
 /* The completion answer. orig is the original's bool (0 or 1). fbix is pipe+0x284.
@@ -157,7 +263,7 @@ static inline uint32_t rb_extflip_cmp(struct rb_extflip_st *s, uint32_t orig, ui
         s->pend_id = id;
         s->pend_tick = s->tick;
     }
-    if (s->tick - s->pend_tick >= RB_EXTFLIP_HOLD) {
+    if (s->tick - s->pend_tick >= RB_EXTFLIP_HOLD && !(s->pres_routed && s->pres_pend)) {
         s->ready = rb_extflip_sat(s->ready);
         /* 3bnd-fg: keep pend_valid set until rb_extflip_tick sees cur_active == 0
          * (pipe+0x248 cleared by completeTransaction), so transaction_timeout_timer_fired
@@ -207,6 +313,7 @@ static inline uint32_t rb_extflip_dial(struct rb_extflip_st *s, uint32_t v) {
         s->armed = 0u;
         s->why = RB_EXTFLIP_DIAL_OFF;
         s->pend_valid = 0u;
+        s->pres_pend = 0u;
         return 0u;
     }
     if (v != 1u) return 1u;

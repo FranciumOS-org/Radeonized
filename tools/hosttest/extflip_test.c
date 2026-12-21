@@ -180,10 +180,121 @@ static void case_free_prologue(void) {
     }
 }
 
+static void case_pres_prologues(void) {
+    static const uint8_t good_h[RB_EXTFLIP_PRES_HANDLE_PRO_N] = {
+        0x55u, 0x48u, 0x89u, 0xe5u, 0x41u, 0x57u
+    };
+    static const uint8_t good_d[RB_EXTFLIP_PRES_DEQ_PRO_N] = {
+        0x55u, 0x48u, 0x89u, 0xe5u, 0x48u
+    };
+    uint32_t i;
+
+    ck(rb_extflip_pres_handle_prologue_ok(good_h, RB_EXTFLIP_PRES_HANDLE_PRO_N) == 1,
+       "pres handle/lock prologue: exact 25G342 bytes pass");
+    ck(rb_extflip_pres_handle_prologue_ok(good_h, 8u) == 1,
+       "pres handle/lock prologue: longer buffer passes");
+    ck(rb_extflip_pres_handle_prologue_ok(NULL, RB_EXTFLIP_PRES_HANDLE_PRO_N) == 0,
+       "pres handle/lock prologue: NULL refused");
+    ck(rb_extflip_pres_handle_prologue_ok(good_h, RB_EXTFLIP_PRES_HANDLE_PRO_N - 1u) == 0,
+       "pres handle/lock prologue: short length refused");
+    for (i = 0u; i < RB_EXTFLIP_PRES_HANDLE_PRO_N; i++) {
+        uint8_t bad[RB_EXTFLIP_PRES_HANDLE_PRO_N];
+        uint32_t j;
+        for (j = 0u; j < RB_EXTFLIP_PRES_HANDLE_PRO_N; j++) bad[j] = good_h[j];
+        bad[i] ^= 0x01u;
+        ck(rb_extflip_pres_handle_prologue_ok(bad, RB_EXTFLIP_PRES_HANDLE_PRO_N) == 0,
+           "pres handle/lock prologue: single byte flip refused");
+    }
+
+    ck(rb_extflip_pres_deq_prologue_ok(good_d, RB_EXTFLIP_PRES_DEQ_PRO_N) == 1,
+       "pres deq prologue: exact 25G342 bytes pass");
+    ck(rb_extflip_pres_deq_prologue_ok(good_d, 8u) == 1,
+       "pres deq prologue: longer buffer passes");
+    ck(rb_extflip_pres_deq_prologue_ok(NULL, RB_EXTFLIP_PRES_DEQ_PRO_N) == 0,
+       "pres deq prologue: NULL refused");
+    ck(rb_extflip_pres_deq_prologue_ok(good_d, RB_EXTFLIP_PRES_DEQ_PRO_N - 1u) == 0,
+       "pres deq prologue: short length refused");
+    for (i = 0u; i < RB_EXTFLIP_PRES_DEQ_PRO_N; i++) {
+        uint8_t bad[RB_EXTFLIP_PRES_DEQ_PRO_N];
+        uint32_t j;
+        for (j = 0u; j < RB_EXTFLIP_PRES_DEQ_PRO_N; j++) bad[j] = good_d[j];
+        bad[i] ^= 0x01u;
+        ck(rb_extflip_pres_deq_prologue_ok(bad, RB_EXTFLIP_PRES_DEQ_PRO_N) == 0,
+           "pres deq prologue: single byte flip refused");
+    }
+}
+
+static void case_pres_flow(void) {
+    struct rb_extflip_st s;
+
+    /* set_pres preserves route state and note ignores non-zero ret / disarmed / unrouted. */
+    rb_extflip_init(&s, RB_EXTFLIP_DISARMED);
+    ck(s.pres_routed == 0u && s.pres_why == RB_EXTFLIP_PRES_DISARMED, "pres init: disarmed");
+    rb_extflip_set_pres(&s, 1u, RB_EXTFLIP_PRES_OK);
+    ck(s.pres_routed == 1u && s.pres_why == RB_EXTFLIP_PRES_OK, "pres set_pres: records routed");
+    rb_extflip_pres_note(&s, 0u);
+    ck(s.pres_seen == 0u && s.pres_pend == 0u, "pres note: disarmed ignored");
+    ck(rb_extflip_pres_tick(&s, 1u, 1u) == 0u, "pres tick: disarmed returns 0");
+
+    fresh(&s);
+    rb_extflip_pres_note(&s, 0u);
+    ck(s.pres_seen == 0u && s.pres_pend == 0u, "pres note: unrouted ignored");
+    ck(rb_extflip_pres_tick(&s, 1u, 1u) == 0u, "pres tick: unrouted returns 0");
+
+    rb_extflip_set_pres(&s, 1u, RB_EXTFLIP_PRES_OK);
+    rb_extflip_pres_note(&s, 0xe00002d8u);
+    ck(s.pres_seen == 0u && s.pres_pend == 0u, "pres note: non-zero ret ignored");
+
+    /* Happy path: handleTransactions -> cmp holds while pres_pend -> tick dequeues -> orig completes. */
+    rb_extflip_pres_note(&s, 0u);
+    ck(s.pres_seen == 1u && s.pres_pend == 1u, "pres note: success latched");
+    ck(rb_extflip_pres_tick(&s, 0u, 1u) == 0u, "pres tick: !pres_ok returns 0");
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 10u) == 0u, "pres cmp: initial check held");
+    s.tick = 5u; /* well past RB_EXTFLIP_HOLD */
+    ck(rb_extflip_cmp(&s, 0u, 1u, 1u, 1u, 10u) == 0u && s.ready == 0u,
+       "pres cmp: refuses override 1 while pres_routed && pres_pend");
+
+    s.tick = 0u;
+    ck(rb_extflip_pres_tick(&s, 1u, 1u) == 1u, "pres tick: returns 1 on hold tick when out_nz==1");
+    rb_extflip_pres_done(&s, 0u, 0u);
+    ck(s.pres_busy == 1u && s.pres_deq == 0u && s.pres_pend == 1u,
+       "pres done: lock busy keeps pres_pend and bumps pres_busy");
+    ck(rb_extflip_pres_tick(&s, 1u, 1u) == 1u, "pres tick: retries after lock busy");
+    rb_extflip_pres_done(&s, 1u, 1u);
+    ck(s.pres_deq == 1u && s.pres_pend == 0u, "pres done: dequeued clears pres_pend");
+    ck(rb_extflip_cmp(&s, 1u, 1u, 1u, 1u, 10u) == 1u && s.done_orig == 1u,
+       "pres cmp: native completion counted in done_orig");
+
+    /* Defensive latch when out_nz==1 without prior pres_note: waits 1 hold tick. */
+    fresh(&s);
+    rb_extflip_set_pres(&s, 1u, RB_EXTFLIP_PRES_OK);
+    ck(rb_extflip_pres_tick(&s, 1u, 1u) == 0u && s.pres_pend == 1u,
+       "pres tick: out_nz without pres_pend latches and waits");
+    ck(rb_extflip_pres_tick(&s, 1u, 1u) == 1u,
+       "pres tick: fires on next tick after defensive latch");
+    rb_extflip_pres_done(&s, 1u, 0u);
+    ck(s.pres_zero == 1u && s.pres_deq == 0u && s.pres_pend == 0u,
+       "pres done: locked with 0xd8==0 clears pres_pend and bumps pres_zero");
+
+    /* out_nz==0 clears stale pres_pend. */
+    rb_extflip_pres_note(&s, 0u);
+    ck(s.pres_pend == 1u, "pres note: re-latched");
+    ck(rb_extflip_pres_tick(&s, 1u, 0u) == 0u && s.pres_pend == 0u && s.pres_zero == 2u,
+       "pres tick: out_nz==0 clears stale pres_pend and bumps pres_zero");
+
+    /* Dial 0 clears pres_pend. */
+    rb_extflip_pres_note(&s, 0u);
+    ck(s.pres_pend == 1u, "pres note: latched before dial 0");
+    ck(rb_extflip_dial(&s, 0u) == 0u && s.pres_pend == 0u,
+       "dial 0: clears pres_pend");
+}
+
 int extflip_tests(void) {
     const int before = fails;
     case_arm();
     case_free_prologue();
+    case_pres_prologues();
+    case_pres_flow();
     case_disarmed_is_orig();
     case_panel();
     case_unreadable();

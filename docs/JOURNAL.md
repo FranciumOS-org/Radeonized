@@ -78867,3 +78867,46 @@ pipe is tried live by replugging the cable, and a reboot returns to today's stat
 **Pre-boot predictions (boot 776 after install + `sudo nvram rbgpu-pipetry=1`).**
 - `rbgpu-pipetry` consumed to `0`; `rbgpu-pipetry-log` shows `fb=1/6`, `e=1/0/1/1`, `fo=0/0`, `c > 2`, `r > 1`, `v > 0`, `sd=0`, and `p` advancing continuously past 249.
 - No `Timestamp 0x3 on channel 60 DisplayPipe1 is not expired` hang; desktop comes up on both the internal panel and the MSI, with `h1` updating on Apple's own flips.
+
+## 3bnd-fh (2026-12-20): boot 776 readout + `AmdFbPresenter` completion pump
+
+**Boot 776 readout (plugin `CDB09271-E3F1-3F81-90D9-8ECDE53594E4`, capture `/var/tmp/rbgpu-hangcap/20261220-220629-306/`).**
+- `rbgpu-pipetry-log` progressed cleanly through Transaction #1 on `DisplayPipe1` (`fbindex=1`, MSI):
+  - `00`: `n=9 t=20719 g=602 st=6/90/f a=1/6/7/640 e=1/0/1/1 tk=444 c=0 r=0 h=0 d=0 v=0 p=192 sd=0 fo=0/0 p1=0 h1=0 fb=1/6`
+  - `01`: `n=13 t=28720 g=602 st=6/90/f a=1/6/7/1840 e=1/0/1/1 tk=837 c=2 r=1 h=1 d=0 v=1 p=347 sd=0 fo=0/0 p1=1 h1=14919000 fb=1/6`
+  - `04`..`41`: frozen at `tk=1624..3592`, `c=2 r=1 h=1 d=0 v=1 p=347 sd=0 fo=0/0 p1=1 h1=14919000 fb=1/6`.
+- `RBFlipRaw`: `00` had `tot=10, s0=10, s1=0`; `01`, `02`, `04` all stuck at `tot=204, s0=200, s1=4` (validate#1, perform#1, validate#2, validate#3).
+- `si_seq=1` (`si_p0_calls=1`), `ext_done=0`, `ext_vbl=1` (Transaction #1 completed on tick #1, 20 ms, NOT 300 ms; panel reached `p=347` and user saw a cursor on the built-in screen before freeze).
+- Unified log / dmesg:
+  - `AMDRadeonAccelerator: IOAccelDisplayPipe (fbindex=1) transaction stamp index 60 time out`
+  - `[54:0:0]: Timestamp 0x3 on channel 60 DisplayPipe1 is not expired; stamp: 0x1 -> 0x1; HW stamps: read 0x0 -> 0x0, sent 0x0; wait time 5101ms, ret 0xe00002d6`
+- So Transaction #1 retired on the accelerator side (`stamp 0x0 -> 0x1`) and Apple's DAL programmed `HUBP1 = 0x14919000` with `-rbgpudalpass` OFF and follower OFF, then Transaction #2 froze Channel 60.
+
+**Root cause of the boot 776 freeze (proven, 25G342 disassembly).**
+1. `AMDRadeonX6000_AMDAccelDisplayPipe::executeTransaction` (`build/re/AMDRadeonX6000` `0xbdd109c`) calls `fb->getAttribute('amtr')` at `0xbdd1122` before `getDisplayPipeTransactionFlip` and `fb->setAttribute('amtr')` (`0xbdd1b35`).
+2. Both `AmdRadeonFramebuffer::getAttribute('amtr')` (`0xbf8c074`) and `setAttribute('amtr')` (`0xbf8b98a`) call `AMDRadeonX6000_AmdFbPresenter::getOutstandingTransactions()` (`0xbf80e9c`), returning `0xe00002d8` (`kIOReturnNotReady`) whenever `presenter+0xd8 != 0`.
+3. Because OTG1 VUpdate interrupts do not reach `AmdFbPresenter` with `-rbgpudalpass` OFF, `extflip` completing Transaction #1 in `isTransactionComplete` left `presenter+0xd8` non-zero. Transaction #2 hit `0xbdd1122` -> `0xe00002d8` -> `IOAccelDisplayPipe::event_interrupt_gated` (`0x14bb1af2 -> 0x14bb1c8a`) cleared `pipe+0x248 = 0` without advancing queue head `0x238`, stranding Transactions #2 and #3 (`s1=4`, `si_seq=1`, `ext_calls=2`, `stamp: 0x1 -> 0x1`).
+4. Apple's own `AmdFbPresenter::dequeueAllTransactions()` (`0xbf7f5f4`, also used by `handleStuckQueue()` at `0xbf80ed4`) clears `presenter+0xe8 = 0`, calls `dequeueTransations(presenter, ~0ULL)` (`0xbf80930`, clearing `presenter+0xd8 = 0` and `0xc0 = 0` and invoking `presenter+0x148->notifyCallback(nullptr)` -> `AMDAccelDisplayPipe::processTransactionInterrupt` -> `IOAccelDisplayPipe::signalTransactionInterrupt`).
+5. `AmdFbPresenter` exists only on `AMDRadeonX6000_AmdRadeonFramebuffer` (`ATY,Belknap@0..4`), never on `RBAMDFramebuffer` (internal panel, pipe 0).
+
+**Fix built (hosttested, NOT loaded).**
+1. `src/common/rb_extflip.h`:
+   - Added 25G342 `AmdFbPresenter` constants (`RB_EXTFLIP_PRES_OFF_OUT = 0xd8`, `RB_EXTFLIP_PRES_VPTR_OFF = 0x10`, `RB_EXTFLIP_PRES_SLOTS = 4`, prologue lengths) and prologue validators `rb_extflip_pres_handle_prologue_ok` (`55 48 89 e5 41 57` for `handleTransactions` and `lock`) and `rb_extflip_pres_deq_prologue_ok` (`55 48 89 e5 48` for `dequeueAllTransactions`), reusing `rb_extflip_free_prologue_ok` for `free` and `unlock`.
+   - Added `enum rb_extflip_pres_why`, `pres_*` state/counters in `struct rb_extflip_st`, and helpers `rb_extflip_set_pres`, `rb_extflip_pres_note`, `rb_extflip_pres_tick`, `rb_extflip_pres_done`.
+   - Guarded `rb_extflip_cmp` override with `!(s->pres_routed && s->pres_pend)` so we never report completion ahead of `AmdFbPresenter` dequeue; `rb_extflip_dial(0)` clears `pres_pend`.
+2. `src/common/rb_pipetry.h`: added `ext_pres_routed/seen/deq/busy` to `struct rb_pipetry_snap` and appended ` pr=<r>/<s>/<d>/<b>` to `rb_pipetry_format` (`s_buf` in `RembrandtGPUPeer.cpp` is already 300 bytes).
+3. `src/plugin/kern_start.cpp`:
+   - Added `rbgpu_extflip_apply_x6000fb()` (called from `processX6000FB` after `rbgpu_surfinfo_apply`) solving all 6 `AMDRadeonX6000_AmdFbPresenter` symbols (`handleTransactions`, `free`, `lock`, `dequeueAllTransactions`, `unlock`, `__ZTV29AMDRadeonX6000_AmdFbPresenter`), checking KC text bounds (`rb_dalbind_text_ok`), alignment, and prologues, and routing `handleTransactions` + `free`.
+   - Hook-safe `hooked_pres_handle` (`3bnd-af`: no lock/log/alloc/setProperty) records validated `AmdFbPresenter *` pointers and calls `rb_extflip_pres_note`; `hooked_pres_free` clears matching slots before calling original `free`.
+   - Kept `g_ext_pres_routed`/`g_ext_pres_why` independent of kext load order by calling `rb_extflip_set_pres` after `rb_extflip_init` in `rbgpu_txlog_apply`.
+   - Updated `rbgpu_extflip_action()` to inspect `presenter+0xd8` directly (avoiding `getOutstandingTransactions()` incrementing `0xc0`), and under `lock(0)` re-check `0xd8 != 0`, call `dequeueAllTransactions()`, always `unlock()`, then run the existing pipe tick (signaling `signalTransactionInterrupt` if `call || did_deq`).
+   - Published `ext_pres_routed/why/seen/deq/busy/zero` and filled `pipetry` `pr=` fields.
+4. `tools/hosttest/extflip_test.c` & `tools/hosttest/pipetry_test.c`: added `case_pres_prologues()`, `case_pres_flow()`, and `pr=` formatting/boundary checks.
+
+**Verified.**
+- `env -u DYLD_INSERT_LIBRARIES make hosttest`: `extflip: ok`, `pipetry: ok`, `hosttest: all passed`.
+- Rule 48 break-it mutation sweep (`M1_pres_handle_pro_skip`..`M11_pipetry_drops_pr_field`): 11/11 caught; restored baseline `rc=0`.
+- `env -u DYLD_INSERT_LIBRARIES make plugin`: built `build/out/RembrandtGPU.kext`, `UUID 711C0049-D19C-3DEF-80BC-773559D33556` (45 pre-existing warnings, 0 new); `plutil -lint` `OK`; `nm -u`: `OwnUndef_hits=0`; `kmutil libraries -p`: `kmutil_rc=0`, `kmutil_bad_hits=0`.
+
+**Pre-boot predictions (boot 777+ after install + `sudo nvram rbgpu-pipetry=1`).**
+- `rbgpu-pipetry` consumed to `0`; `rbgpu-pipetry-log` shows `fb=1/6`, `e=1/0/1/1`, `pr=1/<seen>/<deq>/<busy>` with `<seen> > 0` and `<deq> > 0`, `d > 0` (native `isTransactionComplete` returning `true`), `c > 2`, `p` advancing continuously, `sd=0`, and `h1` updating on Apple's own flips without `Timestamp 0x3` `stamp: 0x1 -> 0x1`.
