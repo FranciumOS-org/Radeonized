@@ -30,7 +30,9 @@ ENT = 12
 N = 32
 BLOB_DW = HDR + N * ENT
 FMT = {0x42475241: "BGRA", 0x6C313072: "l10r"}
-RESOLVED = {0: "pending", 1: "ok", 2: "stale", 3: "read", 4: "size", 5: "seg", 6: "addr", 7: "nocarve"}
+# rb_layers.h RB_LY_R_*: the resolve verdict, and for a failure the chain step that stopped
+RESOLVED = {0: "pending", 1: "ok", 2: "stale", 3: "res (object unreadable)", 4: "vt (vtable zero)",
+            5: "p1 (p1 unreadable)", 6: "p2 (p2 unreadable)", 7: "seg (not 0xf4)"}
 
 
 def decode(w):
@@ -64,16 +66,16 @@ def table(d, out):
     if not d["rows"]:
         out("  (no entries)")
         return
-    out("  %6s  %-11s %-6s %-16s %6s %6s  %s" % ("last", "size", "fmt", "addr", "ncomp", "first", "resolved"))
+    out("  %6s  %-11s %-6s %-16s %6s %6s  %s" % ("last", "size", "fmt", "addr", "ncomp", "first", "step"))
     for r in d["rows"]:
         fmt = FMT.get(r["fmt"], "0x%08x" % r["fmt"])
-        res = RESOLVED.get(r["resolved"], "code %d" % r["resolved"])
+        res = RESOLVED.get(r["resolved"], "code %d" % r["resolved"])   # the step name, or ok/stale/pending
         out("  %6d  %5d x %-4d %-6s %-16s %6d %6d  %s"
             % (r["last"], r["w"], r["h"], fmt, addr_text(r), r["ncomp"], r["first"], res))
 
 
 def self_test():
-    """Three entries: a 1920x984 BGRA at 0xf4_10385000 resolved, a 1683x895 l10r unresolved (stale),
+    """Three entries: a 1920x984 BGRA at 0xf4_10385000 resolved, a 1920x30 l10r that failed at p1,
     and a 1920x1080 BGRA that was completed last. The free slots are zero. The table sorts by
     last_seq, prints the address form, and a blob without the magic is refused."""
     w = [0] * BLOB_DW
@@ -81,7 +83,7 @@ def self_test():
     rows = [
         # res, w, h, bpr, fmt, ncomp, first, last, lo, hi, resolved
         (0x10001000, 1920, 984, 7680, 0x42475241, 4, 2, 5, 0x10385000, 0xf4, 1),
-        (0x10002000, 1683, 895, 6732, 0x6C313072, 0, 3, 3, 0, 0, 2),
+        (0x10002000, 1920, 30, 7680, 0x6C313072, 0, 3, 3, 0, 0, 5),
         (0x10003000, 1920, 1080, 7680, 0x42475241, 9, 1, 8, 0, 0, 0),
     ]
     for i, (res, rw, rh, bpr, fmt, nc, first, last, lo, hi, rs) in enumerate(rows):
@@ -95,8 +97,8 @@ def self_test():
         order = [r["last"] for r in d["rows"]]
         ok = order == [3, 5, 8]
     text = "\n".join(lines)
-    ok = ok and "1920 x 984" in text and "0xf4_10385000" in text and "stale" in text \
-        and "1683" in text and "l10r" in text and "pending" in text
+    ok = ok and "1920 x 984" in text and "0xf4_10385000" in text and "p1 (p1 unreadable)" in text \
+        and "1920 x 30" in text and "l10r" in text and "pending" in text
     ok = ok and decode([0] * BLOB_DW) is None and decode(w[:HDR - 1]) is None
     print(text)
     print("self-test: " + ("ok" if ok else "FAILED"))

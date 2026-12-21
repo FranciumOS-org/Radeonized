@@ -1,16 +1,24 @@
 /* SPDX-License-Identifier: MIT */
-/* rb_layers.h - 3bnd-ey: -rbgpupipe1, RBLayers: the read-only recorder of every IOSurface
- * resource (any size, 'BGRA' or 'l10r') with the VRAM address each one resolves to.
+/* rb_layers.h - 3bnd-ey / 3bnd-ez: -rbgpupipe1, RBLayers: the read-only recorder of the IOSurface
+ * resources the desktop composes from (any size in the bounds below, 'BGRA' or 'l10r'), with the
+ * VRAM address each one resolves to.
  *
  * Pure logic. The kext (kern_start.cpp) calls rb_layers_stage from the IOSurface hook (3bnd-dj,
  * armed by -rbgpupipe1), rb_layers_note from the complete hook (3bnd-dr, armed by -rbgpufollow),
- * and on the refresh thread it resolves each valid entry through the chain (rb_fo_addr_of,
- * rb_follow.h) and publishes RBLayers (rb_layers_blob). Nothing here writes a register.
- * tools/hosttest/layers_test.c runs this file on the host.
+ * and on the refresh thread it reads each entry through the chain (the same reads as the follower,
+ * rbgpu_chain_p1 / rbgpu_chain_p2 in kern_start.cpp) and publishes RBLayers (rb_layers_blob).
+ * Nothing here writes a register. tools/hosttest/layers_test.c runs this file on the host.
  *
  * WHY. The follower (3bnd-dr, 3bnd-ep) stages only the sizes its OTG1 check accepts (1280x720 and
- * 1920x1080). The MSI desktop has layers of other sizes (1920x984, 1683x895, journal 3bnd-ex), so
- * this records every resource the bounds below accept, to see which surfaces macOS composes from.
+ * 1920x1080). The MSI desktop has layers of other sizes (1920x984, 1683x895, 1920x989, and a
+ * 1920x30 menu bar, journal 3bnd-ex), so this records them.
+ *
+ * FILTER (3bnd-ez). Width 1024..4096 and height 16..2200. Icon-sized surfaces churned the ring
+ * (3bnd-ey live: 1088 evictions) and are not counted here (ly_refused_size).
+ *
+ * RESOLVE (3bnd-ez). The chain's reads, then the segment: nonzero and high dword 0xf4 (the
+ * carve-out). No OTG1 size, page-mask, alignment or range check: those are scanout rules for the
+ * follower's candidate (rb_fo_chain, rb_follow.h), not for a layer that is only recorded.
  *
  * HOOK RULES. rb_layers_stage and rb_layers_note copy dwords, bump indices and counters. No
  * allocation, no log, no lock (the same rules as rb_follow.h).
@@ -20,12 +28,11 @@
  * resource at a held pointer that the bounds refuse drops the held entry: the object there is no
  * longer the one recorded. Every refresh re-resolves every valid entry; a vtable change is STALE.
  * RESIDUAL RISK: a freed object whose memory is reused without a new IOSurface resource call is
- * not seen by the stage, and its address is re-resolved from whatever now sits there (journal
- * 3bnd-ey). Read `resolved` together with `ncomp` and `last_seq`.
+ * not seen by the stage, and its address is re-resolved from whatever now sits there. A failing
+ * step (RES, VT, P1, P2) marks an object that is gone or never was readable (journal 3bnd-ez).
  *
  * EVICTION. A full ring evicts the entry with the smallest last_seq: the last stage or complete
- * that touched it (not only the last complete, so a surface that was just created and has not yet
- * completed is not the first to go).
+ * that touched it.
  */
 #ifndef RB_LAYERS_H
 #define RB_LAYERS_H
@@ -33,7 +40,7 @@
 #include <stdint.h>
 #include "rb_follow.h"
 
-#define RB_LY_N            32u           /* ring entries (every size and format, 3bnd-ey)  */
+#define RB_LY_N            32u           /* ring entries                                   */
 #define RB_LY_MAGIC        0x594c4252u   /* "RBLY" as bytes 52 42 4c 59 (little endian)    */
 #define RB_LY_VER          1u
 #define RB_LY_HDR_DW       6u            /* magic, ver, seq lo, seq hi, valid, ring size   */
@@ -42,11 +49,12 @@
 #define RB_LAYERS_PUB_BIT  17u           /* rbgpu_pub_run mask bit (16 H1ADDR)             */
 #define RB_LY_SZ_N         8u            /* distinct sizes counted (diagnostics)           */
 #define RB_LY_TOP          6u            /* sizes named in the diag keys ly_sz_<w>x<h>     */
-#define RB_LY_MIN_W        320u          /* bounds on one call (the IOSurface facts)       */
-#define RB_LY_MIN_H        200u
+#define RB_LY_MIN_W        1024u         /* bounds on one call (3bnd-ez: the desktop layers) */
+#define RB_LY_MIN_H        16u           /* keeps the 1920x30 menu bar                      */
 #define RB_LY_MAX_W        4096u
-#define RB_LY_MAX_H        4096u
+#define RB_LY_MAX_H        2200u
 #define RB_LY_PITCH_SLACK  4096u         /* bytes per row: w * 4 .. w * 4 + 4096           */
+#define RB_LY_HI_CARVE     0xf4u         /* the carve-out high dword (0xf4_00000000..)     */
 
 /* Refusal reasons (rb_layers_refuse). Index into rb_ly_stat.refused. */
 #define RB_LY_REF_NONE     0u
@@ -56,15 +64,19 @@
 #define RB_LY_REF_PITCH    4u            /* bytes per row outside w * 4 .. w * 4 + slack   */
 #define RB_LY_REF_N        5u
 
-/* Resolve verdicts (rb_layers_resolve). 0 = not resolved yet (the refresh has not run). */
+/* Resolve codes (the resolved field; blob dword 11). 0 = not resolved yet. The failing codes name
+ * the chain step that stopped: RES = the resource object (vtable and p1 pointer, 0x80 bytes),
+ * VT = the vtable word is zero, P1 = the p1 object (0x128 bytes) or its pointer, P2 = the p2
+ * object (0x30 bytes) or its pointer, SEG = the segment is zero or its high dword is not 0xf4. */
 #define RB_LY_R_PENDING    0u
 #define RB_LY_R_OK         1u
 #define RB_LY_R_STALE      2u            /* the vtable changed since the stage              */
-#define RB_LY_R_READ       3u            /* a kernel read of the chain failed                */
-#define RB_LY_R_SIZE       4u            /* p1 allocation size is not w * h * 4              */
-#define RB_LY_R_SEG        5u            /* segment mask, zero, or high dword not the carve-out */
-#define RB_LY_R_ADDR       6u            /* alignment or range (rb_pipe1_addr_frame)         */
-#define RB_LY_R_NOCARVE    7u            /* pipe 0's address high dword is zero (not live)   */
+#define RB_LY_R_RES        3u
+#define RB_LY_R_VT         4u
+#define RB_LY_R_P1         5u
+#define RB_LY_R_P2         6u
+#define RB_LY_R_SEG        7u
+#define RB_LY_R_N          8u
 
 struct rb_ly_ent {
     uint64_t res;        /* IOAccelResource2 pointer (0 = not used)                        */
@@ -200,27 +212,25 @@ static inline uint32_t rb_layers_note(struct rb_ly_ent *r, uint32_t n, uint64_t 
     return 1u;
 }
 
-/* The verdict for one entry, given the values the refresh read through the chain. read_ok is 1
- * when both reads (p1 and p2) succeeded; vt_now is the vtable now, size the p1 allocation size,
- * mask and seg the p2 page mask and segment. carve_hi is pipe 0's address high dword (read live).
- * Checks in order: read, vtable (STALE), carve-out, then rb_fo_addr_of for the entry's own size.
- * On RB_LY_R_OK, *lo and *hi hold the segment address; otherwise both are 0. */
-static inline uint32_t rb_layers_resolve(const struct rb_ly_ent *e, uint32_t read_ok, uint64_t vt_now,
-                                         uint64_t size, uint64_t mask, uint64_t seg,
-                                         uint32_t carve_hi, uint32_t *lo, uint32_t *hi) {
-    uint32_t why;
+/* The verdict for one entry (3bnd-ez). read_fail is 0 when the kernel read the whole chain, or
+ * the failing step (RB_LY_R_RES, RB_LY_R_P1, RB_LY_R_P2) from the shared chain reads. vt_now is
+ * the vtable word now, seg the p2 segment. Checks in order: the step; the vtable (zero, then
+ * changed since the stage: STALE); the segment (nonzero, high dword 0xf4). No size, page-mask,
+ * alignment or OTG1 check. On RB_LY_R_OK, *lo and *hi hold the segment address; otherwise both
+ * are 0. */
+static inline uint32_t rb_layers_resolve(const struct rb_ly_ent *e, uint32_t read_fail,
+                                         uint64_t vt_now, uint64_t seg,
+                                         uint32_t *lo, uint32_t *hi) {
     if (lo == NULL || hi == NULL) return RB_LY_R_PENDING;
     *lo = 0u; *hi = 0u;
     if (e == NULL) return RB_LY_R_PENDING;
-    if (!read_ok) return RB_LY_R_READ;
+    if (read_fail != 0u) return read_fail;
+    if (vt_now == 0u) return RB_LY_R_VT;
     if (vt_now != e->vt) return RB_LY_R_STALE;
-    if (carve_hi == 0u) return RB_LY_R_NOCARVE;
-    why = rb_fo_addr_of(size, mask, seg, carve_hi, e->w, e->h, lo, hi);
-    if (why == RB_FO_OK) return RB_LY_R_OK;
-    *lo = 0u; *hi = 0u;
-    if (why == RB_FO_W_SIZE) return RB_LY_R_SIZE;
-    if (why == RB_FO_W_SEG) return RB_LY_R_SEG;
-    return RB_LY_R_ADDR;
+    if (seg == 0u || (seg >> 32) != (uint64_t)RB_LY_HI_CARVE) return RB_LY_R_SEG;
+    *lo = (uint32_t)seg;
+    *hi = RB_LY_HI_CARVE;
+    return RB_LY_R_OK;
 }
 
 /* Up to k indices of the most counted sizes, most first (ties keep the lower index). Returns
@@ -244,8 +254,9 @@ static inline uint32_t rb_layers_sz_top(const struct rb_ly_stat *st, uint32_t *i
 
 /* The RBLayers blob: header (magic, ver, seq lo, seq hi, valid count, ring size), then
  * RB_LY_N entries of RB_LY_ENT_DW dwords: res lo, res hi, w, h, bpr, fmt, ncomp, first_seq lo,
- * last_seq lo, lo, hi, resolved. Unused entries are all zero. The vtable is not in the blob
- * (the verdict says STALE). Returns the dword count, or 0 when out or cap is not usable. */
+ * last_seq lo, lo, hi, resolved (the verdict; a failing verdict is the step that failed). Unused
+ * entries are all zero. The vtable is not in the blob. Returns the dword count, or 0 when out or
+ * cap is not usable. */
 static inline uint32_t rb_layers_blob(uint32_t *out, uint32_t cap, const struct rb_ly_ent *r,
                                       uint32_t n, uint64_t seq) {
     uint32_t i, k, valid = 0u, *e;
