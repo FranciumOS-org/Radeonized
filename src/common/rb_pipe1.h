@@ -302,17 +302,24 @@ static inline uint32_t rb_pipe1_plan_stage1(const struct rb_pipe1_geom *g,
 /* Is this address a surface pipe 1 can scan? Refuses rather than guesses. The frame
  * is hact x vact x 4 bytes, linear, from lo. hi must equal the carve-out high dword
  * the kext reads from pipe 0 (RB_P1_HUBP0_HI): same aperture, same carve-out. */
-static inline uint32_t rb_pipe1_addr_check(uint32_t lo, uint32_t hi, uint32_t carve_hi,
-                                           const struct rb_pipe1_geom *g) {
-    uint64_t size, end;
-    if (!g->measured) return RB_P1_A_NONE;
+/* 3bnd-ey: the same checks for a frame of any size (bytes). The geometry form below and the
+ * RBLayers resolver (rb_layers.h, every IOSurface size) both use it. */
+static inline uint32_t rb_pipe1_addr_frame(uint32_t lo, uint32_t hi, uint32_t carve_hi,
+                                           uint64_t size) {
+    uint64_t end;
     if (lo == 0u || hi == 0u) return RB_P1_A_ZERO;
     if ((lo & (RB_PIPE1_ALIGN - 1u)) != 0u) return RB_P1_A_ALIGN;
     if (carve_hi == 0u || hi != carve_hi) return RB_P1_A_HI;
-    size = (uint64_t)g->hact * RB_PIPE1_BPP * (uint64_t)g->vact;
     end = (uint64_t)lo + size;
     if (lo >= RB_PIPE1_VRAM_END || end > RB_PIPE1_VRAM_END) return RB_P1_A_RANGE;
     return RB_P1_A_OK;
+}
+
+static inline uint32_t rb_pipe1_addr_check(uint32_t lo, uint32_t hi, uint32_t carve_hi,
+                                           const struct rb_pipe1_geom *g) {
+    if (!g->measured) return RB_P1_A_NONE;
+    return rb_pipe1_addr_frame(lo, hi, carve_hi,
+                               (uint64_t)g->hact * RB_PIPE1_BPP * (uint64_t)g->vact);
 }
 
 /* 1 when the surface must be written now: the source address passed the check and

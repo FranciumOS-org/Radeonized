@@ -17,6 +17,7 @@
  *   RBTrainLast   the same, last-entries copy
  *   RBDMUBWVram   raw VRAM bytes at a caller-chosen offset (dial, 3bnd-o)
  *   RBSurfInfo    raw plane bytes and the plane/path pointers (3bnd-es, -rbgpuflipprobe)
+ *   RBLayers      IOAccelResource2 pointers and the vtable of every recorded surface (3bnd-ey)
  *   RBVramBlob    raw VRAM bytes (3bnd-bz) */
 #ifndef RB_BLOBGATE_H
 #define RB_BLOBGATE_H
@@ -32,7 +33,7 @@ static inline int rb_blob_sensitive(const char *key)
 {
     static const char *const kTab[] = {
         "RBFlipRaw", "RBWrangler", "RBSurfRes", "RBSurfRec",
-        "RBTrainFirst", "RBTrainLast", "RBDMUBWVram", "RBVramBlob", "RBSurfInfo",
+        "RBTrainFirst", "RBTrainLast", "RBDMUBWVram", "RBVramBlob", "RBSurfInfo", "RBLayers",
     };
     unsigned i;
     if (!key)

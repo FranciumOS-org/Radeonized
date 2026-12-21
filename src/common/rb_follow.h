@@ -270,6 +270,24 @@ static inline uint32_t rb_fo_count_size(const struct rb_fo_cand *c, uint32_t n,
     return k;
 }
 
+/* 3bnd-ey: the address step of the chain, for a w x h 'l10r' or BGRA frame of any size. The
+ * allocation size (p1 +0x40), the segment mask (p2 +0x28), the segment (p2 +0x20) and the
+ * carve-out high dword decide it; no geometry and no shape. rb_fo_chain runs it after the
+ * OTG1 shape check, so the follower's verdicts are the same as before. On RB_FO_OK, *lo and
+ * *hi hold the segment address. */
+static inline uint32_t rb_fo_addr_of(uint64_t size, uint64_t mask, uint64_t seg, uint32_t carve_hi,
+                                     uint32_t w, uint32_t h, uint32_t *lo, uint32_t *hi) {
+    const uint64_t frame = (uint64_t)w * h * RB_PIPE1_BPP;
+    *lo = 0u; *hi = 0u;
+    if (size != frame) return RB_FO_W_SIZE;
+    if (mask != RB_FO_MASK_OK) return RB_FO_W_SEG;
+    if (seg == 0u || carve_hi == 0u || (seg >> 32) != (uint64_t)carve_hi) return RB_FO_W_SEG;
+    *lo = (uint32_t)seg;
+    *hi = carve_hi;
+    if (rb_pipe1_addr_frame(*lo, *hi, carve_hi, frame) != RB_P1_A_OK) return RB_FO_W_ADDR;
+    return RB_FO_OK;
+}
+
 /* The chain verdict for one candidate, given the values the kernel read. carve_hi is pipe 0's
  * address high dword (read live). On RB_FO_OK, *lo and *hi hold the segment address. */
 static inline uint32_t rb_fo_chain(uint64_t size, uint64_t mask, uint64_t seg, uint32_t carve_hi,
@@ -280,13 +298,7 @@ static inline uint32_t rb_fo_chain(uint64_t size, uint64_t mask, uint64_t seg, u
     if (!g->measured) return RB_FO_W_NOPIPE;
     why = rb_fo_shape(fmt, bpr, w, h, g->hact, g->vact);
     if (why != RB_FO_OK) return why;
-    if (size != (uint64_t)w * h * RB_PIPE1_BPP) return RB_FO_W_SIZE;
-    if (mask != RB_FO_MASK_OK) return RB_FO_W_SEG;
-    if (seg == 0u || carve_hi == 0u || (seg >> 32) != (uint64_t)carve_hi) return RB_FO_W_SEG;
-    *lo = (uint32_t)seg;
-    *hi = carve_hi;
-    if (rb_pipe1_addr_check(*lo, *hi, carve_hi, g) != RB_P1_A_OK) return RB_FO_W_ADDR;
-    return RB_FO_OK;
+    return rb_fo_addr_of(size, mask, seg, carve_hi, w, h, lo, hi);
 }
 
 /* The arm verdict: every condition the refresh and the hooks need, in order. */

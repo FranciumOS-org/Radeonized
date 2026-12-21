@@ -65,6 +65,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_surfres.h"  /* 3bnd-dj: -rbgpupipe1, RBSurfRes (IOSurface resource record) */
 #include "rb_extflip.h" /* 3bnd-dm: -rbgpuextflip, completion for the external pipes */
 #include "rb_follow.h"  /* 3bnd-dr: -rbgpufollow, HUBP1 follows the newest external buffer */
+#include "rb_layers.h"  /* 3bnd-ey: -rbgpupipe1, RBLayers (every IOSurface size, read only) */
 #include "rb_surfsizes.h"  /* 3bnd-en: 1080p reject classes, RBSurfSizes table (diagnostics only) */
 #include "rb_dpstream.h" /* 3bnd-dt: -rbgpupipe1, the DIG2 stream restart (pipe1_up.sh step 5) */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
@@ -13133,6 +13134,14 @@ static uint32_t g_fo_n_l10r = 0u, g_fo_n_bgra = 0u;   /* distinct accepted, by f
 /* 3bnd-ep: the HUBP1 surface address the DAL left, read once before the follower's first write. */
 static uint32_t g_dal_p1_done = 0u, g_dal_p1_valid = 0u;
 static uint32_t g_dal_p1_lo = 0u, g_dal_p1_hi = 0u;
+/* 3bnd-ey: -rbgpupipe1, RBLayers. The ring, its counters and the sequence (src/common/rb_layers.h).
+ * The IOSurface hook stages every call, the complete hook (-rbgpufollow) notes completions, the
+ * refresh resolves and publishes. Read only. */
+static struct rb_ly_ent g_ly_ring[RB_LY_N];
+static struct rb_ly_stat g_ly_st;
+static uint64_t g_ly_seq = 0u;
+static uint32_t g_ly_blob[RB_LY_BLOB_DW];
+static uint32_t g_ly_carve = 0u;      /* pipe 0's address high dword at the last resolve */
 typedef void (*t_fo_complete)(void *res);
 static t_fo_complete orig_fo_complete = nullptr;
 
@@ -13207,6 +13216,17 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     if (fmt == RB_PIPE1_PIXFMT) {
         g_sr_l10r_n++;
         rbgpu_sr_fact_set(&g_sr_l10r, w, h, bpr, fmt, alloc, plane, a5, 0u);
+    }
+    /* 3bnd-ey: RBLayers, every size and format (read only). The stage copies the vtable and the
+     * bounds decide; nothing here logs or allocates. The publish is requested, never run here.
+     * It runs before the size gate below, so no size is left out. */
+    {
+        uint32_t lr[RB_FO_RES_BYTES / 4u];
+        uint64_t lvt = 0u;
+        if (rbgpu_sr_read(res, lr, RB_FO_RES_BYTES))
+            lvt = rbgpu_sr_q(lr, 0u);
+        (void)rb_layers_stage(g_ly_ring, RB_LY_N, &g_ly_st, &g_ly_seq, res, lvt, w, h, bpr, fmt);
+        rbgpu_pub_request(RB_LAYERS_PUB_BIT);
     }
     /* 3bnd-el: the record gate is the size alone (720p or 1080p), not the OTG1 size, so the
      * candidates staged below exist before the refresh knows the size. */
@@ -13515,6 +13535,7 @@ __attribute__((noinline))
 static void hooked_fo_complete(void *res) {
     if (rb_fo_note(g_fo_c, RB_FO_ALL, &g_fo_gseq, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res))))
         g_fo_hits++;
+    (void)rb_layers_note(g_ly_ring, RB_LY_N, &g_ly_seq, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res)));   /* 3bnd-ey */
     if (orig_fo_complete)
         orig_fo_complete(res);
 }
@@ -13635,6 +13656,46 @@ static void rbgpu_h1addr_publish(void) {
     }
 }
 
+/* 3bnd-ey: RBLayers (withheld without -rbgpudbgptr: kernel pointers) and its diag numbers.
+ * The blob is rb_layers_blob; ly_sz_<w>x<h> names the RB_LY_TOP most counted sizes. Refresh thread. */
+static void rbgpu_layers_publish(void) {
+    uint32_t top[RB_LY_TOP], nt, i, valid = 0u, res_ok = 0u, stale = 0u;
+    char k[32];
+    for (i = 0u; i < RB_LY_N; i++) {
+        const struct rb_ly_ent *e = &g_ly_ring[i];
+        if (!e->used)
+            continue;
+        valid++;
+        if (e->resolved == RB_LY_R_OK)
+            res_ok++;
+        if (e->resolved == RB_LY_R_STALE)
+            stale++;
+    }
+    if (rb_layers_blob(g_ly_blob, RB_LY_BLOB_DW, g_ly_ring, RB_LY_N, g_ly_seq) != 0u)
+        rbgpu_publish_blob("RBLayers", g_ly_blob, RB_LY_BLOB_DW * (uint32_t)sizeof(uint32_t));
+    rbgpu_diag_set_num("ly_n",            valid);
+    rbgpu_diag_set_num("ly_seen",         g_ly_st.seen);
+    rbgpu_diag_set_num("ly_staged",       g_ly_st.staged);
+    rbgpu_diag_set_num("ly_evict",        g_ly_st.evict);
+    rbgpu_diag_set_num("ly_dropped",      g_ly_st.dropped);
+    rbgpu_diag_set_num("ly_refused_res",   g_ly_st.refused[RB_LY_REF_RES]);
+    rbgpu_diag_set_num("ly_refused_size",  g_ly_st.refused[RB_LY_REF_SIZE]);
+    rbgpu_diag_set_num("ly_refused_fmt",   g_ly_st.refused[RB_LY_REF_FMT]);
+    rbgpu_diag_set_num("ly_refused_pitch", g_ly_st.refused[RB_LY_REF_PITCH]);
+    rbgpu_diag_set_num("ly_resolved",     res_ok);
+    rbgpu_diag_set_num("ly_unresolved",   valid - res_ok);
+    rbgpu_diag_set_num("ly_stale",        stale);
+    rbgpu_diag_set_num("ly_sz_n",         g_ly_st.sz_n);
+    rbgpu_diag_set_num("ly_sz_over",      g_ly_st.sz_over);
+    rbgpu_diag_set_num("ly_seq",          g_ly_seq);
+    rbgpu_diag_set_num("ly_carve",        g_ly_carve);
+    nt = rb_layers_sz_top(&g_ly_st, top, RB_LY_TOP);
+    for (i = 0u; i < nt; i++) {
+        snprintf(k, sizeof(k), "ly_sz_%ux%u", g_ly_st.sz[top[i]].w, g_ly_st.sz[top[i]].h);
+        rbgpu_diag_set_num(k, g_ly_st.sz[top[i]].count);
+    }
+}
+
 /* 3bnd-af: run the publishers that DAL hooks requested. Called by the peer's
  * refresh (RembrandtGPUPeer::performRefreshDiag), a thread_call, never a hook. */
 void rbgpu_pub_run(void) {
@@ -13654,6 +13715,7 @@ void rbgpu_pub_run(void) {
     if (want & (1u << RB_TXLOG_PUB_BIT))    rbgpu_txlog_publish();       /* 3bnd-db */
     if (want & (1u << RB_SURFREC_PUB_BIT))  rbgpu_surfrec_publish();    /* 3bnd-dh */
     if (want & (1u << RB_SURFRES_PUB_BIT))  rbgpu_surfres_publish();    /* 3bnd-dj */
+    if (want & (1u << RB_LAYERS_PUB_BIT))   rbgpu_layers_publish();     /* 3bnd-ey */
     if (want & (1u << RB_EXTFLIP_PUB_BIT))  rbgpu_extflip_publish();   /* 3bnd-dm */
     if (want & (1u << RB_RANGELOG_PUB_BIT)) rbgpu_rangelog_publish();  /* 3bnd-eh */
     if (want & (1u << RBGPU_PUB_SURFINFO))  rbgpu_surfinfo_publish(); /* 3bnd-es */
@@ -16530,22 +16592,67 @@ static uint32_t g_p1_dig2   = 0u;       /* DP2_DP_VID_STREAM_CNTL readback, read
  * not the frame, is dropped. The newest by completion sequence is chosen, and it must pass
  * every check: a failed check on the newest refuses the whole follow (no older fallback).
  * Returns 1 with *lo and *hi set when the newest passes; the verdict is g_fo_why. */
+/* 3bnd-ey: the chain reads of one resource, factored out of rbgpu_follow_source (the same reads,
+ * in the same order, with the same refusals). Stage 1: res -> p1. On 1, *vt is the vtable and
+ * *size the p1 allocation size; resd and p1d hold the dwords. */
+static uint32_t rbgpu_fo_read_p1(uint64_t res, uint32_t *resd, uint32_t *p1d, uint64_t *vt, uint64_t *size) {
+    uint64_t p1;
+    if (!rbgpu_sr_read(res, resd, RB_FO_RES_BYTES))
+        return 0;
+    *vt = rbgpu_sr_q(resd, 0u);
+    p1 = rbgpu_sr_q(resd, RB_FO_R_P1);
+    if (!rbgpu_sr_read(p1, p1d, RB_FO_P1_BYTES))
+        return 0;
+    *size = rbgpu_sr_q(p1d, RB_FO_P1_SIZE);
+    return 1;
+}
+
+/* 3bnd-ey: stage 2 of the chain: p1 -> p2 (segment and page mask). 1 on success. */
+static uint32_t rbgpu_fo_read_p2(const uint32_t *p1d, uint32_t *p2d, uint64_t *seg, uint64_t *mask) {
+    const uint64_t p2 = rbgpu_sr_q(p1d, RB_FO_P1_P2);
+    if (!rbgpu_sr_read(p2, p2d, RB_FO_P2_BYTES))
+        return 0;
+    *seg = rbgpu_sr_q(p2d, RB_FO_P2_SEG);
+    *mask = rbgpu_sr_q(p2d, RB_FO_P2_MASK);
+    return 1;
+}
+
+/* 3bnd-ey: RBLayers, resolve every valid entry (refresh thread, from rbgpu_pipe1_refresh). Read
+ * only: the reads are the follower's two stages, and rb_layers_resolve decides each address for
+ * the entry's own size (no OTG1 check). carve_hi is pipe 0's high dword, read by the caller
+ * only when the DAL read is live. Requests the publish. */
+static void rbgpu_layers_resolve(uint32_t carve_hi) {
+    uint32_t resd[RB_FO_RES_BYTES / 4u], p1d[RB_FO_P1_BYTES / 4u], p2d[RB_FO_P2_BYTES / 4u];
+    uint64_t vt, size, seg, mask;
+    uint32_t i, ok, lo, hi;
+    g_ly_carve = carve_hi;
+    for (i = 0u; i < RB_LY_N; i++) {
+        struct rb_ly_ent *e = &g_ly_ring[i];
+        if (!e->used)
+            continue;
+        vt = 0u; size = 0u; seg = 0u; mask = 0u; lo = 0u; hi = 0u;
+        ok = rbgpu_fo_read_p1(e->res, resd, p1d, &vt, &size);
+        if (ok)
+            ok = rbgpu_fo_read_p2(p1d, p2d, &seg, &mask);
+        e->resolved = rb_layers_resolve(e, ok, vt, size, mask, seg, carve_hi, &lo, &hi);
+        e->lo = lo;
+        e->hi = hi;
+    }
+    rbgpu_pub_request(RB_LAYERS_PUB_BIT);   /* the refresh publishes (rbgpu_pub_run); never here */
+}
+
 static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
                                uint32_t *lo, uint32_t *hi) {
     uint32_t resd[RB_FO_RES_BYTES / 4u], p1d[RB_FO_P1_BYTES / 4u], p2d[RB_FO_P2_BYTES / 4u];
     uint32_t vc[RB_FO_ALL], vlo[RB_FO_ALL], vhi[RB_FO_ALL];
-    uint64_t vt, p1, p2, size, seg, mask;
+    uint64_t vt = 0u, size = 0u, seg = 0u, mask = 0u;
     uint32_t i, k, best, unseen = 0u, why = RB_FO_OK;
     for (i = 0u; i < RB_FO_ALL; i++) {
         struct rb_fo_cand *c = &g_fo_c[i];
         vc[i] = RB_FO_OK; vlo[i] = 0u; vhi[i] = 0u;
         if (!c->used)
             continue;
-        if (!rbgpu_sr_read(c->res, resd, RB_FO_RES_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
-        vt = rbgpu_sr_q(resd, 0u);
-        p1 = rbgpu_sr_q(resd, RB_FO_R_P1);
-        if (!rbgpu_sr_read(p1, p1d, RB_FO_P1_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
-        size = rbgpu_sr_q(p1d, RB_FO_P1_SIZE);
+        if (!rbgpu_fo_read_p1(c->res, resd, p1d, &vt, &size)) { vc[i] = RB_FO_W_READ; continue; }
         /* 3bnd-el: against the candidate's own size, so a 1920x1080 one is kept at 720p. */
         if (rb_fo_stale_cand(c, vt, size)) {
             /* 3bnd-eq: the resource was freed or reused (vtable or allocation changed): gone. */
@@ -16553,10 +16660,7 @@ static int rbgpu_follow_source(const struct rb_pipe1_geom *g, uint32_t carve_hi,
             if (i >= RB_FO_N) g_fo_l10r_gone++;
             continue;
         }
-        p2 = rbgpu_sr_q(p1d, RB_FO_P1_P2);
-        if (!rbgpu_sr_read(p2, p2d, RB_FO_P2_BYTES)) { vc[i] = RB_FO_W_READ; continue; }
-        seg = rbgpu_sr_q(p2d, RB_FO_P2_SEG);
-        mask = rbgpu_sr_q(p2d, RB_FO_P2_MASK);
+        if (!rbgpu_fo_read_p2(p1d, p2d, &seg, &mask)) { vc[i] = RB_FO_W_READ; continue; }
         vc[i] = rb_fo_chain(size, mask, seg, carve_hi, g, c->fmt, c->bpr, c->w, c->h, &vlo[i], &vhi[i]);
     }
     /* 3bnd-el: only the OTG1 size is followed; other sizes wait, held (NOCAND when none). */
@@ -16826,6 +16930,10 @@ void rbgpu_pipe1_refresh(void) {
     rbgpu_diag_set_num("p1_writes", g_pipe1_writes);
     rbgpu_diag_set_num("p1_refuse", g_pipe1_refused);
     rbgpu_diag_set_num("p1_mism",   g_pipe1_mism);
+    /* 3bnd-ey: RBLayers resolve, every refresh once routed (read only). The carve-out high dword
+     * is read only when the DAL read is live, as the bring-up reads are. */
+    if (g_sr_armed)
+        rbgpu_layers_resolve((in.live && in.enc_ok) ? rbgpu_p1_rd(RB_P1_HUBP0_HI) : 0u);
     if (g_fo_want)
         g_fo_why = (why != RB_P1_OK || g_pipe1_stage == 3u) ? RB_FO_W_NOPIPE : g_fo_why;
     if (why != RB_P1_OK || g_pipe1_stage == 3u) {
