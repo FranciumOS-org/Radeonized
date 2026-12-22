@@ -79238,3 +79238,13 @@ poll the task is kernel_task. Plugin 96AF7218, not yet run.
 Boot of 96AF7218 (2026-12-22): irqboot_armed 1, rc 0, armed after 4 one-second polls,
 ih_mode 6, cut 0, recoveryCount 0, arm_why 0; gapload 1.4 / 2.1 / 4.9 ms under
 login load (polled baseline 28-31). User: "OS feels snappy".
+
+## 3bnd-fw (2026-12-22): restart white screen and boot lines, user observations; tools/shutcap.sh
+
+**User report.** Restart: Dock goes, menu bar goes, the MSI turns solid white, then both screens go black. Boot: a black line and a noise line appear on the internal panel about 5 s in, when the framebuffer takes it over, and go when the desktop appears. About 1 boot in 20 is clean. While the lines are up the verbose text is frozen and the Apple progress bar draws over it and fills.
+
+**Read (not proven).** The clean 1/20 says a race. `AmdDeviceMemoryManagerNavi2::intializeReservedVram` (0xbfa6d84) maps regions from VRAM 0 to 0x700000, all inside the 0x7E9000 boot picture (selector 0xd at 0x300000, 0xe at 0x400000, 0xf at 0x500000); no writer is identified. Line height on a photo gives the offset (y * 7680).
+
+**Restart stall reports.** Not ours: six Apple daemons ignore SIGTERM for 5 s; userspace teardown 6.9 s (6.6 s the boot before).
+
+**Tool.** `tools/shutcap.sh`: read-only, ignores TERM, samples the display counters every 0.5 s into `build/shutcap.log`. Not yet run across a restart.
