@@ -79010,3 +79010,9 @@ So inference: completion is polled, not interrupted. Test pending:
 `sudo sh tools/subab.sh build/gapload` (sub 1/4/8; `subret` without root
 returns 0xe00002c1 on this build, unlike boot 424). Then: why the EOP
 interrupt does not arrive (`registerTimestampInterrupt`, IH ring).
+
+`subab.sh` confirmed it, two interleaved rounds, 64-job burst total:
+sub 1 = 131.7 / 172.2 ms, sub 4 = 27.7 / 27.7, sub 8 = 13.3 / 12.4; gap p90
+7.0 / 1.72 / 0.86 ms. The retire poll is the only thing advancing the queue.
+MSI is on (IOPCIMSIMode, 1 vector), so the next question is the IH path. Frame
+pacing under sub 4 vs 8 (`tools/subpace.sh`) not yet measured.
