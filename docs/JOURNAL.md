@@ -79609,3 +79609,7 @@ listing the unplugged MSI. INT_STATUS bit 0 reads 1 plugged or not. Inferred:
 latched since boot, so no edge. The plugin now sets the ack bit on Apple's
 enable write (`hpd_acks`); HPD2 control/status are in the poke table to try the
 handshake live if that is not enough. **Built, not booted.**
+
+**Booted 5312EE5C (17:55), patwc off:** `pat_state` 1, `pat_sites` 2, PA6 7 -> 1,
+`wcspeed` write-combined 40069 MB/s. The speed fix works from the plugin (sleep/wake
+not yet checked). `hpd_acks` 15 and HPD2 INT_STATUS bit 0 now reads 0.
