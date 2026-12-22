@@ -49,6 +49,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dalwrite.h"  /* 3daw: DAL write safety wall & scoped AUX2 pass-through */
 #include "rb_dmubwin.h"  /* 3bnd-n: DMCUB window write log and mailbox snapshot */
 #include "rb_dmubwsub.h" /* 3bnd-o: -rbgpudmubwin, the OFFSET_HIGH substitution, dials, VRAM read */
+#include "rb_p1blank.h"  /* 3bnd-fy: -rbgpup1blank */
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
@@ -11211,6 +11212,28 @@ static void rbgpu_h1addr_note(uint32_t req, uint32_t enc, uint32_t dest, uint32_
         rbgpu_pub_request(RBGPU_PUB_H1ADDR);
 }
 
+/* 3bnd-fy (src/common/rb_p1blank.h): pipe 1 black instead of white when the DAL
+ * points it outside video memory. MMIO only; the counters are staged. */
+static rb_p1blank_t g_p1b;
+static bool g_p1b_on = false;               /* set at processX6000FB */
+static uint32_t rbgpu_p1blank(uint32_t use, uint32_t val, int passed) {
+    if (!g_p1b_on || !passed || g_dal_enc == RB_DCN_ENC_NONE || !g_hw.rreg || !g_hw.wreg)
+        return val;
+    const uint32_t held = g_p1b.held, forced = g_p1b.forced;
+    uint32_t v = val;
+    const int act = rb_p1blank_note(&g_p1b, 1, rb_dmubwlog_dw(use, g_dal_enc), &v);
+    if (act != RB_P1B_NONE)
+        g_hw.wreg(g_hw.ctx, RB_P1B_CNTL_DW * 4u,
+                  rb_p1blank_cntl(g_hw.rreg(g_hw.ctx, RB_P1B_CNTL_DW * 4u), act));
+    if (g_p1b.held != held || g_p1b.forced != forced) {
+        rbgpu_diag_set_num("p1b_held",     g_p1b.held);
+        rbgpu_diag_set_num("p1b_blanks",   g_p1b.blanks);
+        rbgpu_diag_set_num("p1b_unblanks", g_p1b.unblanks);
+        rbgpu_diag_set_num("p1b_forced",   g_p1b.forced);
+    }
+    return v;
+}
+
 /* 3bnd-ft: the IH ring registers, ahead of everything the DAL hooks record: the
  * interrupt handler itself reads and writes them. */
 static rb_ihpass_t g_ih;
@@ -11355,13 +11378,14 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     }
     const int h1ok = rbgpu_dal_allow(reg, val, &use);
     rbgpu_h1addr_note(reg, g_dal_enc, use, val, h1ok);   /* 3bnd-es */
+    const uint32_t bval = rbgpu_p1blank(use, val, h1ok);  /* 3bnd-fy */
     if (h1ok) {
         int ix = -1;
         if (g_digfe_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
             rbgpu_digfe_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-ae */
         if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
             rbgpu_digen_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-y */
-        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, rbgpu_fields_wr_hook(use, val))), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bp, 3bnd-bs */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, rbgpu_fields_wr_hook(use, bval))), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bp, 3bnd-bs */
         orig_dal_w2_2ph(self, use, v2);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W2, g_dal_enc);  /* 3bnd-d, 3bnd-n */
@@ -11393,9 +11417,10 @@ static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
     }
     const int h1ok = rbgpu_dal_allow(reg, val, &use);
     rbgpu_h1addr_note(reg, g_dal_enc, use, val, h1ok);   /* 3bnd-es */
+    const uint32_t bval = rbgpu_p1blank(use, val, h1ok);  /* 3bnd-fy */
     if (h1ok) {
         int ix = -1;
-        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, bval)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
         orig_dal_w4_2ph(self, use, v2, a, b);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_W4, g_dal_enc);  /* 3bnd-d, 3bnd-n */
@@ -14247,9 +14272,10 @@ static void hooked_dal_atomw_2pj(void *ctx, uint32_t reg, uint32_t val) {
     uint32_t use = reg;
     const int h1ok = rbgpu_dal_allow(reg, val, &use);
     rbgpu_h1addr_note(reg, g_dal_enc, use, val, h1ok);   /* 3bnd-es */
+    const uint32_t bval = rbgpu_p1blank(use, val, h1ok);  /* 3bnd-fy */
     if (h1ok) {
         int ix = -1;
-        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, val)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
+        const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, bval)), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bs */
         orig_dal_atomw_2pj(ctx, use, v2);
         rbgpu_dmubw_post(ix);                                                    /* 3bnd-o */
         rbgpu_dmub_after_write(reg, use, v2, RB_DMUB_ROUTE_ATOM, g_dal_enc);     /* 3bnd-d, 3bnd-n */
@@ -18286,6 +18312,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * NO mark - see the comment in `rbgpu_dal_allow` and 2fo. */
     rbgpu_dal_mark(695);   /* processX6000FB entered - Apple's FB kext loaded */
     rbgpu_dmubrgn_apply(patcher, id, address, size);   /* 3bnd-fx */
+    g_p1b_on = rbgpu_arg("-rbgpup1blank");             /* 3bnd-fy */
 
     /* 3ret-d: THE SENTINEL GATE, AT THE POINT OF USE.
      *

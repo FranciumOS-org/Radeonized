@@ -54,7 +54,7 @@ int board_tests(void)
     }
 
     /* the table: the working set, minus the diagnostics, pinned by count */
-    CHECK(RB_BOARD_ON_COUNT == 34,
+    CHECK(RB_BOARD_ON_COUNT == 35,
           "the board table holds the 33 working-set tokens (3bnd-fv)");
     CHECK(rb_board_default_on("-rbgpuagdcext") && rb_board_default_on("-rbgpuextflip") &&
           !rb_board_default_on("-rbgpufollow"),

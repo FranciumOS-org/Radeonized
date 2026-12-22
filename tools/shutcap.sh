@@ -14,7 +14,7 @@ while [ "$(date +%s)" -lt "$end" ]; do
         echo "=== $(date '+%H:%M:%S')"
         ps -axco pid,comm | grep -E 'WindowServer|loginwindow|Dock$|SystemUIServer'
         /usr/sbin/ioreg -rl -w0 -c RembrandtGPUPeer | grep '"RBGPUDiag"' | tr ',' '\n' |
-            grep -E '"(dal_h1addr_|dal_writes|dal_passed|p1_|h1|ext_|si_seq|fbsl|dpr_)' | tr '\n' ' '
+            grep -E '"(dal_h1addr_|dal_writes|dal_passed|p1b_|p1_|h1|ext_|si_seq|fbsl|dpr_)' | tr '\n' ' '
         echo
     } >> "$out"
     sync

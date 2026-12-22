@@ -14,6 +14,7 @@
 
 #include "../../src/common/rb_dalwrite.h"
 #include "../../src/common/rb_h1addr.h"
+#include "../../src/common/rb_p1blank.h"
 
 static int fails;
 static void ck(int cond, const char *what) {
@@ -150,11 +151,40 @@ static void report_reach(void) {
     ck(n_pass_default <= RB_H1_N && n_pass_nopipe <= n_pass_default + RB_H1_N, "reach report: counts are sane");
 }
 
+/* 3bnd-fy: black instead of white when the DAL points HUBP1 outside video memory. */
+static void case_p1blank(void) {
+    rb_p1blank_t s;
+    uint32_t v;
+
+    memset(&s, 0, sizeof(s));
+    v = 0xf4u;
+    ck(rb_p1blank_note(&s, 1, RB_P1B_HI_DW, &v) == RB_P1B_NONE, "B1 a good address does nothing");
+    v = 1u;
+    ck(rb_p1blank_note(&s, 0, RB_P1B_HI_DW, &v) == RB_P1B_NONE && !s.held, "B2 not armed");
+    ck(rb_p1blank_note(&s, 1, RB_P1B_HI_DW, &v) == RB_P1B_BLANK && s.held == 1u && v == 1u,
+       "B3 the teardown high word blanks, value unchanged");
+    ck(rb_p1blank_note(&s, 1, RB_P1B_HI_DW, &v) == RB_P1B_NONE && s.blanks == 1u, "B4 once");
+    v = 0xf0012u;
+    (void)rb_p1blank_note(&s, 1, RB_P1B_CNTL_DW, &v);
+    ck(v == 0xf0013u && s.forced == 1u, "B5 a DAL CNTL write keeps the blank bit");
+    v = 1u;
+    ck(rb_p1blank_note(&s, 1, RB_P1B_HI_DW - 0x100u, &v) == RB_P1B_NONE, "B6 another register");
+    v = 0xf4u;
+    ck(rb_p1blank_note(&s, 1, RB_P1B_HI_DW, &v) == RB_P1B_UNBLANK && !s.held, "B7 a good address unblanks");
+    v = 0xf0012u;
+    (void)rb_p1blank_note(&s, 1, RB_P1B_CNTL_DW, &v);
+    ck(v == 0xf0012u, "B8 CNTL untouched when not held");
+    ck(rb_p1blank_cntl(0xf0012u, RB_P1B_BLANK) == 0xf0013u &&
+       rb_p1blank_cntl(0xf0013u, RB_P1B_UNBLANK) == 0xf0012u &&
+       rb_p1blank_cntl(0xf0012u, RB_P1B_NONE) == 0xf0012u, "B9 only bit 0 changes");
+}
+
 int h1addr_tests(void) {
     int before = fails;
     case_member();
     case_counts();
     case_ring_and_period();
+    case_p1blank();
     report_reach();
     printf("h1addr: %s (%d failures)\n", fails == before ? "ok" : "FAILED", fails - before);
     return fails - before;

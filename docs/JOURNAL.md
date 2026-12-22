@@ -79256,3 +79256,11 @@ login load (polled baseline 28-31). User: "OS feels snappy".
 **Fix.** `-rbgpudmubmove` (board default; off `-rbgpunodmubmove`), `src/common/rb_dmubrgn.h`: patches the offset immediate in `intializeReservedVram` (+0x74) to 0x900000 at kext load; the `AMDHWMemory::reserve` hook grows the permanent NDRV reservation 5 -> 10 MB and starts the temporary one above it. Filter ring and VRAM check follow `rb_dmubrgn_base`. hosttest R1-R14, break-it R5 fires. Plugin 49C3F585.
 
 **Check after boot.** Diag `dmubrgn_code`=1, `dmubrgn_base`=9437184, `dmubrgn_resv1`=1, `dmubrgn_resv2`=1; `dmubf` still passing; MSI lit; no lines.
+
+## 3bnd-fy (2026-12-22): boot lines gone (boot 1); MSI white at restart traced and blanked (built, not booted)
+
+**3bnd-fx on the chip.** `dmubrgn_code`=1, base 9437184, resv1=1, resv2=1, `dmubf_code`=1, armed. User: lines gone. One boot (old rate 1 in 20 clean), so probable, not yet proven by repeats.
+
+**White at restart (measured, shutcap).** WindowServer exits 03:16:38; same sample HUBP1 address goes to hi 1 / lo 0x700000, format 8 -> 10, `p1_uflow` 0 -> 2. hi=1 is the DAL's own VRAM base (as in the DMCUB windows); 0x1_00700000 is not video memory.
+
+**Fix.** `-rbgpup1blank` (board default; off `-rbgpunop1blank`), `src/common/rb_p1blank.h`: on that high word set HUBP1_DCHUBP_CNTL.HUBP_BLANK_EN, clear it on the next 0xF4, keep it across DAL CNTL writes. hosttest B1-B9, break-it B5 fires. Diag `p1b_*`.

@@ -385,6 +385,8 @@ static const char *const rb_board_on_tokens[] = {
     "-rbgpuirq",
     /* 3bnd-fx: Apple's DMCUB region out of the boot picture (off: -rbgpunodmubmove) */
     "-rbgpudmubmove",
+    /* 3bnd-fy: external black, not white, at restart (off: -rbgpunop1blank) */
+    "-rbgpup1blank",
 };
 #define RB_BOARD_ON_COUNT \
     (sizeof(rb_board_on_tokens) / sizeof(rb_board_on_tokens[0]))
