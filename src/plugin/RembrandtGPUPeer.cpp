@@ -4805,6 +4805,19 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     OSNumber *dirq = OSDynamicCast(OSNumber, dict->getObject("RBGPUIrqTry"));
     if (dirq) {
         handled++;
+        /* 3bnd-fs: is MSI actually on?  Reads only. */
+        if (pciDevice) {
+            UInt8 cap = 0;
+            rbgpu_diag_set_num("irq_pcicmd", pciDevice->configRead16(kIOPCIConfigCommand));
+            if (pciDevice->findPCICapability(kIOPCICapabilityIDMSI, &cap) && cap) {
+                const uint16_t ctl = pciDevice->configRead16(static_cast<UInt8>(cap + 2));
+                rbgpu_diag_set_num("irq_msictl", ctl);
+                rbgpu_diag_set_num("irq_msiaddr",
+                                   pciDevice->configRead32(static_cast<UInt8>(cap + 4)));
+                rbgpu_diag_set_num("irq_msidata", pciDevice->configRead16(
+                                   static_cast<UInt8>(cap + ((ctl & 0x80u) ? 12 : 8))));
+            }
+        }
         if (rbgpu_irq_try_3bndfp(dirq->unsigned32BitValue()) != 0u)
             rc = kIOReturnBadArgument;
     }

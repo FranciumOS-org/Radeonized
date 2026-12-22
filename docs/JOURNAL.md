@@ -79068,3 +79068,19 @@ made by the dial's own task, and only the handles it got, go to AMD's
 framebuffer 0 (`irq_fb`, `irq_hooked`, `irq_redir`, `irq_regret`). Without
 `irqtry on` all three pass through. Hosttest + break-it check. Not yet run.
 
+
+## 3bnd-fr - ring interrupts register and enable, none arrives (tag: perf, interrupt)
+
+Plugin E9757607, `irqtry on`: `irq_redir` 32 (= the old table size), regret 0;
+ring 0 and compute 3-9 enabled. A compute ring registers 4 sources
+(0xff000152..155), so 41 handles exist: table now 128. `tools/irqfire.sh`
+(20 s, gapload x5, positive-control probes listed): hardware enable ran for
+0x60000400 and 0xff000152..155; `timeStampInterruptCallback`,
+`AmdInterruptManager::handler` (the MSI handler) and `callbackHandler` ran
+0 times. Only 'txni' notifies (software). So no GPU interrupt of any kind
+reaches macOS. gapload 27.9-40.4 ms, unchanged.
+
+Next (3bnd-fs, plugin 0F0B954B): read the IH ring (OSSSYS seg0 0x10A0,
+Linux `navi10_ih.c` / `osssys_5_0_0_offset.h`) and the PCI MSI capability:
+`sudo sh tools/ihsnap.sh`. RB_CNTL bit 0 = ring on, bit 17 = interrupts on;
+WPTR moving with no MSI = delivery; WPTR 0 = the ring is never written.

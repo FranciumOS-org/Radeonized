@@ -271,6 +271,14 @@ int poke_tests(void) {
            "BK break-it: the disjointness counter fires on a planted listed dword");
     }
 
+    /* 3bnd-fs: the IH ring reads, never writes. */
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, 0x1124u, 0u), 1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_READ_OK, "3bnd-fs IH_RB_WPTR read passes");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_WRITE, 0x1120u, 1u), 1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bnd-fs IH_RB_CNTL write refuses");
+    v = rb_poke_plan(rb_poke_pack(RB_POKE_OP_READ, 0x1128u, 0u), 1, 1, NULL, NULL, NULL);
+    ck(v == RB_POKE_V_NOT_LISTED, "3bnd-fs one past the IH block refuses");
+
     if (fails == 0)
         printf("poke: ok\n");
     return fails;

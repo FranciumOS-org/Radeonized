@@ -125,12 +125,23 @@ static inline int rb_poke_write_listed(uint32_t dw)
             rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, dw)) ? 1 : 0;
 }
 
+/* 3bnd-fs: the interrupt ring, READ ONLY. OSSSYS seg0 0x10A0 (this chip's IP
+ * discovery) + osssys_5_0_0_offset.h: RB_CNTL, RB_BASE, BASE_HI, RPTR, WPTR,
+ * WPTR_ADDR_HI, WPTR_ADDR_LO, DOORBELL_RPTR (0x1120..0x1127), IH_CNTL 0x1160,
+ * IH_STATUS 0x1162, IH_CHICKEN 0x122c. */
+static inline int rb_poke_ih_listed(uint32_t dw)
+{
+    return ((dw >= 0x1120u && dw <= 0x1127u) || dw == 0x1160u ||
+            dw == 0x1162u || dw == 0x122cu) ? 1 : 0;
+}
+
 /* The read set: the write set, the RBPipe1Snap list, and the 3bu read-only table
  * (pipe-0 HUBP/MPCC/CNVC/DSCL, DCHUBBUB_DET0..3, COMPBUF, ARB watermark, DCN_VM) and
  * the graphics hub GCVM_CONTEXT0 dwords (poke_gen GC_RD, 3bnv). */
 static inline int rb_poke_read_listed(uint32_t dw)
 {
     return (rb_poke_write_listed(dw) || rb_poke_snap_listed(dw) ||
+            rb_poke_ih_listed(dw) ||
             rb_poke_in_tbl(rb_poke_rd_tbl, RB_POKE_RD_COUNT, dw)) ? 1 : 0;
 }
 
