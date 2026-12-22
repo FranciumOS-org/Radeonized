@@ -622,18 +622,18 @@ static void test_region(void) {
     ck(rb_dmubrgn_check(fn, sizeof(fn), 1) == RB_DMUBRGN_BYTES, "R5 another selector refused");
 
     off = base; size = RB_DMUBRGN_NDRV1;
-    ck(rb_dmubrgn_resv(1, 0, base, &off, &size) == 1 && off == base &&
+    ck(rb_dmubrgn_resv(RB_DMUBRGN_NDRV1_WIDE, 0, base, &off, &size) == 1 && off == base &&
        size == RB_DMUBRGN_NDRV1_WIDE, "R6 first reservation widened");
     ck(off + size >= base + RB_DMUBRGN_MOVED + RB_DMUBRGN_SIZE, "R7 it covers the moved region");
     off = base + RB_DMUBRGN_NDRV1; size = RB_DMUBRGN_NDRV2;
-    ck(rb_dmubrgn_resv(1, 0, base, &off, &size) == 2 && off == base + RB_DMUBRGN_NDRV1_WIDE &&
+    ck(rb_dmubrgn_resv(RB_DMUBRGN_NDRV1_WIDE, 0, base, &off, &size) == 2 && off == base + RB_DMUBRGN_NDRV1_WIDE &&
        size == RB_DMUBRGN_NDRV2, "R8 second reservation starts above it");
     off = base; size = RB_DMUBRGN_NDRV1;
     ck(rb_dmubrgn_resv(0, 0, base, &off, &size) == 0 && size == RB_DMUBRGN_NDRV1, "R9 not armed");
-    ck(rb_dmubrgn_resv(1, 0x1e, base, &off, &size) == 0 && size == RB_DMUBRGN_NDRV1,
+    ck(rb_dmubrgn_resv(RB_DMUBRGN_NDRV1_WIDE, 0x1e, base, &off, &size) == 0 && size == RB_DMUBRGN_NDRV1,
        "R10 another originator untouched");
     off = base + 0x1000000ull; size = 0x7e9000ull;
-    ck(rb_dmubrgn_resv(1, 0, base, &off, &size) == 0 && size == 0x7e9000ull, "R11 other sizes untouched");
+    ck(rb_dmubrgn_resv(RB_DMUBRGN_NDRV1_WIDE, 0, base, &off, &size) == 0 && size == 0x7e9000ull, "R11 other sizes untouched");
 
     /* The ring the filter writes follows the region. */
     ck(RB_DMUBF_RING_VRAM == 0x4aae00ull, "R12 stock ring position");

@@ -9,6 +9,7 @@
 #include <sys/proc.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>  /* 3bnd-ak: the controller class lookup */
+#include <IOKit/IOPlatformExpert.h>  /* 3bnd-gr: the console size */
 #include <pexpert/pexpert.h>
 
 /* 3bnd-ed: the feature gate and the board's value default, defined in
@@ -6668,9 +6669,22 @@ struct RbReserveRec { void *mem; void *elem; uint64_t off; uint64_t size; int or
 static RbReserveRec g_reserve_recs[8];
 static int g_reserve_rec_count = 0;
 
+/* 3bnd-gr: how far Apple's permanent reservation has to reach on this boot. */
+static uint64_t rbgpu_resv_end(void) {
+    uint64_t end = rbgpu_arg("-rbgpudmubmove") ? RB_DMUBRGN_NDRV1_WIDE : 0u;
+    if (rbgpu_arg("-rbgpufbcursor") && IOService::getPlatform()) {
+        PE_Video v {};
+        IOService::getPlatform()->getConsoleInfo(&v);
+        const uint64_t cur = rb_cursor_vram_off(static_cast<uint64_t>(v.v_rowBytes) * v.v_height);
+        if (cur && cur + RB_CUR_RESV_BYTES > end) end = cur + RB_CUR_RESV_BYTES;
+    }
+    return end;
+}
+
 static bool hooked_AMDHWMemory_reserve(void *this_ptr, void *elem, uint64_t offset, uint64_t size, bool flag, int originator) {
     /* 3bnd-fx: widen the permanent NDRV reservation over the moved DMCUB region. */
-    const int rgn = rb_dmubrgn_resv(rbgpu_arg("-rbgpudmubmove") ? 1 : 0, originator,
+    const uint64_t perm_end = originator == 0 ? rbgpu_resv_end() : 0u;
+    const int rgn = rb_dmubrgn_resv(perm_end, originator,
         this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x50) : 0,
         &offset, &size);
     // Log this+0x50 (base) and this+0x68 (allocator)
@@ -6683,6 +6697,7 @@ static bool hooked_AMDHWMemory_reserve(void *this_ptr, void *elem, uint64_t offs
     }
     if (rgn) {
         rbgpu_diag_set_num(rgn == 1 ? "dmubrgn_resv1" : "dmubrgn_resv2", ret ? 1 : 0);
+        rbgpu_diag_set_num("resv_perm", perm_end);   /* 3bnd-gr */
         rbgpu_log("3bnd-fx: NDRV reservation %d -> off 0x%llx size 0x%llx ret %d",
                   rgn, offset, size, ret ? 1 : 0);
     }

@@ -84,10 +84,10 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
   and multisample surfaces to linear again. That is the broken old behaviour
   (GL window depth/MSAA buffers fail to present); here as the disarm.
 
-- `-rbgpufbcursor` (3bnd-gj, framebuffer): report a hardware cursor for the
-  internal panel, on from boot (3bnd-gq). `sudo build/out/fbcursor off|on`
-  switches it live (`tools/fbcursor.m`); remove with
-  `sudo tools/efi.sh bootarg remove -rbgpufbcursor`.
+- `-rbgpufbcursor` (3bnd-gj, framebuffer; a default since 3bnd-gr, off:
+  `-rbgpunofbcursor`): hardware cursor on the internal panel. Its video memory
+  sits above the boot picture (8 MB at 1080p), reserved by the plugin. Live:
+  `sudo build/out/fbcursor off|on`.
 
 - `-rbgpunocurhi` (3bnd-gn): leave the DAL's cursor address-high word as
   written (0x1, not video memory here: the external pointer is a white square).

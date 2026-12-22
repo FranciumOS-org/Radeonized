@@ -45,7 +45,9 @@
  * permanent reservation [0, 10 MB) - only when the plugin has widened it
  * (rb_dmubrgn.h) - above the 1080p boot picture (ends 0x7E9000) and below the
  * DMCUB region (9 MB). Apple's own cursor slots are the twelve 256 KB at 0. */
-#define RB_CUR_VRAM_OFF     0x00800000u
+#define RB_CUR_VRAM_MIN     0x00800000ull
+#define RB_CUR_VRAM_MAX     0x04000000ull  /* above this: no hardware cursor */
+#define RB_CUR_RESV_BYTES   0x00100000ull  /* reserved from the offset up */
 #define RB_CUR_BUF_BYTES    0x00040000u   /* 256 * 256 * 4 */
 #define RB_CUR_BUFS         2u
 
@@ -101,6 +103,18 @@ static inline uint32_t rb_cursor_dst_x(uint32_t src_x, uint32_t ref_khz, uint32_
     if (pix_khz == 0u) { return 0u; }
     const uint64_t v = (uint64_t)src_x * ref_khz / pix_khz;
     return v > 0x1FFFu ? 0x1FFFu : (uint32_t)v;
+}
+
+/* 3bnd-gr: where the two buffers go, from the size of the boot picture (the
+ * console at VRAM 0): 1 MB aligned above it, never below 8 MB, and clear of the
+ * moved DMCUB region [9 MB, 10 MB). The plugin reserves this spot and the
+ * framebuffer uses it; both ask here. 0 = no hardware cursor. */
+static inline uint64_t rb_cursor_vram_off(uint64_t boot_bytes) {
+    if (boot_bytes == 0u || boot_bytes > RB_CUR_VRAM_MAX) { return 0u; }
+    uint64_t off = (boot_bytes + 0xFFFFFull) & ~0xFFFFFull;
+    if (off < RB_CUR_VRAM_MIN) { off = RB_CUR_VRAM_MIN; }
+    if (off + RB_CUR_RESV_BYTES > 0x00900000ull && off < 0x00a00000ull) { off = 0x00a00000ull; }
+    return off <= RB_CUR_VRAM_MAX ? off : 0u;
 }
 
 /* 3bnd-gn: the DAL's idea of where video memory starts is 0x1_00000000; this

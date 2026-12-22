@@ -67,18 +67,20 @@ static inline uint32_t rb_dmubrgn_check(const uint8_t *fn, uint64_t avail, int a
  * was widened, 2 when the second was moved up, 0 when untouched. Keyed on the
  * feature being armed, not on the patch having landed: the accelerator may
  * reserve before or after the framebuffer loads, and a 10 MB reservation with
- * the region unmoved costs only the memory. */
-static inline int rb_dmubrgn_resv(int armed, int originator, uint64_t vram_base,
+ * the region unmoved costs only the memory.
+ * 3bnd-gr: `perm_end` is how far the permanent reservation must reach (the DMCUB
+ * region, the cursor buffers, or both); 0 or <= 5 MB leaves Apple's alone. */
+static inline int rb_dmubrgn_resv(uint64_t perm_end, int originator, uint64_t vram_base,
                                   uint64_t *off, uint64_t *size)
 {
-    if (!armed || originator != 0 || !off || !size || !vram_base)
+    if (perm_end <= RB_DMUBRGN_NDRV1 || originator != 0 || !off || !size || !vram_base)
         return 0;
     if (*off == vram_base && *size == RB_DMUBRGN_NDRV1) {
-        *size = RB_DMUBRGN_NDRV1_WIDE;
+        *size = perm_end;
         return 1;
     }
     if (*off == vram_base + RB_DMUBRGN_NDRV1 && *size == RB_DMUBRGN_NDRV2) {
-        *off = vram_base + RB_DMUBRGN_NDRV1_WIDE;
+        *off = vram_base + perm_end;
         return 2;
     }
     return 0;

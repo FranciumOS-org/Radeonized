@@ -2,12 +2,13 @@
 /* 3bnd-gj: the internal panel's hardware cursor (DCN pipe 0). Register values and
  * order are in src/common/rb_cursor.h; this is the mechanism.
  *
- * -rbgpufbcursor offers the capability to IOGraphics and turns it on;
+ * -rbgpufbcursor (a default, 3bnd-gr) offers the capability and turns it on;
  * RBFBCursor=0 at runtime (tools/fbcursor.m) stops it, =1 restarts it. Until the
  * video memory is known to be reserved, images are refused (software cursor).
  *
  * setCursorImage/setCursorState run under IOGraphics' shared-memory semaphore:
  * memory and register stores only, no allocation, log or setProperty. */
+#include <IOKit/IOPlatformExpert.h>   /* 3bnd-gr: the console size */
 #include "RBAMDFramebuffer.hpp"
 #include <IOKit/IOLib.h>
 #include <IOKit/pci/IOPCIDevice.h>
@@ -35,18 +36,23 @@ uint32_t RBAMDFramebuffer::curRead(uint32_t reg)
 
 void RBAMDFramebuffer::curSetup(void)
 {
-    char buf[16];
     curOffered = false;
-    if (!PE_parse_boot_argn("-rbgpufbcursor", buf, sizeof(buf))) { return; }
+    if (!argEnabled("-rbgpufbcursor")) { return; }     /* 3bnd-gr: default on */
     if (!hubpReady || !hubpRegs || hubpIndex != 0u || !pci) { curWhy = kCurNoRegs; return; }
     /* The buffer's bus address is the frame buffer's base plus our offset, so
      * the firmware's surface must be that base (MC 0xF4_00000000 here). */
     if ((hubpOrig >> 32) != 0xF4u || (hubpOrig & 0xFFFFFFu) != 0u) { curWhy = kCurFbBase; return; }
-    curMc = hubpOrig + RB_CUR_VRAM_OFF;
+    /* 3bnd-gr: the spot follows the boot picture's size; the plugin reserves it
+     * from the same number and publishes how far it reached. */
+    PE_Video v {};
+    getPlatform()->getConsoleInfo(&v);
+    curOff = rb_cursor_vram_off(static_cast<uint64_t>(v.v_rowBytes) * v.v_height);
+    if (curOff == 0u || curOff < static_cast<uint64_t>(geoW) * geoH * 4u) { curWhy = kCurNoVram; return; }
+    curMc = hubpOrig + curOff;
 
     IODeviceMemory *bar0 = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
     IODeviceMemory *sub = bar0 ? IODeviceMemory::withSubRange(
-        bar0, RB_CUR_VRAM_OFF, RB_CUR_BUFS * RB_CUR_BUF_BYTES) : nullptr;
+        bar0, curOff, RB_CUR_BUFS * RB_CUR_BUF_BYTES) : nullptr;
     if (sub) {
         curMap = sub->map(kIOMapWriteCombineCache);
         sub->release();
@@ -57,7 +63,9 @@ void RBAMDFramebuffer::curSetup(void)
     curScratch = static_cast<uint32_t *>(IOMallocAligned(kScratch, PAGE_SIZE));
     if (!curScratch) { curWhy = kCurNoMem; return; }
     curRefKHz = 48000u;
-    curPixKHz = 342000u;       /* 2106 x 1129 at 143.83 Hz */
+    /* The measured pixel clock; else a 144 Hz raster with its blanking. */
+    curPixKHz = modeClkHz ? modeClkHz / 1000u
+                          : static_cast<uint32_t>(static_cast<uint64_t>(geoW) * geoH * 160u / 1000u);
     curOffered = true;
     curOn = true;              /* 3bnd-gq: proven; RBFBCursor=0 turns it off */
     LOG("3bnd-gj: hardware cursor offered and on; RBFBCursor=0 turns it off");
@@ -191,10 +199,10 @@ void RBAMDFramebuffer::curPublish(void)
                 if (OSDictionary *d = OSDynamicCast(OSDictionary, o)) {
                     OSNumber *a = OSDynamicCast(OSNumber, d->getObject("dmubrgn_resv1"));
                     OSNumber *b = OSDynamicCast(OSNumber, d->getObject("dmubrgn_resv2"));
-                    OSNumber *c = OSDynamicCast(OSNumber, d->getObject("dmubrgn_base"));
+                    OSNumber *c = OSDynamicCast(OSNumber, d->getObject("resv_perm"));
                     curReserved = a && b && c && a->unsigned32BitValue() == 1u &&
                                   b->unsigned32BitValue() == 1u &&
-                                  c->unsigned32BitValue() == 0x900000u;
+                                  c->unsigned64BitValue() >= curOff + RB_CUR_RESV_BYTES;
                 }
                 if (o) { o->release(); }
                 peer->release();

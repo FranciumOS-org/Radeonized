@@ -79539,3 +79539,13 @@ User, `fbcursor now on` with 4B7C2337: "yes its 100 FPS" (curnow_commits > 7000)
 So gp's cause holds. Now default: the plugin's `now` once routed, and the panel
 cursor's dial whenever `-rbgpufbcursor` offers it (images refused, so software
 cursor, until the reservation is confirmed). Built, not booted with defaults.
+
+## 3bnd-gr (2026-12-22): hardware cursor for any machine (built, not booted)
+
+gj-gq only worked here: opt-in boot-arg, buffers at a fixed 8 MB (inside the
+boot picture on screens above 1080p), reservation only under `-rbgpudmubmove`
+(board-gated), this panel's pixel clock. Now: `-rbgpufbcursor` is a default,
+`rb_cursor_vram_off` places the buffers from the console size (plugin reserves,
+framebuffer checks `resv_perm`), the clock is `modeClkHz`. On this board the
+numbers are unchanged (8 MB, reserve to 10 MB). Other machines: unmeasured.
+The external pointer fixes (gl, gn, gp) already apply wherever the DAL is on.

@@ -60,8 +60,17 @@ int cursor_tests(void) {
     ck(rb_cursor_dal_hi(0x3c15, 1) == 1 && rb_cursor_dal_hi(0x3b3a, 1) == 1,
        "the low word and the panel's pipe are never touched");
 
-    ck(RB_CUR_VRAM_OFF >= 0x7E9000u &&
-       RB_CUR_VRAM_OFF + RB_CUR_BUFS * RB_CUR_BUF_BYTES <= 0x00900000u,
-       "buffers sit between the boot picture and the DMCUB region");
+    ck(rb_cursor_vram_off(0x7E9000) == 0x800000, "1080p: 8 MB, under the moved DMCUB region");
+    ck(rb_cursor_vram_off(1366 * 768 * 4) == 0x800000, "smaller screens: still 8 MB");
+    ck(rb_cursor_vram_off(1920 * 1200 * 4) == 0xa00000, "1920x1200: past the DMCUB region");
+    ck(rb_cursor_vram_off(2560 * 1600 * 4) == 0x1000000, "2560x1600: above its boot picture");
+    for (uint64_t b = 0x100000; b <= RB_CUR_VRAM_MAX; b += 0x3f000) {
+        const uint64_t o = rb_cursor_vram_off(b);
+        ck(o == 0 || (o >= b && o >= RB_CUR_VRAM_MIN &&
+                      (o + RB_CUR_BUFS * RB_CUR_BUF_BYTES <= 0x900000 || o >= 0xa00000)),
+           "never inside the picture or the DMCUB region");
+        if (fails) break;
+    }
+    ck(rb_cursor_vram_off(0) == 0 && rb_cursor_vram_off(1ull << 31) == 0, "unknown or absurd: none");
     return fails;
 }
