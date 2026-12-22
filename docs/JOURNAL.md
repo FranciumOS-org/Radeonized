@@ -79016,3 +79016,8 @@ sub 1 = 131.7 / 172.2 ms, sub 4 = 27.7 / 27.7, sub 8 = 13.3 / 12.4; gap p90
 7.0 / 1.72 / 0.86 ms. The retire poll is the only thing advancing the queue.
 MSI is on (IOPCIMSIMode, 1 vector), so the next question is the IH path. Frame
 pacing under sub 4 vs 8 (`tools/subpace.sh`) not yet measured.
+
+`subpace.sh` (sub 4 vs 8, three rounds, 480x300 test windows, animated
+background intended on screen): inconclusive. Laptop fps sub 4 = 139/52/79,
+sub 8 = 45/64/85; the load swung more than any dial effect. `rbpoke` cannot
+read IH registers (not in its read list), so next is `tools/irqtrace.sh`.
