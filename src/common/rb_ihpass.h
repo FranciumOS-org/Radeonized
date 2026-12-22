@@ -27,12 +27,14 @@
 
 #define RB_IH_CNTL_ENABLE   0x00000001u
 #define RB_IH_CNTL_INTR     0x00020000u
+#define RB_IH_CNTL_REARM    0x00200000u   /* an RPTR write short of WPTR sends again */
 #define RB_IH_CNTL_SPACE(v) (((v) >> 28) & 7u)
 #define RB_IH_SPACE_BUS     1u      /* Apple's ring is system memory */
 
 #define RB_IH_MODE_OFF      0u
 #define RB_IH_MODE_DRY      1u      /* ring on, interrupt off: look before it fires */
 #define RB_IH_MODE_FULL     2u      /* a trial: cut off again, rb_ih_cut_check */
+#define RB_IH_MODE_NOREARM  4u      /* the same trial with RPTR_REARM left out */
 
 /* The trial's cut-off.  Full mode froze the machine once (2026-12-22), so it
  * only runs bounded: a storm trips the window count from inside the handler, and
@@ -43,6 +45,11 @@
 #define RB_IH_CUT_STORM     1u
 #define RB_IH_CUT_TIME      2u      /* seen by the handler */
 #define RB_IH_CUT_TIMER     3u      /* seen by the timer */
+
+static inline int rb_ih_trial(uint32_t mode)
+{
+    return mode == RB_IH_MODE_FULL || mode == RB_IH_MODE_NOREARM;
+}
 
 typedef struct {
     uint64_t start, win;    /* ns; start 0 = no trial */
@@ -89,7 +96,8 @@ static inline int rb_ih_write(rb_ihpass_t *s, uint32_t dw, uint32_t val, uint32_
             val &= ~(RB_IH_CNTL_ENABLE | RB_IH_CNTL_INTR);
             s->gated++;
         }
-        if (mode != RB_IH_MODE_FULL) { val &= ~RB_IH_CNTL_INTR; }
+        if (!rb_ih_trial(mode)) { val &= ~RB_IH_CNTL_INTR; }
+        if (mode == RB_IH_MODE_NOREARM) { val &= ~RB_IH_CNTL_REARM; }
         s->cntl = val;
     }
     s->passed++;

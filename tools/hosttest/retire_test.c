@@ -110,6 +110,11 @@ static int ihpass_tests(void)
     IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, (on & 0x8fffffffu) | 0x40000000u, &o) &&
           !(o & 0x20001u), "wrong address space: ring stays off");
     IWANT(s.gated == 4u, "gated counted");
+    s.mode = RB_IH_MODE_NOREARM;
+    IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on | RB_IH_CNTL_REARM, &o) &&
+          o == (on & ~RB_IH_CNTL_REARM) && (o & RB_IH_CNTL_INTR), "norearm: interrupt on, rearm off");
+    IWANT(rb_ih_trial(RB_IH_MODE_NOREARM) && rb_ih_trial(RB_IH_MODE_FULL) &&
+          !rb_ih_trial(RB_IH_MODE_DRY), "both trials are cut off");
     s.mode = RB_IH_MODE_DRY;
     IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on, &o) && o == (on & ~0x20000u), "dry keeps the interrupt off");
     IWANT(!rb_ih_write(&s, 0x1128u, 1u, &o) && !rb_ih_write(&s, 0x112cu, 1u, &o) &&

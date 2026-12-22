@@ -1,11 +1,11 @@
 #!/bin/sh
-# 3bnd-ft: sudo sh tools/ihwatch.sh dry|trial - turns the interrupt ring on, makes
+# 3bnd-ft: sudo sh tools/ihwatch.sh dry|trial|norearm - turns the interrupt ring on, makes
 # GPU work and turns it off.  dry: interrupt off, dtrace shows the ring entries.
 # trial: interrupt on, the plugin cuts it off within 2 s; its counters and NVRAM
-# rbgpu-ih say what happened.
+# rbgpu-ih say what happened.  norearm: the trial without RPTR_REARM.
 cd "$(dirname "$0")/.." || exit 1
 mode=$1
-case $mode in dry|trial) ;; *) echo "usage: ihwatch.sh dry|trial"; exit 2;; esac
+case $mode in dry|trial|norearm) ;; *) echo "usage: ihwatch.sh dry|trial|norearm"; exit 2;; esac
 out=build/ihwatch-$mode.txt
 trace=build/ihwatch-$mode.dtrace
 rm -f "$out" "$trace"

@@ -79145,3 +79145,21 @@ written for thread context; not shown to be the freeze). Read: ih_cut (1 storm,
 2/3 time), ih_irqs, ih_peak, ih_after, ih_ow* (handler's non-ring writes: dw<<32
 | passed<<31 | count), ih_rc 10 = cut-off unavailable, NVRAM rbgpu-ih (armed /
 300ms / end). A handler stuck with the ring off would still hang.
+
+#### Bounded trial: it is an interrupt storm (2026-12-22, plugin 4456322B)
+`ihwatch.sh trial` did not freeze: ih_cut 1 (storm), ih_irqs 2001 inside one 100 ms
+window, ih_after 0, no non-ring writes, ih_pass 2025 = 24 setup + one ring write per
+handler run, ih_rptr 0x20. gapload 33-36 ms after (baseline 28-31).
+Static (fb.dis): handler 0xc11fe80 -> 0xc1299c8 -> 0xc12ac86 -> c12d4c2/c12d879 ->
+pending check c12e0a0 (ring vtable get_wptr, then process c12e4c3, else rewrite the
+read pointer when ring+0xe4 bit 0). Every path ends in one set_rptr, matching the
+count. get_wptr (c139344) reads the write-back when ring+0xe4 bit 1, else 0x1124.
+NOT established: why software sees one entry only (stale write-back?) with the chip
+re-raising.
+
+#### Trace and no-rearm trial (2026-12-22, plugin 0CE30523, not yet run)
+`ihwatch.sh trial` again, then `ihwatch.sh norearm` (dial 4: IH_RB_CNTL bit 21
+RPTR_REARM left out; same cut-off). New: ih_tr00..31 = the handler's ring writes
+(first 8, then every 128th): dw<<48 | (WPTR register >> 2)<<32 | value written.
+Read: value stuck while WPTR climbs = software's view of WPTR is stale. norearm
+without ih_cut = the re-send bit feeds the storm; ih_irqs over 2 s is the real rate.
