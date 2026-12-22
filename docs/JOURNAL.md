@@ -78960,3 +78960,10 @@ pipe is tried live by replugging the cable, and a reboot returns to today's stat
 ## 3bnd-fj (2026-12-21): the 60 Hz cap is the 150 MHz lift; raised to 230 MHz (built, hosttested, NOT loaded)
 
 RBRangeLog, live on plugin E12DF041: `validateTimingRange` gets range max pclk 100 MHz x n (n = 1) and fails every 1920x1080 offer. The 3bnd-ej lift only covered <= 150 MHz, so 198.5 MHz (84.9 Hz) and 228 MHz (99.65 Hz) stayed refused. `RB_RANGELOG_LIFT_PCLK_MAX` is now 230 MHz. Link headroom: DP 2 lanes HBR2 = 8.64 Gbps; 228 MHz at 30 bpp = 6.84 Gbps. The adapter's DPCD TMDS limit is 340 MHz. Not measured: a picture above 60 Hz. Plugin 37260AA1.
+
+## 3bnd-fk (2026-12-21): the second refusal of 85/100 Hz is the HBR x2 link; -rbgpudalhbr2 (built, hosttested, NOT loaded)
+
+- Boot on 37260AA1: range check lifted (rng_lifted 35/35), but 228 and 198.5 MHz still return 0xe00002c7. CODE: the path check is the DAL's vt[0x138] (0xbfbd0dc, dc_validate_stream shape; != DC_OK -> c7).
+- `dlp_rate` 0x0a is HBR (2.7 Gbps), not HBR2. Entries 3bnd-dv and 3bnd-fj say "HBR2, 8.64 Gbps": WRONG. HBR x2 payload is 4.32 Gbps; 1080p60 24 bpp is 3.56, 84.9 Hz is 4.76, 99.65 Hz is 5.47. INFERRED as the cause (the failing sub-check was not observed).
+- The sink reports max HBR2 x2 (DPCD 0x001 = 0x14) and Linux passed an HBR2 x2 training (3bnd-aw).
+- `-rbgpudalhbr2` changes only the link preference (setter and getter) to 0x14. The fail-safe cap stays HBR. Not measured: training at HBR2 under macOS.

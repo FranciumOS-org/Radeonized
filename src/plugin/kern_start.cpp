@@ -17361,6 +17361,7 @@ void rbgpu_pipe1_refresh(void) {
 typedef void (*t_dlp_set_fn)(void *dc, const void *settings, const void *lt,
                              void *link, uint8_t skip);
 typedef const void *(*t_dlp_get_fn)(void *link);
+static uint32_t g_dlp_rate = RB_DLP_RATE_DEF;   /* 3bnd-fk: -rbgpudalhbr2 makes it HBR2 */
 static t_dlp_set_fn orig_dlp_set = nullptr;
 static t_dlp_get_fn orig_dlp_get = nullptr;
 
@@ -17429,10 +17430,10 @@ static void hooked_dlp_set(void *dc, const void *settings, const void *lt,
         return;
     }
     uint8_t buf[RB_DLP_BUF_BYTES];
-    rb_dlp_merge(buf, settings, RB_DLP_LANES_DEF, RB_DLP_RATE_DEF);
+    rb_dlp_merge(buf, settings, RB_DLP_LANES_DEF, g_dlp_rate);
     ++g_dlp_set_ext;
-    if (RB_DLP_LANES_DEF != inL || RB_DLP_RATE_DEF != inR) { ++g_dlp_set_chg; }
-    rbgpu_dlp_publish_set(idx, sig, skip, inL, inR, RB_DLP_LANES_DEF, RB_DLP_RATE_DEF, verdict);
+    if (RB_DLP_LANES_DEF != inL || g_dlp_rate != inR) { ++g_dlp_set_chg; }
+    rbgpu_dlp_publish_set(idx, sig, skip, inL, inR, RB_DLP_LANES_DEF, g_dlp_rate, verdict);
     orig_dlp_set(dc, buf, lt, link, skip);
 }
 
@@ -17475,9 +17476,9 @@ static const void *hooked_dlp_get(void *link) {
     }
 
     uint8_t *buf = g_dlp_buf[rb_dlp_slot(g_dlp_slot_n++)];
-    rb_dlp_merge(buf, src, RB_DLP_LANES_DEF, RB_DLP_RATE_DEF);
+    rb_dlp_merge(buf, src, RB_DLP_LANES_DEF, g_dlp_rate);
     ++g_dlp_get_ext;
-    if (RB_DLP_LANES_DEF != inL || RB_DLP_RATE_DEF != inR) { ++g_dlp_get_chg; }
+    if (RB_DLP_LANES_DEF != inL || g_dlp_rate != inR) { ++g_dlp_get_chg; }
     if (pub) {
         rbgpu_diag_set_num("dlp_get_n",    g_dlp_get_n);
         rbgpu_diag_set_num("dlp_get_link", lp);
@@ -17490,7 +17491,7 @@ static const void *hooked_dlp_get(void *link) {
         rbgpu_diag_set_num("dlp_get_ext",   g_dlp_get_ext);
         rbgpu_diag_set_num("dlp_get_chg",   g_dlp_get_chg);
         rbgpu_diag_set_num("dlp_get_out_l", RB_DLP_LANES_DEF);
-        rbgpu_diag_set_num("dlp_get_out_r", RB_DLP_RATE_DEF);
+        rbgpu_diag_set_num("dlp_get_out_r", g_dlp_rate);
     }
     return buf;
 }
@@ -17503,6 +17504,7 @@ static void rbgpu_dlp_apply(KernelPatcher &patcher, size_t id,
     const uint32_t armed = (rbgpu_arg("-rbgpudallinkpref") && !rbgpu_stock()) ? 1u : 0u;
     const uint32_t osOk  = rb_os_derived(getKernelVersion(), RB_OSD_KEXTOFF) ? 1u : 0u;
     g_dlp_armed = armed;
+    g_dlp_rate  = rb_dlp_rate(rbgpu_arg("-rbgpudalhbr2") ? 1u : 0u);
     g_dlp_osok  = osOk;
 
     /* Seeded before anything can refuse, so every key exists on every path (rule 14). */
@@ -17513,7 +17515,7 @@ static void rbgpu_dlp_apply(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_num("dlp_set_fn_ok", 0);
     rbgpu_diag_set_num("dlp_get_fn_ok", 0);
     rbgpu_diag_set_num("dlp_lanes",     RB_DLP_LANES_DEF);
-    rbgpu_diag_set_num("dlp_rate",      RB_DLP_RATE_DEF);
+    rbgpu_diag_set_num("dlp_rate",      g_dlp_rate);
     rbgpu_dlp_publish_set(RB_DLP_IDX_NONE, 0u, 0u, 0u, 0u, 0u, 0u, RB_DLP_V_UNSET);
     rbgpu_diag_set_num("dlp_get_n", 0);
     rbgpu_diag_set_num("dlp_get_ext", 0);

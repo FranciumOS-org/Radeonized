@@ -74,6 +74,10 @@ static const uint8_t rb_dlp_get_prologue[RB_DLP_GET_PROLOGUE_N] = {
 /* The replacement: 2 lanes, rate 0x0a (HBR, 2.7 Gbps). Boot-arg -rbgpudallinkpref. */
 #define RB_DLP_LANES_DEF       2u
 #define RB_DLP_RATE_DEF        0x0au
+/* 3bnd-fk: -rbgpudalhbr2 asks for HBR2 (0x14, 5.4 Gbps): 4.32 Gbps of HBR x2 payload
+ * does not carry 1080p above 60 Hz. The fail-safe cap (rb_dallink.h) stays HBR. */
+#define RB_DLP_RATE_HBR2       0x14u
+static inline uint32_t rb_dlp_rate(uint32_t hbr2) { return hbr2 ? RB_DLP_RATE_HBR2 : RB_DLP_RATE_DEF; }
 #define RB_DLP_BUF_BYTES      16u   /* the dc_link_settings the callee copies       */
 #define RB_DLP_SLOTS           4u   /* getter return buffers, used round robin      */
 #define RB_DLP_IDX_NONE        0xffu

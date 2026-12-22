@@ -104,6 +104,9 @@ static void case_defaults(void) {
     ck(rb_dls_lanes_ok(RB_DLP_LANES_DEF) == 1u, "S1 default lanes is a table value");
     ck(rb_dls_rate_ok(RB_DLP_RATE_DEF) == 1u, "S1 default rate is a table value");
     ck(RB_DLP_LANES_DEF == 2u && RB_DLP_RATE_DEF == 0x0au, "S1 default is 2 lanes, 0x0a");
+    ck(rb_dlp_rate(0u) == 0x0au, "3bnd-fk without -rbgpudalhbr2 the rate is HBR");
+    ck(rb_dlp_rate(1u) == 0x14u, "3bnd-fk -rbgpudalhbr2 asks for HBR2");
+    ck(rb_dls_rate_ok(RB_DLP_RATE_HBR2) == 1u, "3bnd-fk HBR2 is a table value");
 }
 
 static void case_anchor(void) {
