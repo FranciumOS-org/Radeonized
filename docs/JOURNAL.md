@@ -79616,3 +79616,8 @@ not yet checked). `hpd_acks` 15 and HPD2 INT_STATUS bit 0 now reads 0.
 
 **Hot-plug confirmed by the user (5312EE5C):** unplugging removes the MSI from
 macOS, replugging brings the picture back.
+
+**No system sleep on this machine (user, 12-22):** Sleep turns the MSI off and
+leaves the panel lit and frozen (`PMRD: System sleep prevented by
+kPMCPUAssertion`), so the PAT fix's wake path is unreached. Wanted by users: real
+S0ix. The panel going dark is `-rbgpufbsleep` (3bnd-eb, opt-in, never booted).
