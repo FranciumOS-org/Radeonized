@@ -79410,3 +79410,6 @@ Not shown until a boot: that the splash and a re-exec come out patched.
 Booted 0411E116: `reexec` reads e9 before and after execl, both runs;
 `mtlk2_reexec`=2 (those two), `mtlk2_patched`=47 of 47 calls. The user reports
 the Steam splash is good now.
+
+Dock blur / Liquid Glass glitch (3bnd-am): the user reports it no longer shows. Which change
+fixed it is not known; not measured.
