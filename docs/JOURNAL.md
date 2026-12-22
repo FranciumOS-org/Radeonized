@@ -79298,3 +79298,18 @@ GLSL 1.20 shader; 4.1 core: clear only) all pixels right, no new gpuRestart.
 window each read back red then green from WindowServer; AppKit green window as
 control. `glc_on=1 glc_cave_match=1`. Not covered: scanout, Steam's
 `gldClearFramebufferData` hang (3bnd-u, 3bnd-cf), any real app.
+
+## 3bnd-gd — GL clears do not reproduce the kill; D32F readback is short (2026-12-22)
+
+`tools/glclear.c` (15 clear cases, 4.1 core) all return, no restart.
+`tools/gldepth.c`: DEPTH_COMPONENT32F at 1280x720, 1600x900, 1920x1080,
+1920x1200, 2560x1440, 3840x2160 reads back 0.000 by glReadPixels in the last
+partial rows (1600x900: scattered); a shader sampling the same texture and the
+depth test both see the right value. 256, 1024, 2048 square and all D24S8 are
+right. The glc cave leaves Z modes alone. Readback only, not the crash.
+
+Minecraft 26.4.1, 2026-12-19: Vulkan run restarted the GPU (01:56:45,
+java, Metal context); the OpenGL run 2 min later was killed in `glClear`
+(`java-2026-12-19-015904.ips`, `gpusKillClientExt`), no restart report of its
+own. Kernel log for it is gone. That was 512 MB VRAM and an older plugin: not
+retested since.
