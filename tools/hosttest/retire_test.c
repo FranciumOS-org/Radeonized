@@ -115,6 +115,11 @@ static int ihpass_tests(void)
           o == (on & ~RB_IH_CNTL_REARM) && (o & RB_IH_CNTL_INTR), "norearm: interrupt on, rearm off");
     IWANT(rb_ih_trial(RB_IH_MODE_NOREARM) && rb_ih_trial(RB_IH_MODE_FULL) &&
           !rb_ih_trial(RB_IH_MODE_DRY), "both trials are cut off");
+    IWANT(rb_ih_src_bit(0x306au) == 0x04000000u && rb_ih_src_bit(0x3088u) == 0x04000000u &&
+          rb_ih_src_bit(0x127cu) == 1u && !rb_ih_src_bit(0x3089u) && !rb_ih_src_bit(0x3069u) &&
+          !rb_ih_src_bit(0x187cu), "only the job sources this chip has");
+    IWANT(rb_ih_src_merge(0x00180000u, 0x043c0000u, 0x04000000u) == 0x04180000u &&
+          rb_ih_src_merge(0x000400c3u, 0u, 1u) == 0x000400c2u, "one bit changes, no other");
     s.mode = RB_IH_MODE_REG;
     IWANT(rb_ih_trial(s.mode) && rb_ih_write(&s, RB_IH_RB_CNTL, on | RB_IH_CNTL_REARM, &o) &&
           o == (on | RB_IH_CNTL_REARM), "reg: a trial, control untouched");

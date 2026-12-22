@@ -1,7 +1,7 @@
 #!/bin/sh
 # 3bnd-ft: sudo sh tools/ihwatch.sh dry|trial|norearm|reg - turns the interrupt ring on, makes
 # GPU work and turns it off.  dry: interrupt off.  dry and reg: dtrace counts the ring entries and calls.
-# trial: interrupt on, the plugin cuts it off within 2 s; its counters and NVRAM
+# trial: interrupt on, the plugin cuts it off within 5 s; its counters and NVRAM
 # rbgpu-ih say what happened.  norearm: the trial without RPTR_REARM.
 # reg: the trial with Apple's handler reading WPTR from the chip.
 cd "$(dirname "$0")/.." || exit 1
@@ -23,13 +23,15 @@ if [ $mode = dry ] || [ $mode = reg ]; then
 fi
 sync
 {
-    build/out/irqtry on
+    build/out/irqtry off >/dev/null
     build/out/ihring "$mode"
+    build/out/irqtry on    # after the ring opens: its enable writes pass only then
     env -u DYLD_INSERT_LIBRARIES build/gapload
     env -u DYLD_INSERT_LIBRARIES build/gapload
     sleep 3
     build/out/ihring state
     nvram rbgpu-ih
+    build/out/irqtry off   # while the ring is open, so the enables go back
     build/out/ihring off
 } 2>&1 | tee "$out"
 sync

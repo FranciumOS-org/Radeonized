@@ -5,7 +5,8 @@
  * listed: RBDIG2Drop held 0x1120 (IH_RB_CNTL) eight times, its base, pointers and
  * write-back address.  The ring stayed off, so no GPU interrupt ever arrived.
  *
- * Only ring 0's own registers pass, and only while a dial opens them.  Clock and
+ * Ring 0's own registers pass, plus the completion-interrupt bit of each job
+ * source (rb_ih_src_bit), and only while a dial opens them.  Clock and
  * memory gating, storm control, rings 1 and 2 and the NBIO words stay refused:
  * MSI does not need them.  Offsets: OSSSYS seg0 0x10a0 + osssys_5_0_0_offset.h. */
 #ifndef RB_IHPASS_H
@@ -13,6 +14,15 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* Job-completion interrupt enables, GC seg0 0x1260 + gc_10_3_0_offset.h.  The
+ * filter refused them too (RBDIG2Drop), so no end-of-pipe entry reached the ring. */
+#define RB_IH_SDMA0_CNTL    0x127cu     /* TRAP_ENABLE, bit 0 */
+#define RB_IH_CP_RING0      0x306au     /* TIME_STAMP_INT_ENABLE, bit 26 */
+#define RB_IH_CP_RING1      0x306bu
+#define RB_IH_CP_ME1_PIPE0  0x3085u     /* pipes 0..3 */
+#define RB_IH_CP_ME1_PIPE3  0x3088u
+#define RB_IH_CP_STAMP      0x04000000u
 
 #define RB_IH_RB_CNTL       0x1120u
 #define RB_IH_RB_BASE       0x1121u
@@ -41,7 +51,7 @@
 /* The trial's cut-off.  Full mode froze the machine once (2026-12-22), so it
  * only runs bounded: a storm trips the window count from inside the handler, and
  * anything else trips the time limit.  Normal traffic is about 250 a second. */
-#define RB_IH_TRIAL_NS      2000000000ull
+#define RB_IH_TRIAL_NS      5000000000ull
 #define RB_IH_WIN_NS        100000000ull
 #define RB_IH_WIN_MAX       2000u
 #define RB_IH_CUT_STORM     1u
@@ -87,6 +97,20 @@ static inline uint32_t rb_ih_cut_check(rb_ihcut_t *c, uint64_t now)
     if (now - c->win >= RB_IH_WIN_NS) { c->win = now; c->win_n = 0u; }
     if (++c->win_n > c->peak) { c->peak = c->win_n; }
     return c->win_n > RB_IH_WIN_MAX ? RB_IH_CUT_STORM : 0u;
+}
+
+/* The one bit of a job source's register that may change; 0 = not such a
+ * register.  Everything else in it stays as the chip has it. */
+static inline uint32_t rb_ih_src_bit(uint32_t dw)
+{
+    if (dw == RB_IH_SDMA0_CNTL) { return 1u; }
+    if (dw == RB_IH_CP_RING0 || dw == RB_IH_CP_RING1 ||
+        (dw >= RB_IH_CP_ME1_PIPE0 && dw <= RB_IH_CP_ME1_PIPE3)) { return RB_IH_CP_STAMP; }
+    return 0u;
+}
+static inline uint32_t rb_ih_src_merge(uint32_t cur, uint32_t val, uint32_t bit)
+{
+    return (cur & ~bit) | (val & bit);
 }
 
 typedef struct {

@@ -11229,6 +11229,7 @@ static uint32_t g_ih_olost = 0;
 static uint64_t g_ih_tr[RB_IH_TR_N];       /* dw << 48 | (WPTR >> 2) << 32 | value */
 static uint32_t g_ih_trn = 0;
 static uint32_t rbgpu_ih_rd(uint32_t dw);          /* after g_dmub_self */
+static uint32_t g_ih_srcn = 0;              /* job-source enable writes passed */
 /* One get_wptr per ring version in the framebuffer kext (rb_ih_wb_sites). */
 #define RB_IH_WB_N 2u
 static uint8_t *g_ih_wb[RB_IH_WB_N];
@@ -11308,6 +11309,17 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
         if (rb_ih_write(&g_ih, rbgpu_ih_dw(reg), val, &out)) {
             if (rbgpu_in_ih()) { rbgpu_ih_trace(rbgpu_ih_dw(reg), out); }
             orig_dal_w2_2ph(self, reg, out);
+            return;
+        }
+    }
+    if (g_ih.mode != RB_IH_MODE_OFF && g_dal_enc != RB_DCN_ENC_NONE) {
+        const uint32_t bit = rb_ih_src_bit(rbgpu_ih_dw(reg));             /* 3bnd-ft */
+        if (bit) {
+            const uint32_t cur = rbgpu_ih_rd(rbgpu_ih_dw(reg));
+            if (cur != 0xffffffffu) {
+                orig_dal_w2_2ph(self, reg, rb_ih_src_merge(cur, val, bit));
+                g_ih_srcn++;
+            }
             return;
         }
     }
@@ -24295,6 +24307,7 @@ static void rbgpu_irq_find_fb_3bndfq(void) {
  * Returns 0, or why it did nothing (also in ih_rc). */
 #define RB_IH_FB_MANAGER 0x8a58u   /* AmdRadeonFramebuffer: registerForInterruptType */
 static uint32_t rbgpu_ih_rd(uint32_t dw) {
+    if (!g_dmub_self || !orig_dal_rvr) { return 0xffffffffu; }
     return orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
 }
 static void rbgpu_ih_cntl_write(uint32_t val) {
@@ -24315,7 +24328,8 @@ static void rbgpu_ih_timer(thread_call_param_t, thread_call_param_t) {
         g_ih_phase = 1u;
         rbgpu_ih_note("300ms");
         uint64_t dl = 0;
-        clock_interval_to_deadline(1700, kMillisecondScale, &dl);
+        clock_interval_to_deadline(static_cast<uint32_t>(RB_IH_TRIAL_NS / 1000000ull) - 300u,
+                                   kMillisecondScale, &dl);
         thread_call_enter_delayed(g_ih_call, dl);
         return;
     }
@@ -24344,6 +24358,10 @@ static void rbgpu_ih_report(void) {
     rbgpu_diag_set_num("ih_cut",   g_ih_cut);
     rbgpu_diag_set_num("ih_after", g_ih_after);
     rbgpu_diag_set_num("ih_olost", g_ih_olost);
+    rbgpu_diag_set_num("ih_srcn",  g_ih_srcn);
+    rbgpu_diag_set_num("ih_cp0",   rbgpu_ih_rd(RB_IH_CP_RING0));
+    rbgpu_diag_set_num("ih_me1",   rbgpu_ih_rd(RB_IH_CP_ME1_PIPE0));
+    rbgpu_diag_set_num("ih_sdma",  rbgpu_ih_rd(RB_IH_SDMA0_CNTL));
     for (uint32_t i = 0; i < RB_IH_TR_N; i++) {
         char k[16];
         snprintf(k, sizeof(k), "ih_tr%02u", i);

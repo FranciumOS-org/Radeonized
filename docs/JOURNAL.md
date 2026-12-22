@@ -79185,3 +79185,13 @@ peak 27 per 100 ms, ih_wbn 2, ih_reg 1. Every traced write: RPTR = the WPTR regi
 whole storm. gapload did NOT improve (34.4 / 38.4 ms, gap p90 1.78, baseline
 28-31): completions still noticed by the poll. Next: which clients are in the ring
 and whether the timestamp callback runs (`ihwatch.sh reg` now runs dtrace too).
+
+#### Why completions stayed polled: the enables were refused (2026-12-22, b=790)
+`ihwatch.sh reg` with dtrace: ring entries were vblank/DCN only (client 4 src 0x23
+410, 0x58 411, client 8 src 0xf3 41; up to 4000 slots). No CP or SDMA source. Our
+DAL filter had refused Apple's source-enable writes (RBDIG2Drop: 0x306a last
+0x043c0000, 0x3085-8 last 0x04000000, 0x127c last 0x400c3; hit counts 81-137).
+Plugin B5EA8940 lets only that one bit through while an ih dial is open
+(TIME_STAMP_INT_ENABLE 0x04000000, SDMA TRAP_ENABLE bit 0), everything else as
+the chip has it. Trial now 5 s; ihwatch turns irqtry on after the ring opens and
+off before it closes. Not yet run.
