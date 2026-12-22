@@ -3,6 +3,7 @@
 #include <string.h>
 #include "../../src/common/rb_cursor.h"
 
+#include "rb_ibwb.h"
 static int fails;
 static void ck(int cond, const char *what) {
     if (!cond) { printf("FAIL cursor: %s\n", what); fails++; }
@@ -60,6 +61,12 @@ int cursor_tests(void) {
     ck(rb_cursor_dal_hi(0x3c15, 1) == 1 && rb_cursor_dal_hi(0x3b3a, 1) == 1,
        "the low word and the panel's pipe are never touched");
 
+    {
+        uint32_t diff = 0;
+        for (uint32_t i = 0; i < RB_IBWB_LEN; i++) diff += rb_ibwb_find[i] != rb_ibwb_repl[i];
+        ck(diff == 1 && rb_ibwb_find[RB_IBWB_BYTE] == 0x04 && rb_ibwb_repl[RB_IBWB_BYTE] == 0,
+           "the command-buffer patch changes only the write-combine byte");
+    }
     ck(rb_cursor_vram_off(0x7E9000) == 0x800000, "1080p: 8 MB, under the moved DMCUB region");
     ck(rb_cursor_vram_off(1366 * 768 * 4) == 0x800000, "smaller screens: still 8 MB");
     ck(rb_cursor_vram_off(1920 * 1200 * 4) == 0xa00000, "1920x1200: past the DMCUB region");

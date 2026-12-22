@@ -94,3 +94,8 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
 
 - `-rbgpunocurnow` (3bnd-gp/gq): apply the external pointer only on the display's
   refresh interrupt, as Apple does (it stutters here). Live: `fbcursor now on|off`.
+
+- `-rbgpuibwb` (3bnd-gs; a default, off: `-rbgpunoibwb`): Metal's command-buffer
+  pools in cached memory instead of write-combined (one byte, per app, when it
+  opens the GPU). Check: `build/out/ibwhere` reads its command buffer at
+  GB/s, not ~140 MB/s.

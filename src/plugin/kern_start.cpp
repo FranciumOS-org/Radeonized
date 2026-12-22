@@ -52,6 +52,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dmubwsub.h" /* 3bnd-o: -rbgpudmubwin, the OFFSET_HIGH substitution, dials, VRAM read */
 #include "rb_p1blank.h"  /* 3bnd-fy: -rbgpup1blank */
 #include "rb_cursor.h"   /* 3bnd-gn: the DAL cursor address */
+#include "rb_ibwb.h"     /* 3bnd-gs: cached command buffers */
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
@@ -26286,6 +26287,33 @@ static IOReturn (*orig_newuc_2xu)(void *, task_t, void *, uint32_t, void **) = n
 
 static uint64_t g_mtlk2UCOther = 0;   /* 3bnd-dz: newUserClient calls for another task */
 
+/* 3bnd-gs (src/common/rb_ibwb.h). Called in the client's own context as it
+ * opens the accelerator, before its driver builds the pool templates. The writer
+ * only reads on later calls (the byte is already placed). Off: -rbgpunoibwb. */
+static uint32_t g_ibwbOn = 0;          /* 0 unchecked, 1 armed, 2 off or other OS */
+static uint32_t g_ibwbOk = 0, g_ibwbNo = 0;
+static void rbgpu_ibwb_try(void) {
+    if (g_ibwbOn == 0) {
+        g_ibwbOn = (rbgpu_arg("-rbgpuibwb") && getKernelVersion() == RB_IBWB_DARWIN) ? 1u : 2u;
+        rbgpu_diag_set_num("ibwb_on", g_ibwbOn);
+    }
+    if (g_ibwbOn != 1u || !g_mtlkSlideSeen || !g_mtlkCurrentMap ||
+        !g_mtlkVmMapReadUser || !g_mtlkVmMapWriteUser)
+        return;
+    vm_map_t map = g_mtlkCurrentMap();
+    if (map == nullptr)
+        return;
+    const bool report = g_ibwbOk + g_ibwbNo < 8u;
+    if (rbgpu_mtlk_place(map, RB_IBWB_SITE_VM + g_mtlkSlide, rb_ibwb_find, rb_ibwb_repl,
+                         RB_IBWB_LEN, "ibwb_match", "ibwb_prot", "ibwb_write",
+                         "ibwb_verify", report)) {
+        if ((++g_ibwbOk & 0x3fu) == 1u)
+            rbgpu_diag_set_num("ibwb_ok", g_ibwbOk);
+    } else if (++g_ibwbNo < 64u) {
+        rbgpu_diag_set_num("ibwb_no", g_ibwbNo);
+    }
+}
+
 static IOReturn hooked_newuc_2xu(void *self, task_t owningTask, void *sid,
                                  uint32_t type, void **handler) {
     g_mtlk2UCCalls++;
@@ -26298,6 +26326,7 @@ static IOReturn hooked_newuc_2xu(void *self, task_t owningTask, void *sid,
         rbgpu_mtlk_try_late();
         // 3gl-d: the OpenGL half, same context, same reason to be early.
         rbgpu_glc_try();
+        rbgpu_ibwb_try();           /* 3bnd-gs: same reason */
     } else {
         rbgpu_diag_set_num("mtlk2_uc_other", ++g_mtlk2UCOther);
     }

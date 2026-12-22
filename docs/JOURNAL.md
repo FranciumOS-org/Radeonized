@@ -79549,3 +79549,16 @@ boot picture on screens above 1080p), reservation only under `-rbgpudmubmove`
 framebuffer checks `resv_perm`), the clock is `modeClkHz`. On this board the
 numbers are unchanged (8 MB, reserve to 10 MB). Other machines: unmeasured.
 The external pointer fixes (gl, gn, gp) already apply wherever the DAL is on.
+
+## 3bnd-gs (2026-12-22): the reset fix - cached command buffers (built, not booted)
+
+`tools/iballoc.c` + a swizzle of `MTLIOAccelResourcePool init`: command buffers
+come from four pools Metal fills from a template the AMD driver builds in
+`-[GFX10_MtlDevice initWithAcceleratorPort:]`, args+4 = 0x400 (write-combine).
+Interposed to 0 in one process: command buffer reads 24,228 MB/s (was 141),
+`wcholes` 500+ command buffers, no holes, no resets. The plugin now changes that
+byte as each app opens the accelerator (`rb_ibwb.h`, diag `ibwb_ok`/`ibwb_no`).
+The mechanism of the holes stays unexplained; this removes the memory type they
+occurred in. OpenGL's driver allocates its own and is unchanged.
+OpenGL (AMDRadeonX6000GLDriver) gets its command buffers from the kernel, not
+through IOAccelResourceCreate; only one pool there asks for 0x400 itself.

@@ -87,6 +87,9 @@ static const char *const rb_default_on_tokens[] = {
     /* 3bnd-gr: the hardware cursor on the internal panel, booted with smooth
      * pointers 2026-12-22 (off: -rbgpunofbcursor). */
     "-rbgpufbcursor",
+    /* 3bnd-gs: Metal command buffers in cached memory - the fix for GPU hangs
+     * with write-combine working (off: -rbgpunoibwb). */
+    "-rbgpuibwb",
     /* 3gl-d: the OpenGL swizzle cave. Default-on for the same reason the
      * Metal one is: without it every OpenGL client on this machine renders
      * the `_X` swizzle defect - eaten glyphs and scrambled images - while
