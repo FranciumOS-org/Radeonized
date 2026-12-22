@@ -78989,3 +78989,24 @@ RBRangeLog, live on plugin E12DF041: `validateTimingRange` gets range max pclk 1
 - One 5 s run about 2 min after boot fell to ~29 fps on BOTH displays (p99 110-140 ms) with WindowServer at 141 % CPU. Not reproduced; cause not established (login-time load is a guess).
 - `followdial pace on|off` is the live A/B (needs root).
 - Cause of the ~29 fps run, from the user: Messages was un-minimising onto a chat with an animated background. A reproducible heavy load. `linear_force` read 1 on this boot (2oo: every kernel-managed surface linear) and is the first suspect, not yet measured against this load.
+
+## 3bnd-fo - finished GPU jobs are only noticed by our 1.74 ms poll (tag: perf, retire, interrupt)
+
+Messages' animated background: internal 80 of 144 fps, MSI 72 of 100, GPU
+utilization read ~31 % (that counter is unvalidated).
+
+No root: a tiny Metal job takes 1.3 ms p50 to start on an idle GPU; 64
+committed at once run 4 back to back (22 us each), then stall ~1.7 ms; 26-28 ms
+total.
+
+`tools/schedtrace.d` (fbt, `build/schedtrace.txt`): HW ring submits come 8 at a
+time (4 command buffers), and each next 8 follows `checkTimestamps` ->
+`deferredCallback` by ~7 us. `checkTimestamps` interval p10/50/90 =
+1393/1729/1945 us, caller unsymbolicated (our plugin): `vblret_sub` 4 gives
+`vblret_subns` 1738429. No `*interruptHandler*` call was traced; whether that
+probe covers the EOP path is NOT established.
+
+So inference: completion is polled, not interrupted. Test pending:
+`sudo sh tools/subab.sh build/gapload` (sub 1/4/8; `subret` without root
+returns 0xe00002c1 on this build, unlike boot 424). Then: why the EOP
+interrupt does not arrive (`registerTimestampInterrupt`, IH ring).
