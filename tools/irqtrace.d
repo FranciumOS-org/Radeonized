@@ -6,11 +6,11 @@
  */
 #pragma D option quiet
 
-fbt:com.apple.kext.AMDSupport::*nterrupt*:entry,
-fbt:com.apple.kext.AMDSupport::*IRQ*:entry,
-fbt:com.apple.kext.AMDRadeonX6000::*nterrupt*:entry,
-fbt:com.apple.kext.AMDRadeonX6000Framebuffer::*nterrupt*:entry,
-fbt:com.apple.kext.AMDRadeonX6800HWLibs::*nterrupt*:entry
+fbt:com.apple.kext.AMDSupport:*nterrupt*:entry,
+fbt:com.apple.kext.AMDSupport:*IRQ*:entry,
+fbt:com.apple.kext.AMDRadeonX6000:*nterrupt*:entry,
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*nterrupt*:entry,
+fbt:com.apple.kext.AMDRadeonX6800HWLibs:*nterrupt*:entry
 {
     @n[probemod, probefunc] = count();
 }
