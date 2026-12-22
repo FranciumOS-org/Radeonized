@@ -43,6 +43,13 @@ int cursor_tests(void) {
     ck(dst[0] == 1 && dst[2] == 3 && dst[3] == 0 && dst[64] == 4 && dst[66] == 6 &&
        dst[128] == 0 && dst[64 * 64 - 1] == 0, "image at pitch 64, transparent around");
 
+    ck(rb_cursor_dal_hi(0x3c16, 1) == 0xf4 && rb_cursor_dal_hi(0x3cf2, 1) == 0xf4 &&
+       rb_cursor_dal_hi(0x3dce, 1) == 0xf4, "the DAL's cursor base is translated on pipes 1..3");
+    ck(rb_cursor_dal_hi(0x3c16, 0xf4) == 0xf4 && rb_cursor_dal_hi(0x3c16, 0) == 0,
+       "any other high word is left alone");
+    ck(rb_cursor_dal_hi(0x3c15, 1) == 1 && rb_cursor_dal_hi(0x3b3a, 1) == 1,
+       "the low word and the panel's pipe are never touched");
+
     ck(RB_CUR_VRAM_OFF >= 0x7E9000u &&
        RB_CUR_VRAM_OFF + RB_CUR_BUFS * RB_CUR_BUF_BYTES <= 0x00900000u,
        "buffers sit between the boot picture and the DMCUB region");

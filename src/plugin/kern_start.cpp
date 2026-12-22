@@ -50,6 +50,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dmubwin.h"  /* 3bnd-n: DMCUB window write log and mailbox snapshot */
 #include "rb_dmubwsub.h" /* 3bnd-o: -rbgpudmubwin, the OFFSET_HIGH substitution, dials, VRAM read */
 #include "rb_p1blank.h"  /* 3bnd-fy: -rbgpup1blank */
+#include "rb_cursor.h"   /* 3bnd-gn: the DAL cursor address */
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
@@ -11234,7 +11235,17 @@ static void rbgpu_h1addr_note(uint32_t req, uint32_t enc, uint32_t dest, uint32_
  * points it outside video memory. MMIO only; the counters are staged. */
 static rb_p1blank_t g_p1b;
 static bool g_p1b_on = false;               /* set at processX6000FB */
+static bool g_curhi_on = false;             /* 3bnd-gn, same place; off: -rbgpunocurhi */
+static uint32_t g_curhi_fixed = 0;
 static uint32_t rbgpu_p1blank(uint32_t use, uint32_t val, int passed) {
+    /* 3bnd-gn: before the p1blank gate - it has its own. */
+    if (g_curhi_on && passed && g_dal_enc != RB_DCN_ENC_NONE) {
+        const uint32_t cur = rb_cursor_dal_hi(rb_dmubwlog_dw(use, g_dal_enc), val);
+        if (cur != val) {
+            rbgpu_diag_set_num("curhi_fixed", ++g_curhi_fixed);
+            return cur;
+        }
+    }
     if (!g_p1b_on || !passed || g_dal_enc == RB_DCN_ENC_NONE || !g_hw.rreg || !g_hw.wreg)
         return val;
     const uint32_t held = g_p1b.held, forced = g_p1b.forced;
@@ -18346,6 +18357,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     rbgpu_dal_mark(695);   /* processX6000FB entered - Apple's FB kext loaded */
     rbgpu_dmubrgn_apply(patcher, id, address, size);   /* 3bnd-fx */
     g_p1b_on = rbgpu_arg("-rbgpup1blank");             /* 3bnd-fy */
+    g_curhi_on = !checkKernelArgument("-rbgpunocurhi");  /* 3bnd-gn */
 
     /* 3ret-d: THE SENTINEL GATE, AT THE POINT OF USE.
      *

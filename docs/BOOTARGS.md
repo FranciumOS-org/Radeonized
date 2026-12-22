@@ -88,3 +88,6 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
   internal panel. Nothing is written until `sudo build/out/fbcursor on`
   (`off` stops it; `tools/fbcursor.m`). Off by default; remove with
   `sudo tools/efi.sh bootarg remove -rbgpufbcursor`.
+
+- `-rbgpunocurhi` (3bnd-gn): leave the DAL's cursor address-high word as
+  written (0x1, not video memory here: the external pointer is a white square).

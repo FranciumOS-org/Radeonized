@@ -103,6 +103,19 @@ static inline uint32_t rb_cursor_dst_x(uint32_t src_x, uint32_t ref_khz, uint32_
     return v > 0x1FFFu ? 0x1FFFu : (uint32_t)v;
 }
 
+/* 3bnd-gn: the DAL's idea of where video memory starts is 0x1_00000000; this
+ * chip's is 0xF4_00000000 (same offsets, as in the DMCUB windows). For pipes
+ * 1..3 the cursor's address-high word is translated, or HUBP fetches nothing it
+ * can read and draws a solid square. `dw` is the absolute dword address. */
+#define RB_CUR_DAL_HI   0x1u
+#define RB_CUR_CHIP_HI  0xf4u
+static inline uint32_t rb_cursor_dal_hi(uint32_t dw, uint32_t val) {
+    if ((dw == 0x3c16u || dw == 0x3cf2u || dw == 0x3dceu) && val == RB_CUR_DAL_HI) {
+        return RB_CUR_CHIP_HI;
+    }
+    return val;
+}
+
 /* Copy a packed w*h image to a cls*cls one, transparent around it. */
 static inline void rb_cursor_blit(volatile uint32_t *dst, const uint32_t *src,
                                   uint32_t w, uint32_t h, uint32_t cls) {

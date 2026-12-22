@@ -79499,3 +79499,11 @@ report has one command buffer with `ContentValidation = FAIL` and `Header =
 0x00000000` - zeros where a packet header should be - and no VM fault. Inference,
 not shown: the GPU reads commands before write-combined CPU writes arrive.
 None of the 29 earlier reports on this machine has a failed command buffer.
+
+## 3bnd-gn (2026-12-22): the external pointer is a white square (fix built, not booted)
+
+With 3bnd-gl the DAL's cursor writes land: HUBP1 ctl enabled, 256x256, position
+moving, address **0x1_00000000** - the DAL's own video-memory base, as for
+HUBP1's surface at restart (3bnd-fy). The chip's is 0xF4_00000000 with the same
+offsets. The plugin now rewrites the high word 1 -> 0xF4 for pipes 1..3
+(`rb_cursor_dal_hi`, hosttested; diag `curhi_fixed`; off `-rbgpunocurhi`).
