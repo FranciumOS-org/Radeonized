@@ -143,5 +143,5 @@ match category (3ext).
 
 ## Open
 
-External display first picture (3bnd-bv) is a mirror of pipe 0's surface; next: MSI desktop found at 0xF4_+low dword but tiled, likely DCC (3bnd-bx); make it linear or uncompressed, bake the pipe-1 fixes into the plugin, then colors, 1080p (follower picks a wrong 1080p buffer, journal 3bnd-eo/ep), hotplug; random wedge (unretired GFX work); Dock icon black-line
+External display first picture (3bnd-bv) is a mirror of pipe 0's surface; next: MSI desktop found at 0xF4_+low dword but tiled, likely DCC (3bnd-bx); make it linear or uncompressed, bake the pipe-1 fixes into the plugin, then colors, 1080p (follower picks a wrong 1080p buffer, journal 3bnd-eo/ep), sleep-wake with the in-plugin PAT fix (3bnd-gv); port detection (3bnd-gu); random wedge (unretired GFX work); Dock icon black-line
 flicker (screenshot pending); Ventura/Sonoma unmeasured.
