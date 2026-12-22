@@ -64,6 +64,27 @@ static int irqtry_tests(void)
     if (RB_IRQTRY_FLOOR > 0xffffff7f97cc4000ull) {
         printf("FAIL irqtry: the floor refuses kext addresses\n"); bad++;
     }
+    /* 3bnd-fq: who is redirected, and the handle table. */
+    {
+        int a = 0, b = 0;
+        void *refs[RB_IRQ_MAX_REFS] = { 0 };
+#define WANT(x, name) do { if (!(x)) { printf("FAIL irqref: %s\n", (name)); bad++; } } while (0)
+        WANT(rb_irq_redirects(&a, &a, 0x60000400u), "armed thread, ring source");
+        WANT(!rb_irq_redirects(0, 0, 0x60000400u), "disarmed");
+        WANT(!rb_irq_redirects(&a, &b, 0x60000400u), "another thread");
+        WANT(!rb_irq_redirects(&a, &a, RB_IRQ_TYPE_VBL), "vblank stays ours");
+        WANT(rb_irq_ref_find(refs, &a) == -1, "empty table");
+        WANT(rb_irq_ref_find(refs, 0) == -1, "null is never held");
+        WANT(!rb_irq_ref_add(refs, 0), "null not added");
+        WANT(rb_irq_ref_add(refs, &a) && rb_irq_ref_find(refs, &a) == 0, "add");
+        for (uint32_t i = 1; i < RB_IRQ_MAX_REFS; i++) {
+            WANT(rb_irq_ref_add(refs, &b), "fill");
+        }
+        WANT(!rb_irq_ref_add(refs, &a), "full table refuses");
+        refs[0] = 0;
+        WANT(rb_irq_ref_find(refs, &a) == -1, "removed");
+#undef WANT
+    }
     return bad;
 }
 

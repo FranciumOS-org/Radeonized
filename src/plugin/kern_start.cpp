@@ -24059,6 +24059,78 @@ static uintptr_t g_rb_irq_fn[2][2]; /* [on][base, compute] */
  * we take one at most and give back only our own. */
 static void *g_rb_irq_held[RB_IRQTRY_MAX_RINGS];
 
+/* 3bnd-fq: see rb_irqtry.h.  Armed only for the duration of the dial's own
+ * enable calls; the handle table is what outlives it. */
+static void *g_rb_irq_task;             /* redirect this task's registrations */
+static void *g_rb_irq_fb;               /* AMD framebuffer 0, retained */
+static void *g_rb_irq_refs[RB_IRQ_MAX_REFS];
+static uint32_t g_rb_irq_redir;
+static uint32_t (*orig_irq_reg_3bndfq)(void *, uint32_t, void *, void *, void *, void **);
+static uint32_t (*orig_irq_set_3bndfq)(void *, void *, uint32_t);
+static uint32_t (*orig_irq_unreg_3bndfq)(void *, void *);
+
+static void *rbgpu_vfn_3bndfq(void *obj, uint32_t off) {
+    return *reinterpret_cast<void **>(*reinterpret_cast<uint8_t **>(obj) + off);
+}
+
+static uint32_t hooked_irq_reg_3bndfq(void *accel, uint32_t type, void *proc,
+                                      void *target, void *ref, void **out) {
+    void *fb = g_rb_irq_fb;
+    if (!fb || !out || !rb_irq_redirects(g_rb_irq_task, current_task(), type)) {
+        return orig_irq_reg_3bndfq(accel, type, proc, target, ref, out);
+    }
+    typedef uint32_t (*reg_t)(void *, uint32_t, void *, void *, void *, void **);
+    const uint32_t r = reinterpret_cast<reg_t>(
+        rbgpu_vfn_3bndfq(fb, RB_IRQ_FB_REGISTER))(fb, type, proc, target, ref, out);
+    rbgpu_diag_set_num("irq_regret", r);
+    if (r == 0 && rb_irq_ref_add(g_rb_irq_refs, *out)) {
+        rbgpu_diag_set_num("irq_redir", ++g_rb_irq_redir);
+    }
+    return r;
+}
+
+static uint32_t hooked_irq_set_3bndfq(void *accel, void *ref, uint32_t state) {
+    void *fb = g_rb_irq_fb;
+    if (!fb || rb_irq_ref_find(g_rb_irq_refs, ref) < 0) {
+        return orig_irq_set_3bndfq(accel, ref, state);
+    }
+    void *gate = *reinterpret_cast<void **>(static_cast<uint8_t *>(accel) +
+                                            RB_IRQ_ACCEL_GATE);
+    typedef void (*gate_t)(void *);
+    typedef uint32_t (*set_t)(void *, void *, uint32_t);
+    reinterpret_cast<gate_t>(rbgpu_vfn_3bndfq(gate, RB_IRQ_GATE_LOCK))(gate);
+    const uint32_t r = reinterpret_cast<set_t>(
+        rbgpu_vfn_3bndfq(fb, RB_IRQ_FB_SETSTATE))(fb, ref, state);
+    reinterpret_cast<gate_t>(rbgpu_vfn_3bndfq(gate, RB_IRQ_GATE_UNLOCK))(gate);
+    return r;
+}
+
+static uint32_t hooked_irq_unreg_3bndfq(void *accel, void *ref) {
+    void *fb = g_rb_irq_fb;
+    const int i = rb_irq_ref_find(g_rb_irq_refs, ref);
+    if (!fb || i < 0) { return orig_irq_unreg_3bndfq(accel, ref); }
+    g_rb_irq_refs[i] = nullptr;
+    typedef uint32_t (*unreg_t)(void *, void *);
+    return reinterpret_cast<unreg_t>(
+        rbgpu_vfn_3bndfq(fb, RB_IRQ_FB_UNREGISTER))(fb, ref);
+}
+
+/* From the dial only: it matches services, which can block. */
+static void rbgpu_irq_find_fb_3bndfq(void) {
+    if (g_rb_irq_fb) { return; }
+    OSDictionary *m = IOService::serviceMatching("AMDRadeonX6000_AmdRadeonFramebuffer");
+    OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
+    OSSafeReleaseNULL(m);
+    if (!it) { return; }
+    while (OSObject *o = it->getNextObject()) {
+        if (*(reinterpret_cast<const uint8_t *>(o) + RB_IRQ_FBINDEX) != 0) { continue; }
+        o->retain();
+        g_rb_irq_fb = o;
+        break;
+    }
+    it->release();
+}
+
 uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
     if (on > 2u) { return 1; }  /* 2 = report only, call nothing */
     void *s = g_rb_2xg_sched;
@@ -24068,6 +24140,12 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
     uint64_t cnt = *reinterpret_cast<uint64_t *>(b + 0x60);
     if (cnt > RB_IRQTRY_MAX_RINGS) { cnt = RB_IRQTRY_MAX_RINGS; }
     rbgpu_diag_set_num("irq_rings", cnt);
+    if (on == 1u) {
+        rbgpu_irq_find_fb_3bndfq();
+        rbgpu_diag_set_num("irq_fb", g_rb_irq_fb ? 1 : 0);
+        if (!g_rb_irq_fb) { return 4; }
+        g_rb_irq_task = current_task();
+    }
     uint32_t called = 0;
     for (uint32_t i = 0; i < cnt; i++) {
         void *ch = *reinterpret_cast<void **>(arr + i * 0x98u + 8);
@@ -24101,6 +24179,7 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
         }
         rbgpu_diag_set_num(keys[4], c[RB_IRQTRY_OFF_REG]);
     }
+    g_rb_irq_task = nullptr;
     if (on != 2u) {
         rbgpu_log("3bnd-fp: timestamp interrupts %s on %u of %llu rings",
                   on ? "enable" : "disable", called,
@@ -24128,6 +24207,22 @@ rbgpu_irqtry_solve(KernelPatcher &patcher, size_t id, mach_vm_address_t address,
         }
     }
     rbgpu_diag_set_num("irq_solved", solved);
+
+    /* 3bnd-fq: pass-through unless the dial is running. */
+    KernelPatcher::RouteRequest reqs[] = {
+        KernelPatcher::RouteRequest(
+            "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator17registerInterruptEjPFvP8OSObjectPvES1_S2_PS2_",
+            hooked_irq_reg_3bndfq, orig_irq_reg_3bndfq),
+        KernelPatcher::RouteRequest(
+            "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator17setInterruptStateEPvj",
+            hooked_irq_set_3bndfq, orig_irq_set_3bndfq),
+        KernelPatcher::RouteRequest(
+            "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator19unregisterInterruptEPv",
+            hooked_irq_unreg_3bndfq, orig_irq_unreg_3bndfq),
+    };
+    const bool routed = patcher.routeMultiple(id, reqs, 3, address, size);
+    if (!routed) { patcher.clearError(); }
+    rbgpu_diag_set_num("irq_hooked", routed ? 1 : 0);
 }
 
 /* 2zd: the vblank's entry point, called from RBAMDFramebuffer's vblank through

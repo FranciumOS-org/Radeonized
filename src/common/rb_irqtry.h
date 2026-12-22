@@ -52,4 +52,43 @@ static inline uint32_t rb_irqtry_pick(const void *ch, int on, uintptr_t floor,
     return RB_IRQTRY_OK;
 }
 
+/* 3bnd-fq: screen 0 is our panel driver, which delivers vblank only, so the
+ * accelerator's ring interrupts were refused.  AMD's framebuffer has all of
+ * them; a registration made by the thread running the dial goes there, and the
+ * handles it returns are remembered so later calls on them follow. */
+#define RB_IRQ_FB_REGISTER      0xad0u  /* IOFramebuffer vtable offsets, taken */
+#define RB_IRQ_FB_UNREGISTER    0xad8u  /* from the accelerator's own calls */
+#define RB_IRQ_FB_SETSTATE      0xae0u
+#define RB_IRQ_ACCEL_GATE       0x1a38u /* locked around setInterruptState */
+#define RB_IRQ_GATE_LOCK        0x3e0u
+#define RB_IRQ_GATE_UNLOCK      0x3e8u
+#define RB_IRQ_FBINDEX          0x1e0u  /* u8 in AmdRadeonFramebuffer */
+#define RB_IRQ_TYPE_VBL         0x76626c20u
+#define RB_IRQ_MAX_REFS         RB_IRQTRY_MAX_RINGS
+
+static inline int rb_irq_redirects(const void *armed, const void *cur,
+                                   uint32_t type)
+{
+    return armed != 0 && armed == cur && type != RB_IRQ_TYPE_VBL;
+}
+
+/* Index of ref in the table, or -1.  A null ref is never held. */
+static inline int rb_irq_ref_find(void *const refs[RB_IRQ_MAX_REFS],
+                                  const void *ref)
+{
+    for (int i = 0; ref && i < (int)RB_IRQ_MAX_REFS; i++) {
+        if (refs[i] == ref) { return i; }
+    }
+    return -1;
+}
+
+static inline int rb_irq_ref_add(void *refs[RB_IRQ_MAX_REFS], void *ref)
+{
+    if (!ref) { return 0; }
+    for (int i = 0; i < (int)RB_IRQ_MAX_REFS; i++) {
+        if (!refs[i]) { refs[i] = ref; return 1; }
+    }
+    return 0;
+}
+
 #endif

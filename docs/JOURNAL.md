@@ -79052,3 +79052,19 @@ rings - 0 graphics, 1-2 empty, 3-10 compute, 11-18 SDMA, 19-23 VCN. VCN
 overrides only the disable, so a ring is called only if both slots are known.
 Baseline, interrupt off, `build/gapload`: 64 jobs 31.2 / 31.2 / 31.6 ms,
 gap p90 1.70-1.77 ms.
+
+Second run (694D9B4B): 24 rings, 4 functions solved; all 18 real rings why=0,
+ret=0 (registration refused), video rings why=4, nothing enabled. Baseline,
+interrupt off: 28.2 / 29.7 / 31.1 / 27.7 / 28.0 ms, gap p90 ~1.77 ms.
+
+## 3bnd-fq - the interrupt registration asks our framebuffer (tag: perf, interrupt)
+
+Cause (`tools/irqwhy.sh`): `AMDGraphicsAccelerator::registerInterrupt` takes
+display-machine framebuffer 0, which is our `RBAMDFramebuffer`; it serves
+vblank only. AMD's interrupt table has every ring source (0x60000400,
+0xff0003de.., 0xff000152/3) at framebuffer index 0 (`AmdInterruptManagerNavi2`).
+Fix (plugin E9757607): register/setState/unregister routed; only registrations
+made by the dial's own task, and only the handles it got, go to AMD's
+framebuffer 0 (`irq_fb`, `irq_hooked`, `irq_redir`, `irq_regret`). Without
+`irqtry on` all three pass through. Hosttest + break-it check. Not yet run.
+
