@@ -79124,3 +79124,14 @@ afterwards; kernel log showed no hang or GPU restart line. Not yet seen: CP
 end-of-pipe entries (only the first 40 slots are sampled, written before the GPU
 load started) and any MSI (interrupt stripped in dry). First run of the script
 did nothing: `dtrace -c` splits a quoted command (fixed).
+
+#### Full mode froze the machine (2026-12-22, boot b=786, plugin 82BB2E05)
+`sudo sh tools/ihwatch.sh on`: screen froze, SSD light kept going, then panic
+(Kernel-2026-12-22-013552.panic, uptime 257 s): `nvme: "3rd party NVMe
+controller. Command timeout. Write."` - a secondary death; the panic names no GPU
+code. build/ihwatch-on.* did not survive (unsynced), no ih_* diags saved. Next
+boot stock, arm_why 6. Dry mode (same ring, no interrupt) ran clean, so the
+fault is in what happens once the MSI fires. NOT established which: storm,
+handler stuck, or a handler register write our DAL policy refuses (e.g. an ack).
+Do not run `on` again as it is: it needs a cut-off the plugin applies itself
+(interrupt off after N handler runs or a short window) and evidence in NVRAM.
