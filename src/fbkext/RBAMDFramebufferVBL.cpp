@@ -209,6 +209,9 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBPubSetsOther", pubSetsOther, 64);
     setProperty("RBFBPubMsLast", (uint64_t)(int64_t)pubMsLast, 64);
     setProperty("RBFBPollArmed", pollArmed);
+#ifndef RBGPU_FB_VBL_HOSTTEST
+    curPublish();                       /* 3bnd-gj */
+#endif
     /* #9: published unconditionally, so a boot says whether the HiRes bit was
      * on this build's offer whatever the boot-args were, and says it even if
      * no mode query ever arrived (rule 15). RBFBHiDpiLogicalW/H is what
@@ -1564,6 +1567,9 @@ IOReturn RBAMDFramebuffer::setPropertiesBody(OSObject *props)
 {
     OSDictionary *dict = OSDynamicCast(OSDictionary, props);
     if (!dict) { return kIOReturnBadArgument; }
+#ifndef RBGPU_FB_VBL_HOSTTEST
+    if (curDial(dict)) { return kIOReturnSuccess; }   /* 3bnd-gj */
+#endif
 
     /* 2zn: the DMCUB triggers, checked before RBFBPubMs because they are the
      * reason this setter now takes more than one key. Each one sends ONE

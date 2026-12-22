@@ -38,6 +38,7 @@ extern "C" {
 #include "rb_blhist.h"   /* 3bnd-ef: the brightness set history */
 #include "rb_drr.h"
 #include "rb_hubp.h"
+#include "rb_cursor.h"   /* 3bnd-gj */
 #include "rb_retire.h"
 #include "rb_dmub.h"
 #include "rb_pg.h"
@@ -112,6 +113,8 @@ public:
     /* IOFramebuffer: memory */
     IODeviceMemory *getApertureRange(IOPixelAperture aperture) APPLE_KEXT_OVERRIDE;
     IODeviceMemory *getVRAMRange(void) APPLE_KEXT_OVERRIDE;
+    IOReturn setCursorImage(void *cursorImage) APPLE_KEXT_OVERRIDE;
+    IOReturn setCursorState(SInt32 x, SInt32 y, bool visible) APPLE_KEXT_OVERRIDE;
 
     /* IOFramebuffer: modes */
     const char *getPixelFormats(void) APPLE_KEXT_OVERRIDE;
@@ -1380,6 +1383,28 @@ private:
      * downstream would have said so. */
     uint32_t           hubpPendCtl;
     uint64_t           hubpOrig;       /* the firmware's address: restore path */
+
+    /* 3bnd-gj: the hardware cursor (RBAMDFramebufferCursor.cpp). */
+    bool               curOffered;
+    bool               curOn;          /* RBFBCursor dial, default off */
+    bool               curReserved;    /* the plugin holds our video memory */
+    bool               curImageOk;
+    bool               curLive;        /* enabled on the chip by us */
+    bool               curSigSeen;
+    int                curWhy;
+    uint32_t           curCls, curBuf, curRefKHz, curPixKHz, curSig, curSigChanges;
+    uint64_t           curMc, curImages, curWritten, curRefused, curStates;
+    IOMemoryMap       *curMap;
+    volatile uint32_t *curVram;
+    uint32_t          *curScratch;
+    void     curSetup(void);
+    void     curTeardown(void);
+    void     curHwOff(void);
+    void     curAttributes(void);
+    void     curPublish(void);
+    bool     curDial(OSDictionary *dict);
+    void     curWrite(uint32_t reg, uint32_t v);
+    uint32_t curRead(uint32_t reg);
     uint64_t           hubpWrites;
     uint64_t           hubpLast;
     uint64_t           hubpReadback;   /* the pair read back after write #1 */

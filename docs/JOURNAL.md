@@ -79413,3 +79413,28 @@ the Steam splash is good now.
 
 Dock blur / Liquid Glass glitch (3bnd-am): the user reports it no longer shows. Which change
 fixed it is not known; not measured.
+
+## 3bnd-gj (2026-12-22): hardware cursor for the internal panel (built, not installed)
+
+The panel's framebuffer reports no hardware cursor; the external display's
+(Apple's) has one. Built, nothing loaded.
+
+- IOGraphics (IOFramebuffer.cpp): `kIOHardwareCursorAttribute` bit 1; at open it
+  calls `setCursorImage(0)` to learn the format via `convertCursorImage`;
+  `setCursorState(x, y)` is the image's top-left. A failed image falls back to
+  software. 32-bit output is un-premultiplied.
+- DCN (Linux v6.6 hubp2/dpp3/dpp1): mode 3, pitch 64/128/256, lines per chunk
+  8/4/2, CURSOR_SETTINGS 0x300.
+- Video memory: `intializeReservedVram` (Apple's framebuffer) maps twelve 256 KB
+  cursor slots at 0, then 1 MB at 3 MB, DMCUB at 4 MB (moved to 9), 4 KB at
+  5 MB. Ours: two 256 KB buffers at 8 MB - above the boot picture (ends
+  0x7E9000), below DMCUB, inside the widened permanent reservation. Used only
+  after the plugin reports dmubrgn_resv1/resv2/base. `sig_changes` counts any
+  other writer before our first write.
+- Code: `src/common/rb_cursor.h` (hosttested), `RBAMDFramebufferCursor.cpp`,
+  `-rbgpufbcursor` + `tools/fbcursor.m`. UUID CB1650E3.
+
+Unknown until a boot: whether WindowServer still draws the pointer while the
+capability is reported and the dial is off; whether the cursor's TTU registers
+(fetch deadline) need values - pipe 1's, programmed by Apple, are in
+`RBFBCurPipe1`; the 48 MHz reference clock behind CURSOR_DST_OFFSET.

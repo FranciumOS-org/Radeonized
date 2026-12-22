@@ -1,0 +1,116 @@
+/* 3bnd-gj: the DCN 3.1.2 hardware cursor, pure part.
+ *
+ * Sequence and encodings are upstream Linux v6.6 (MIT): hubp2_cursor_set_attributes,
+ * hubp2_cursor_set_position, dpp3_set_cursor_attributes, dpp1_set_cursor_position,
+ * and hw/hubp.h for the pitch and lines-per-chunk values. Offsets and masks are
+ * dcn_3_1_2 (DMU segment 2, pipe 0 = the internal panel).
+ *
+ * Shared by the framebuffer kext and tools/hosttest. No state, no I/O. */
+#ifndef RB_CURSOR_H
+#define RB_CURSOR_H
+
+#include <stdint.h>
+
+/* Pipe 0 dword offsets inside DMU segment 2. */
+#define RB_CUR_CONTROL      0x0678u
+#define RB_CUR_ADDR         0x0679u
+#define RB_CUR_ADDR_HI      0x067au
+#define RB_CUR_SIZE         0x067bu
+#define RB_CUR_POSITION     0x067cu
+#define RB_CUR_HOT_SPOT     0x067du
+#define RB_CUR_DST_OFFSET   0x067fu
+#define RB_CUR_SETTINGS     0x065cu   /* HUBPREQ0_CURSOR_SETTINGS */
+#define RB_CUR_TTU0         0x0630u   /* HUBPREQ0_DCN_CUR0_TTU_CNTL0 */
+#define RB_CUR_TTU1         0x0631u
+#define RB_CUR_CNVC         0x0cf1u   /* CNVC_CUR0_CURSOR0_CONTROL */
+
+/* Pipe 1 (Apple's DAL programs it for the external display): read only. */
+#define RB_CUR1_CONTROL     0x0754u
+#define RB_CUR1_ADDR        0x0755u
+#define RB_CUR1_ADDR_HI     0x0756u
+#define RB_CUR1_SIZE        0x0757u
+#define RB_CUR1_POSITION    0x0758u
+#define RB_CUR1_HOT_SPOT    0x0759u
+#define RB_CUR1_DST_OFFSET  0x075bu
+#define RB_CUR1_SETTINGS    0x0738u
+#define RB_CUR1_TTU0        0x070cu
+#define RB_CUR1_TTU1        0x070du
+#define RB_CUR1_CNVC        0x0e5cu
+
+#define RB_CUR_MODE_UNPREMULT 3u      /* what convertCursorImage() produces */
+#define RB_CUR_SETTINGS_VAL   0x300u  /* DST_Y_OFFSET 0, CHUNK_HDL_ADJUST 3 */
+#define RB_CUR_MAX            256u
+
+/* Video memory for the two image buffers. It is inside the accelerator's
+ * permanent reservation [0, 10 MB) - only when the plugin has widened it
+ * (rb_dmubrgn.h) - above the 1080p boot picture (ends 0x7E9000) and below the
+ * DMCUB region (9 MB). Apple's own cursor slots are the twelve 256 KB at 0. */
+#define RB_CUR_VRAM_OFF     0x00800000u
+#define RB_CUR_BUF_BYTES    0x00040000u   /* 256 * 256 * 4 */
+#define RB_CUR_BUFS         2u
+
+/* The hardware takes pitches of 64, 128 or 256 pixels. 0 = does not fit. */
+static inline uint32_t rb_cursor_class(uint32_t w, uint32_t h) {
+    const uint32_t m = w > h ? w : h;
+    if (w == 0u || h == 0u || m > RB_CUR_MAX) { return 0u; }
+    return m <= 64u ? 64u : (m <= 128u ? 128u : 256u);
+}
+
+/* CURSOR0_0_CURSOR_CONTROL for a class, keeping the bits we do not own. */
+static inline uint32_t rb_cursor_control(uint32_t old, uint32_t cls, int enable) {
+    const uint32_t pitch = cls == 64u ? 0u : (cls == 128u ? 1u : 2u);
+    const uint32_t lpc = cls == 64u ? 3u : (cls == 128u ? 2u : 1u);  /* 8, 4, 2 lines */
+    uint32_t v = old & ~(0x1u | 0x10u | 0x700u | 0x30000u | 0x1F000000u);
+    v |= (enable ? 1u : 0u) | (RB_CUR_MODE_UNPREMULT << 8) | (pitch << 16) | (lpc << 24);
+    return v;
+}
+
+/* CNVC_CUR0_CURSOR0_CONTROL, same idea: mode, no expansion, no degamma ROM. */
+static inline uint32_t rb_cursor_cnvc(uint32_t old, int enable) {
+    uint32_t v = old & ~(0x1u | 0x2u | 0x8u | 0x70u);
+    return v | (enable ? 1u : 0u) | (RB_CUR_MODE_UNPREMULT << 4);
+}
+
+struct rb_cursor_pos {
+    int      enable;
+    uint32_t position;   /* CURSOR_POSITION: x in 16..29, y in 0..13 */
+    uint32_t hot_spot;   /* CURSOR_HOT_SPOT: x in 16..24, y in 0..8 */
+    uint32_t src_x;      /* left edge on screen, for the fetch offset */
+};
+
+/* IOGraphics hands over the image's TOP-LEFT on screen, possibly negative. The
+ * hardware takes an unsigned position and draws at position - hot spot. */
+static inline struct rb_cursor_pos rb_cursor_place(int32_t x, int32_t y, uint32_t w, uint32_t h,
+                                                   uint32_t screen_w, uint32_t screen_h,
+                                                   int visible) {
+    struct rb_cursor_pos p = {0, 0u, 0u, 0u};
+    if (!visible || w == 0u || h == 0u) { return p; }
+    if (x >= (int32_t)screen_w || y >= (int32_t)screen_h) { return p; }
+    if (x <= -(int32_t)w || y <= -(int32_t)h) { return p; }
+    const uint32_t px = x > 0 ? (uint32_t)x : 0u, py = y > 0 ? (uint32_t)y : 0u;
+    const uint32_t hx = x < 0 ? (uint32_t)-x : 0u, hy = y < 0 ? (uint32_t)-y : 0u;
+    p.enable = 1;
+    p.position = (px << 16) | py;
+    p.hot_spot = (hx << 16) | hy;
+    p.src_x = px;
+    return p;
+}
+
+/* CURSOR_DST_OFFSET: the left edge in reference-clock units. */
+static inline uint32_t rb_cursor_dst_x(uint32_t src_x, uint32_t ref_khz, uint32_t pix_khz) {
+    if (pix_khz == 0u) { return 0u; }
+    const uint64_t v = (uint64_t)src_x * ref_khz / pix_khz;
+    return v > 0x1FFFu ? 0x1FFFu : (uint32_t)v;
+}
+
+/* Copy a packed w*h image to a cls*cls one, transparent around it. */
+static inline void rb_cursor_blit(volatile uint32_t *dst, const uint32_t *src,
+                                  uint32_t w, uint32_t h, uint32_t cls) {
+    for (uint32_t y = 0; y < cls; y++) {
+        for (uint32_t x = 0; x < cls; x++) {
+            dst[y * cls + x] = (x < w && y < h) ? src[y * w + x] : 0u;
+        }
+    }
+}
+
+#endif

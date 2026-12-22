@@ -83,3 +83,8 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
 - `-rbgpunoztile` (3bnd-ge): the linear force (2ld/2lf) rewrites depth, stencil
   and multisample surfaces to linear again. That is the broken old behaviour
   (GL window depth/MSAA buffers fail to present); here as the disarm.
+
+- `-rbgpufbcursor` (3bnd-gj, framebuffer): report a hardware cursor for the
+  internal panel. Nothing is written until `sudo build/out/fbcursor on`
+  (`off` stops it; `tools/fbcursor.m`). Off by default; remove with
+  `sudo tools/efi.sh bootarg remove -rbgpufbcursor`.

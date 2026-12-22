@@ -1057,6 +1057,7 @@ bool RBAMDFramebuffer::start(IOService *provider)
      * mode list that changed under the compositor. */
     modeSetup();
     drrSetup();       /* 2y5: needs blSetup's BAR5 map, so it follows it */
+    curSetup();       /* 3bnd-gj: needs hubpSetup's map and hubpOrig */
 
     /* #8: the frame clock's initial period, derived rather than inherited
      * from this board's constant. AFTER modeSetup, because the mode list's
@@ -1614,6 +1615,7 @@ void RBAMDFramebuffer::stop(IOService *provider)
     }
     OSSafeReleaseNULL(nvram);
     OSSafeReleaseNULL(aperture);
+    curTeardown();                 /* 3bnd-gj: before the map it writes through goes */
     hubpTeardown();
     /* 2y6: both of these put OTG timing back and both need blSetup's BAR5
      * map, so they run BEFORE blTeardown() unmaps it. drrTeardown() cancels its
@@ -2116,10 +2118,10 @@ IOReturn RBAMDFramebuffer::getAttribute(IOSelect attribute, uintptr_t *value)
 {
     switch (attribute) {
     case kIOHardwareCursorAttribute:
-        /* No hardware cursor: IOFramebuffer then composites the cursor into
-         * the framebuffer itself, which is what happens today. */
+        /* 3bnd-gj: offered only with -rbgpufbcursor. Otherwise IOFramebuffer
+         * composites the cursor into the framebuffer itself. */
         if (value) {
-            *value = 0;
+            *value = curOffered ? 1u : 0u;   /* kIOFBHWCursorSupported */
         }
         return kIOReturnSuccess;
     case kRBAttrAMDTransaction: {

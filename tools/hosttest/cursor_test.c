@@ -1,0 +1,50 @@
+/* 3bnd-gj: the hardware cursor's pure part (src/common/rb_cursor.h). */
+#include <stdio.h>
+#include <string.h>
+#include "../../src/common/rb_cursor.h"
+
+static int fails;
+static void ck(int cond, const char *what) {
+    if (!cond) { printf("FAIL cursor: %s\n", what); fails++; }
+}
+
+int cursor_tests(void) {
+    ck(rb_cursor_class(17, 23) == 64 && rb_cursor_class(65, 10) == 128 &&
+       rb_cursor_class(10, 129) == 256, "class follows the larger side");
+    ck(rb_cursor_class(257, 1) == 0 && rb_cursor_class(0, 16) == 0, "too big or empty is refused");
+
+    /* 64: pitch code 0, 8 lines per chunk (3), mode 3, enable */
+    ck(rb_cursor_control(0, 64, 1) == 0x03000301u, "control word, 64");
+    ck(rb_cursor_control(0, 256, 0) == 0x01020300u, "control word, 256 disabled");
+    ck((rb_cursor_control(0xFFFFFFFFu, 64, 0) & 0x00101004u) == 0x00101004u,
+       "bits we do not own survive");
+    ck(rb_cursor_cnvc(0, 1) == 0x31u && rb_cursor_cnvc(0x7Fu, 0) == 0x34u,
+       "cnvc: mode 3, no expansion, no rom, other bits kept");
+
+    struct rb_cursor_pos p = rb_cursor_place(100, 200, 32, 32, 1920, 1080, 1);
+    ck(p.enable && p.position == ((100u << 16) | 200u) && p.hot_spot == 0 && p.src_x == 100,
+       "inside the screen");
+    p = rb_cursor_place(-5, -7, 32, 32, 1920, 1080, 1);
+    ck(p.enable && p.position == 0 && p.hot_spot == ((5u << 16) | 7u),
+       "off the top left becomes a hot spot");
+    ck(!rb_cursor_place(1920, 0, 32, 32, 1920, 1080, 1).enable, "past the right edge");
+    ck(!rb_cursor_place(0, 1080, 32, 32, 1920, 1080, 1).enable, "past the bottom edge");
+    ck(!rb_cursor_place(-32, 0, 32, 32, 1920, 1080, 1).enable, "wholly left of the screen");
+    ck(rb_cursor_place(-31, 0, 32, 32, 1920, 1080, 1).enable, "one column still visible");
+    ck(!rb_cursor_place(10, 10, 32, 32, 1920, 1080, 0).enable, "hidden");
+
+    ck(rb_cursor_dst_x(1920, 48000, 342000) == 269, "fetch offset scales by the clocks");
+    ck(rb_cursor_dst_x(10, 48000, 0) == 0, "no pixel clock, no division");
+
+    uint32_t src[6] = {1, 2, 3, 4, 5, 6};          /* 3 wide, 2 high */
+    static uint32_t dst[64 * 64];
+    memset(dst, 0xee, sizeof(dst));
+    rb_cursor_blit(dst, src, 3, 2, 64);
+    ck(dst[0] == 1 && dst[2] == 3 && dst[3] == 0 && dst[64] == 4 && dst[66] == 6 &&
+       dst[128] == 0 && dst[64 * 64 - 1] == 0, "image at pitch 64, transparent around");
+
+    ck(RB_CUR_VRAM_OFF >= 0x7E9000u &&
+       RB_CUR_VRAM_OFF + RB_CUR_BUFS * RB_CUR_BUF_BYTES <= 0x00900000u,
+       "buffers sit between the boot picture and the DMCUB region");
+    return fails;
+}
