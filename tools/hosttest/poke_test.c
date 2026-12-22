@@ -171,12 +171,13 @@ int poke_tests(void) {
     }
 
     /* 3bu, T1/T4: the read-only table and the write table. The write table is exactly
-     * DCHUBBUB_DET1_CTRL, DCHUBBUB_COMPBUF_CTRL and the seven DCN_VM_CONTEXT0 dwords
-     * (3bnv): no instance-0 dword, no IO dword, no pipe-0 dword. The read table holds
+     * DCHUBBUB_DET1_CTRL, DCHUBBUB_COMPBUF_CTRL, the seven DCN_VM_CONTEXT0 dwords
+     * (3bnv) and HPD2_DC_HPD_INT_CONTROL, 0x53e5 (3bnd-gw): no instance-0 dword, no IO dword, no pipe-0 dword. The read table holds
      * no IO and no wedge dword. */
     ck(sorted_strict(rb_poke_rd_tbl, RB_POKE_RD_COUNT), "T1 read table sorted");
     ck(sorted_strict(rb_poke_wr_tbl, RB_POKE_WR_COUNT), "T1 write table sorted");
-    ck(RB_POKE_WR_COUNT == 9u &&
+    ck(RB_POKE_WR_COUNT == 10u &&
+       rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, 0x53e5u) &&
        rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCHUBBUB_COMPBUF_CTRL) &&
        rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCHUBBUB_DET1_CTRL) &&
        rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_CNTL) &&
@@ -186,7 +187,7 @@ int poke_tests(void) {
        rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32) &&
        rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32) &&
        rb_poke_in_tbl(rb_poke_wr_tbl, RB_POKE_WR_COUNT, RB_POKE_DW_DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32),
-       "T4 write table is exactly COMPBUF_CTRL, DET1_CTRL and the 7 CONTEXT0 dwords");
+       "T4 write table is exactly COMPBUF_CTRL, DET1_CTRL, the 7 CONTEXT0 dwords and HPD2 control");
     ck(RB_POKE_RD_COUNT > 300u, "T4 read table is populated");
     {
         uint32_t i, bad = 0u;

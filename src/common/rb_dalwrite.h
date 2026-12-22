@@ -353,6 +353,13 @@ static inline uint32_t rb_daw_dig2_verdict(uint32_t dest, int allow, int moved,
 #define RB_DAW_DIG2_ROUTE  1u
 #define RB_DAW_DIG2_HPD    2u
 #define RB_DAW_HPD2_INT    0x53e5u
+/* 3bnd-gw: bit 0 acknowledges, bit 16 enables. The status is latched from boot
+ * and Apple's driver enables without acknowledging, so no interrupt follows.
+ * Linux acknowledges when it arms the pin; so does this. */
+static inline uint32_t rb_daw_hpd_ack(uint32_t dw, uint32_t val)
+{
+    return (dw == RB_DAW_HPD2_INT && (val & 0x10000u) != 0u) ? (val | 1u) : val;
+}
 
 /* 3bnd-t: the same route with the pipe arm. `pass_pipe` adds the display pipe
  * allowlist (rb_pipe_allow_tbl) to the DIG2 one. The caller only sets it with

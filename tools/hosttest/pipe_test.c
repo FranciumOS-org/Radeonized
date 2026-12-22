@@ -317,6 +317,9 @@ static void hpd_tests(void) {
         if (a != b) { ck(0, "the HPD bit opens no other register (HPD0 is the panel's)"); return; }
     }
     ck(1, "the HPD bit opens no other register (HPD0 is the panel's)");
+    ck(rb_daw_hpd_ack(0x53e5u, 0x10000u) == 0x10001u, "enabling HPD2 also acknowledges it");
+    ck(rb_daw_hpd_ack(0x53e5u, 0x100u) == 0x100u, "a write that does not enable is untouched");
+    ck(rb_daw_hpd_ack(0x53e1u, 0x10000u) == 0x10000u, "no other register is changed");
 }
 
 int pipe_tests(void) {

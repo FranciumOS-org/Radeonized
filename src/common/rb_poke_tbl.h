@@ -1119,7 +1119,7 @@ static const uint32_t rb_poke_io_tbl[284] = {
 };
 #define RB_POKE_IO_COUNT 284u
 
-static const uint32_t rb_poke_rd_tbl[355] = {
+static const uint32_t rb_poke_rd_tbl[356] = {
     0x0285cu, /* GCVM_CONTEXT0_CNTL */
     0x028c7u, /* GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32 */
     0x028c8u, /* GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32 */
@@ -1461,6 +1461,7 @@ static const uint32_t rb_poke_rd_tbl[355] = {
     0x041d8u, /* DSCL0_DSCL_MEM_PWR_STATUS */
     0x041d9u, /* DSCL0_OBUF_CONTROL */
     0x041dau, /* DSCL0_OBUF_MEM_PWR_CTRL */
+    0x053e4u, /* HPD2_DC_HPD_INT_STATUS */
     0x09000u, /* MPCC0_MPCC_TOP_SEL */
     0x09001u, /* MPCC0_MPCC_BOT_SEL */
     0x09002u, /* MPCC0_MPCC_OPP_ID */
@@ -1476,9 +1477,9 @@ static const uint32_t rb_poke_rd_tbl[355] = {
     0x0900cu, /* MPCC0_MPCC_MEM_PWR_CTRL */
     0x0900du, /* MPCC0_MPCC_STATUS */
 };
-#define RB_POKE_RD_COUNT 355u
+#define RB_POKE_RD_COUNT 356u
 
-static const uint32_t rb_poke_wr_tbl[9] = {
+static const uint32_t rb_poke_wr_tbl[10] = {
     0x0398bu, /* DCHUBBUB_COMPBUF_CTRL */
     0x0398du, /* DCHUBBUB_DET1_CTRL */
     0x03a19u, /* DCN_VM_CONTEXT0_CNTL */
@@ -1488,8 +1489,9 @@ static const uint32_t rb_poke_wr_tbl[9] = {
     0x03a1du, /* DCN_VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32 */
     0x03a1eu, /* DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32 */
     0x03a1fu, /* DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32 */
+    0x053e5u, /* HPD2_DC_HPD_INT_CONTROL */
 };
-#define RB_POKE_WR_COUNT 9u
+#define RB_POKE_WR_COUNT 10u
 
 #define RB_POKE_DW_DCHUBBUB_DET0_CTRL 0x0398cu
 #define RB_POKE_DW_DCHUBBUB_DET1_CTRL 0x0398du

@@ -10256,6 +10256,7 @@ static bool     g_dal_dmub    = false;     // -rbgpudaldmub
 // Needs rbgpudalenc= (units). Writes the external port only; no sentinel hold.
 static bool     g_dal_dig2    = false;     // -rbgpudaldig2
 static bool     g_dal_hpd     = false;     // -rbgpuhpd (3bnd-gu)
+static uint32_t g_hpd_acks    = 0;         // 3bnd-gw
 static inline uint32_t rbgpu_dig2_flags(void) {
     return !g_dal_dig2 ? 0u : (g_dal_hpd ? 3u : 1u);
 }
@@ -11381,6 +11382,14 @@ bool rbgpu_curnow_dial(uint32_t v) {                 /* RBGPUCurNow */
     return true;
 }
 static uint32_t rbgpu_p1blank(uint32_t use, uint32_t val, int passed) {
+    /* 3bnd-gw: acknowledge HPD2 as Apple enables it. */
+    if (g_dal_hpd && passed && g_dal_enc != RB_DCN_ENC_NONE) {
+        const uint32_t ack = rb_daw_hpd_ack(rb_dmubwlog_dw(use, g_dal_enc), val);
+        if (ack != val) {
+            rbgpu_diag_set_num("hpd_acks", ++g_hpd_acks);
+            return ack;
+        }
+    }
     /* 3bnd-gn: before the p1blank gate - it has its own. */
     if (g_curhi_on && passed && g_dal_enc != RB_DCN_ENC_NONE) {
         const uint32_t cur = rb_cursor_dal_hi(rb_dmubwlog_dw(use, g_dal_enc), val);

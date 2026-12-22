@@ -79599,3 +79599,13 @@ picture back by itself. macOS keeps listing it while unplugged (open).
 Algrey patch has no Base and Count 0, so it rewrites the same 16 bytes in
 `pat_init` (+0x6a) as well as `mtrr_update_action`; the plugin fixed one and
 then called the other. Both are changed now, and state 1 requires PA6 = 1.
+
+## 3bnd-gw (2026-12-22): hot-plug - enabled, but the latched status was never cleared
+
+On DFFD/52D5 with 3bnd-gu: `RBFBHpdChanges` follows unplug and replug, 0x53e5 is
+no longer dropped, yet `dtrace` (tools/hpdtrace.d, control: pointer probe fired)
+saw no `AmdHotplugInterrupt`/`handleHotPlug`/`detectLink` call, and macOS keeps
+listing the unplugged MSI. INT_STATUS bit 0 reads 1 plugged or not. Inferred:
+latched since boot, so no edge. The plugin now sets the ack bit on Apple's
+enable write (`hpd_acks`); HPD2 control/status are in the poke table to try the
+handshake live if that is not enough. **Built, not booted.**

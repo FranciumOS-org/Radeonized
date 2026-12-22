@@ -50,7 +50,10 @@ CTX0_WR = ("DCN_VM_CONTEXT0_CNTL",
            "DCN_VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32",
            "DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32",
            "DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32")
-WR_EXACT = ("DCHUBBUB_DET1_CTRL", "DCHUBBUB_COMPBUF_CTRL") + CTX0_WR
+# 3bnd-gw: the external port's hot-plug registers, to try the handshake live.
+HPD2_WR = ("HPD2_DC_HPD_INT_CONTROL",)
+HPD2_RD = ("HPD2_DC_HPD_INT_STATUS",)
+WR_EXACT = ("DCHUBBUB_DET1_CTRL", "DCHUBBUB_COMPBUF_CTRL") + CTX0_WR + HPD2_WR
 GC_SEG0 = 0x1260
 GC_RD = (("GCVM_CONTEXT0_CNTL", 0x15fc),
          ("GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32", 0x1667),
@@ -69,6 +72,8 @@ def is_io(name):
 
 def is_rd(name):
     if name.startswith(RD_PREFIX):
+        return True
+    if name in HPD2_RD:
         return True
     return name.startswith(RD_ARB_PREFIX) and any(k in name for k in RD_ARB_KEYS)
 
