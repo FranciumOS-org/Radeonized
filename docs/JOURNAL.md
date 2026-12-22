@@ -79278,3 +79278,14 @@ login load (polled baseline 28-31). User: "OS feels snappy".
 **Live read of the old kext:** every AppleUSBXHCIPCI work loop has exactly one IOFilterInterruptEventSource (`extra 0`), so only the primary-handler poke was doing anything.
 
 **New (`src/xhcipoke`, `make xhcipoke`, UUID 5021DBF6).** Calls `interruptOccurred()` on that source inside the controller's gate, interrupts off; skips power state 0 / vendor 0xffff. Per XNU, `normalInterruptOccurred` of a filter source runs the filter first, so it is a real interrupt's path. No MMIO, no private vector table, no EINT write (the one behaviour dropped: USBSTS.EINT clear). Vtable offsets match the old binary. Install: `sudo tools/efi.sh usbpoke install` (old copy saved in logs/efi-backups). Check: `ioreg -rl -c XHCIPoke` pokes rising, keyboard/mouse/camera normal.
+
+## 3bnd-gb — shutdown stall reports are not ours (2026-12-22)
+
+Six `.shutdownStall` reports (`spindump -i file -o out.txt`): each a 1 s sample
+starting 2 s into shutdown, about 0.3 s total CPU. No RembrandtGPU /
+RBAMDFramebuffer / AMD thread blocked (031644 has single running samples in
+RBAMDFramebuffer; RembrandtGPUPeer idle since boot). 033350: restart confirmed
+about 03:33:44, launchd "executing pre-reboot tasks" about 03:33:47.2. Still
+alive when sampled: Claude `disclaimer` and crashpad, boringNotch's perl
+MediaRemoteAdapter, `duetexpertd`, `translationd`; not proven to cause the wait.
+The sample ends before the kernel halt: says nothing about the white/black phase.
