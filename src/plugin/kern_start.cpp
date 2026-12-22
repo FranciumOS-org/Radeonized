@@ -24067,7 +24067,6 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
         RB_IRQ_KEYS("4"), RB_IRQ_KEYS("5"), RB_IRQ_KEYS("6"), RB_IRQ_KEYS("7"),
 #undef RB_IRQ_KEYS
     };
-    const uintptr_t kFloor = 0xffffff8000000000ull;
     if (on > 2u) { return 1; }  /* 2 = report only, call nothing */
     void *s = g_rb_2xg_sched;
     if (!rbgpu_2xg_sane(s)) { return 2; }
@@ -24081,7 +24080,7 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
         void *ch = *reinterpret_cast<void **>(arr + i * 0x98u + 8);
         uintptr_t fn = 0;
         const uint32_t op = on == 2u ? 1u : on;
-        const uint32_t why = rb_irqtry_pick(ch, op != 0u, kFloor,
+        const uint32_t why = rb_irqtry_pick(ch, op != 0u, RB_IRQTRY_FLOOR,
                                             g_rb_irq_fn[op][0],
                                             g_rb_irq_fn[op][1], &fn);
         rbgpu_diag_set_num(keys[i][1], why);

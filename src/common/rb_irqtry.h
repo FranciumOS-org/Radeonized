@@ -12,6 +12,9 @@
 #define RB_IRQTRY_OFF_REG       0x88u   /* u8: registered */
 #define RB_IRQTRY_OFF_SOURCE    0xa8u   /* u32: IRQ source, 0 = none */
 #define RB_IRQTRY_MAX_RINGS     8u
+/* Kext text and vtables start at 0xffffff7f80..., below the heap (rule 19).  A
+ * heap floor here refused every ring on the first run. */
+#define RB_IRQTRY_FLOOR         0xffffff7f80000000ull
 
 #define RB_IRQTRY_OK            0u
 #define RB_IRQTRY_BAD_CHANNEL   1u

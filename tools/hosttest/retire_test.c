@@ -53,6 +53,10 @@ static int irqtry_tests(void)
     *(uint32_t *)((uint8_t *)ch + RB_IRQTRY_OFF_SOURCE) = 0;
     PICK(ch, 1, on, off, RB_IRQTRY_NO_SOURCE, 0, "no source");
 #undef PICK
+    /* The fbkext's load address on this OS: a kext pointer must pass. */
+    if (RB_IRQTRY_FLOOR > 0xffffff7f97cc4000ull) {
+        printf("FAIL irqtry: the floor refuses kext addresses\n"); bad++;
+    }
     return bad;
 }
 
