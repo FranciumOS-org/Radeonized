@@ -79113,3 +79113,14 @@ which would have spun on its own CPU.
 
 Order: `sudo sh tools/ihwatch.sh dry` (entries must appear in the ring's memory),
 then `on`, then irqfire and gapload against the 28-31 ms baseline.
+
+#### Dry run: the ring works (2026-12-22, plugin 82BB2E05)
+`sudo sh tools/ihwatch.sh dry`: ih_rc 0, ih_gated 0, 24 writes passed. IH_CHICKEN
+0x122d already read 0x36 (GPA bit set before our write). RB_CNTL 0x1031011f,
+base 0x33c160. The GPU wrote entries into Apple's ring: WPTR 0xc60 → 0xc140,
+write-back 0x15a0 → 0xd0a0 (about 250 entries/s). Sampled entries: client 4
+(display) sources 0x23 and 0x58, client 8 (SDMA0) source 0xf3. Ring off again
+afterwards; kernel log showed no hang or GPU restart line. Not yet seen: CP
+end-of-pipe entries (only the first 40 slots are sampled, written before the GPU
+load started) and any MSI (interrupt stripped in dry). First run of the script
+did nothing: `dtrace -c` splits a quoted command (fixed).
