@@ -127,6 +127,15 @@ static int ihpass_tests(void)
         IWANT(!why && !rb_ih_cut_check(&c, 100u * RB_IH_TRIAL_NS), "left on: no time or trial cut");
         for (i = 0u; i < RB_IH_ON_WIN_MAX; i++) { why = rb_ih_cut_check(&c, 100u * RB_IH_TRIAL_NS); }
         IWANT(why == RB_IH_CUT_STORM, "left on: a storm still cuts");
+        IWANT(rb_ih_boot_step(RB_IH_MODE_OFF, 0, 0, 0u, 0u) == RB_IH_BOOT_WAIT &&
+              rb_ih_boot_step(RB_IH_MODE_OFF, 0, 1, 0u, 5u) == RB_IH_BOOT_ARM,
+              "boot: waits until ready, then arms");
+        IWANT(rb_ih_boot_step(RB_IH_MODE_OFF, 1, 1, 0u, 0u) == RB_IH_BOOT_STOP &&
+              rb_ih_boot_step(RB_IH_MODE_ON, 0, 1, 0u, 0u) == RB_IH_BOOT_STOP,
+              "boot: a used dial or a ring already on wins");
+        IWANT(rb_ih_boot_step(RB_IH_MODE_OFF, 0, 1, RB_IH_BOOT_FAILS, 0u) == RB_IH_BOOT_STOP &&
+              rb_ih_boot_step(RB_IH_MODE_OFF, 0, 0, 0u, RB_IH_BOOT_TICKS) == RB_IH_BOOT_STOP,
+              "boot: gives up after three refusals or ten minutes");
         s.mode = RB_IH_MODE_ON;
         IWANT(rb_ih_trial(s.mode) && rb_ih_write(&s, RB_IH_RB_RPTR, 4u, &i) == 1, "left on passes the ring");
     }

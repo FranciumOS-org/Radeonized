@@ -62,6 +62,22 @@
 #define RB_IH_CUT_TIME      2u      /* seen by the handler */
 #define RB_IH_CUT_TIMER     3u      /* seen by the timer */
 
+/* 3bnd-fv: ON at boot (-rbgpuirq).  A 1 s poll that acts on state, not on time:
+ * it arms once the DAL register path, the ring hooks and a live scheduler are all
+ * there.  A dial the user has already used wins. */
+#define RB_IH_BOOT_WAIT     0u
+#define RB_IH_BOOT_ARM      1u
+#define RB_IH_BOOT_STOP     2u
+#define RB_IH_BOOT_TICKS    600u    /* then give up and stay polled */
+#define RB_IH_BOOT_FAILS    3u
+static inline uint32_t rb_ih_boot_step(uint32_t mode, int dialled, int ready,
+                                       uint32_t fails, uint32_t ticks)
+{
+    if (mode != RB_IH_MODE_OFF || dialled) { return RB_IH_BOOT_STOP; }
+    if (fails >= RB_IH_BOOT_FAILS || ticks >= RB_IH_BOOT_TICKS) { return RB_IH_BOOT_STOP; }
+    return ready ? RB_IH_BOOT_ARM : RB_IH_BOOT_WAIT;
+}
+
 static inline int rb_ih_trial(uint32_t mode)
 {
     return mode == RB_IH_MODE_FULL || mode == RB_IH_MODE_NOREARM ||

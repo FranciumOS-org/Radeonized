@@ -54,8 +54,8 @@ int board_tests(void)
     }
 
     /* the table: the working set, minus the diagnostics, pinned by count */
-    CHECK(RB_BOARD_ON_COUNT == 32,
-          "the board table holds the 30 working-set tokens (3bnd-fi)");
+    CHECK(RB_BOARD_ON_COUNT == 33,
+          "the board table holds the 33 working-set tokens (3bnd-fv)");
     CHECK(rb_board_default_on("-rbgpuagdcext") && rb_board_default_on("-rbgpuextflip") &&
           !rb_board_default_on("-rbgpufollow"),
           "3bnd-fi: agdcext and extflip are board defaults; follower stays opt-in");

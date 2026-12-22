@@ -381,6 +381,8 @@ static const char *const rb_board_on_tokens[] = {
     "-rbgpupipe1", "-rbgpuagdcext", "-rbgpuextflip",
     /* 3bnd-fl: 1080p on the external, up to 100 Hz (boot with 93A9FA61 ran 100 Hz) */
     "-rbgpu1080", "-rbgpudalhbr2",
+    /* 3bnd-fv: GPU job interrupts on at boot (off: -rbgpunoirq) */
+    "-rbgpuirq",
 };
 #define RB_BOARD_ON_COUNT \
     (sizeof(rb_board_on_tokens) / sizeof(rb_board_on_tokens[0]))

@@ -16213,6 +16213,7 @@ static void rbgpu_vhs_apply(KernelPatcher &patcher, size_t id,
 static void (*g_ih_sleep)(void *);
 static void (*g_ih_wake)(void *);
 __attribute__((noinline))
+static void rbgpu_ih_boot_start(void);          /* 3bnd-fv, after the dial */
 static void rbgpu_ih_solve_3bndft(KernelPatcher &patcher, size_t id,
                                   mach_vm_address_t address, size_t size) {
     g_ih_sleep = reinterpret_cast<void (*)(void *)>(patcher.solveSymbol(
@@ -16242,6 +16243,7 @@ static void rbgpu_ih_solve_3bndft(KernelPatcher &patcher, size_t id,
         g_ih_wborig[i] = *reinterpret_cast<uint16_t *>(g_ih_wb[i]);
     }
     rbgpu_diag_set_num("ih_wbn", g_ih_wbn);
+    rbgpu_ih_boot_start();
 }
 
 /* 3dpg: seed dpg_* diag keys and route readValidateReg32 out of processX6000FB's
@@ -24238,7 +24240,7 @@ static void *g_rb_irq_held[RB_IRQTRY_MAX_RINGS];
 
 /* 3bnd-fq: see rb_irqtry.h.  Armed only for the duration of the dial's own
  * enable calls; the handle table is what outlives it. */
-static void *g_rb_irq_task;             /* redirect this task's registrations */
+static void *g_rb_irq_thread;           /* redirect this thread's registrations */
 static void *g_rb_irq_fb;               /* AMD framebuffer 0, retained */
 static void *g_rb_irq_refs[RB_IRQ_MAX_REFS];
 static uint32_t g_rb_irq_redir;
@@ -24253,7 +24255,7 @@ static void *rbgpu_vfn_3bndfq(void *obj, uint32_t off) {
 static uint32_t hooked_irq_reg_3bndfq(void *accel, uint32_t type, void *proc,
                                       void *target, void *ref, void **out) {
     void *fb = g_rb_irq_fb;
-    if (!fb || !out || !rb_irq_redirects(g_rb_irq_task, current_task(), type)) {
+    if (!fb || !out || !rb_irq_redirects(g_rb_irq_thread, g_ih_curthr ? g_ih_curthr() : nullptr, type)) {
         return orig_irq_reg_3bndfq(accel, type, proc, target, ref, out);
     }
     typedef uint32_t (*reg_t)(void *, uint32_t, void *, void *, void *, void **);
@@ -24438,7 +24440,8 @@ static uint32_t rbgpu_ih_dial_body(uint32_t v) {
     rbgpu_diag_set_num("ih_wptr",  rbgpu_ih_rd(RB_IH_RB_WPTR));
     return 0;
 }
-uint32_t rbgpu_ih_dial_3bndft(uint32_t v) {
+static volatile UInt32 g_ih_dialled = 0;    /* 3bnd-fv: the user used the dial */
+static uint32_t rbgpu_ih_dial_run(uint32_t v) {
     static volatile UInt32 busy = 0;
     if (!OSCompareAndSwap(0, 1, &busy)) { return 9; }
     const uint32_t rc = rbgpu_ih_dial_body(v);
@@ -24446,6 +24449,43 @@ uint32_t rbgpu_ih_dial_3bndft(uint32_t v) {
     rbgpu_log("3bnd-ft: IH ring dial %u -> %u (mode %u)", v, rc, g_ih.mode);
     busy = 0;
     return rc;
+}
+uint32_t rbgpu_ih_dial_3bndft(uint32_t v) {
+    if (v != 3u) { g_ih_dialled = 1; }
+    return rbgpu_ih_dial_run(v);
+}
+
+/* 3bnd-fv: -rbgpuirq, interrupts on at boot (rb_ih_boot_step). */
+static thread_call_t g_ih_boot = nullptr;
+static uint32_t g_ih_bticks = 0, g_ih_bfails = 0;
+static void rbgpu_ih_boot_next(void) {
+    uint64_t dl = 0;
+    clock_interval_to_deadline(1, kSecondScale, &dl);
+    thread_call_enter_delayed(g_ih_boot, dl);
+}
+static void rbgpu_ih_boot_tick(thread_call_param_t, thread_call_param_t) {
+    const bool ready = rbgpu_dmub_self_live() && g_ih_sleep && g_ih_wake &&
+                       orig_ih_handler && g_ih_curthr && g_ih_wbn == RB_IH_WB_N &&
+                       orig_irq_reg_3bndfq && g_rb_irq_fn[1][0] &&
+                       g_rb_2xg_sched && rbgpu_2xg_sane(g_rb_2xg_sched);
+    const uint32_t step = rb_ih_boot_step(g_ih.mode, g_ih_dialled != 0, ready,
+                                          g_ih_bfails, g_ih_bticks++);
+    if (step == RB_IH_BOOT_WAIT) { rbgpu_ih_boot_next(); return; }
+    if (step == RB_IH_BOOT_ARM) {
+        const uint32_t rc = rbgpu_ih_dial_run(RB_IH_MODE_ON);
+        rbgpu_diag_set_num("irqboot_rc", rc);
+        if (rc) { g_ih_bfails++; rbgpu_ih_boot_next(); return; }
+    }
+    rbgpu_diag_set_num("irqboot_ticks", g_ih_bticks);
+    rbgpu_diag_set_num("irqboot_mode",  g_ih.mode);
+    rbgpu_request_diag_refresh();
+}
+static void rbgpu_ih_boot_start(void) {
+    const bool armed = rbgpu_arg("-rbgpuirq");
+    rbgpu_diag_set_num("irqboot_armed", armed ? 1u : 0u);
+    if (!armed || g_ih_boot) { return; }
+    g_ih_boot = thread_call_allocate(rbgpu_ih_boot_tick, nullptr);
+    if (g_ih_boot) { rbgpu_ih_boot_next(); }
 }
 
 uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
@@ -24461,7 +24501,8 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
         rbgpu_irq_find_fb_3bndfq();
         rbgpu_diag_set_num("irq_fb", g_rb_irq_fb ? 1 : 0);
         if (!g_rb_irq_fb) { return 4; }
-        g_rb_irq_task = current_task();
+        if (!g_ih_curthr) { return 3; }
+        g_rb_irq_thread = g_ih_curthr();
     }
     uint32_t called = 0;
     for (uint32_t i = 0; i < cnt; i++) {
@@ -24496,7 +24537,7 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
         }
         rbgpu_diag_set_num(keys[4], c[RB_IRQTRY_OFF_REG]);
     }
-    g_rb_irq_task = nullptr;
+    g_rb_irq_thread = nullptr;
     if (on != 2u) {
         rbgpu_log("3bnd-fp: timestamp interrupts %s on %u of %llu rings",
                   on ? "enable" : "disable", called,

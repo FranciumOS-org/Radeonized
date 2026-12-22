@@ -79226,3 +79226,11 @@ With job interrupts on, as the user saw it (n=1, no frame counter): windows leav
 on a wallpaper click ~55 fps, returning still stuttered with Safari open; after
 closing Safari, smooth 60 fps with Messages open. What Safari costs here is not
 measured; `tools/animwatch.sh` (written, not yet run) records it.
+
+## 3bnd-fv - job interrupts on at boot (tag: perf, retire, interrupt)
+User: sleep/wake with `ihring on` is fine, both displays back; gapload still 0.4 ms
+after it. `-rbgpuirq` (board default, off: `-rbgpunoirq`): a 1 s poll in the plugin
+dials ON once the DAL register path, the ring hooks and a sane scheduler exist
+(rb_ih_boot_step; three refusals or 600 ticks give up; a hand-used dial wins).
+The registration redirect now matches the calling thread, not the task: from the
+poll the task is kernel_task. Plugin 96AF7218, not yet run.
