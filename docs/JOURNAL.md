@@ -79490,3 +79490,12 @@ Fix: `CURSOR0_` added to `pipe_allow_gen.py` (2126 -> 2177). `poke_gen.py`
 counted every `CURSOR0_*` as instance 0; now `CURSOR0_0_`. Pipe 0's cursor
 stays unwritable by the DAL. Offsets are the same in DCN 3.0.2 and 3.1.2.
 Plugin 0474DA22.
+
+## 3bnd-gm (2026-12-22): three GPU restarts in 35 minutes after the write-combine fix
+
+15:59 WebKit GPU, 16:09 during Geekbench Fluid Simulation (report blames
+Spotify), 16:34 WebKit GPU during Speedometer; cursor off in all three. Each
+report has one command buffer with `ContentValidation = FAIL` and `Header =
+0x00000000` - zeros where a packet header should be - and no VM fault. Inference,
+not shown: the GPU reads commands before write-combined CPU writes arrive.
+None of the 29 earlier reports on this machine has a failed command buffer.
