@@ -79363,3 +79363,8 @@ dtrace `sym()` names an unnamed function after the previous symbol.
 `gldraw` 14/14 ok (was 9 of 14 failing). Minecraft 26.4.1 OpenGL plays at
 1920x1080 (user screenshot), no "no memory" lines. It shows 21 fps, not yet
 investigated. MSAA colour not looked at. Steam not retried.
+
+Steam too: started 04:29:48 with no `-cef-*` flags (the 3bnd-u workaround is
+not persisted). Its GPU report has gpu_compositing, rasterization and webgl
+enabled on ANGLE over OpenGL 4.1 ATI-7.1.8; no gpuRestart, no Steam Helper
+crash, no kernel stream errors in the first minutes. Short run, n=1.
