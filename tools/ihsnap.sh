@@ -10,5 +10,7 @@ for pass in 1 2; do
              0x1160:IH_CNTL 0x1162:IH_STATUS 0x122c:IH_CHICKEN; do
         printf '%-14s ' "${r#*:}"; build/out/rbpoke r "${r%:*}" 2>&1 | tail -1
     done
-    sleep 2
+    [ "$pass" = 1 ] || break
+    build/out/irqtry on >/dev/null
+    for n in 1 2 3; do build/gapload >/dev/null 2>&1; done
 done
