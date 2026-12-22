@@ -24303,9 +24303,11 @@ static void rbgpu_irq_find_fb_3bndfq(void) {
     it->release();
 }
 
-/* 3bnd-ft: the RBGPUIhRing dial (rb_ihpass.h).  0 off, 1 dry, 2 on, 3 report.
+/* 3bnd-ft: the RBGPUIhRing dial (rb_ihpass.h).  0 off, 1 dry, 3 report, 2/4/5 bounded
+ * trials, 6 on (rb_ihpass.h).
  * Returns 0, or why it did nothing (also in ih_rc). */
 #define RB_IH_FB_MANAGER 0x8a58u   /* AmdRadeonFramebuffer: registerForInterruptType */
+uint32_t rbgpu_irq_try_3bndfp(uint32_t on);
 static uint32_t rbgpu_ih_rd(uint32_t dw) {
     if (!g_dmub_self || !orig_dal_rvr) { return 0xffffffffu; }
     return orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
@@ -24336,7 +24338,7 @@ static void rbgpu_ih_timer(thread_call_param_t, thread_call_param_t) {
     rbgpu_ih_cut(RB_IH_CUT_TIMER);
     rbgpu_ih_note("end");
 }
-static void rbgpu_ih_arm_trial(void) {
+static void rbgpu_ih_arm_trial(uint32_t mode) {
     bzero(&g_ih_c, sizeof(g_ih_c));
     bzero(g_ih_other, sizeof(g_ih_other));
     g_ih_after = 0;
@@ -24345,9 +24347,11 @@ static void rbgpu_ih_arm_trial(void) {
     g_ih_trn = 0;
     g_ih_phase = 0;
     g_ih_cut = 0;
+    g_ih_c.forever = mode == RB_IH_MODE_ON ? 1u : 0u;
     g_ih_c.start = rbgpu_ih_now();
     g_ih_c.win = g_ih_c.start;
     rbgpu_ih_note("armed");
+    if (g_ih_c.forever) { return; }               /* no time limit to watch */
     uint64_t dl = 0;
     clock_interval_to_deadline(300, kMillisecondScale, &dl);
     thread_call_enter_delayed(g_ih_call, dl);
@@ -24376,7 +24380,7 @@ static void rbgpu_ih_report(void) {
     }
 }
 static uint32_t rbgpu_ih_dial_body(uint32_t v) {
-    if (v > 5u) { return 1; }
+    if (v > RB_IH_MODE_ON) { return 1; }
     if (!g_ih_sleep || !g_ih_wake || !orig_dal_w2_2ph) { return 2; }
     if (!rbgpu_dmub_self_live()) { return 3; }
     if (v != 3u) {
@@ -24402,17 +24406,21 @@ static uint32_t rbgpu_ih_dial_body(uint32_t v) {
             if (rb_ih_trial(v) && (!orig_ih_handler || !g_ih_curthr || !g_ih_call)) {
                 return 10;                      /* no trial without its cut-off */
             }
-            if (v == RB_IH_MODE_REG && g_ih_wbn != RB_IH_WB_N) { return 11; }
+            const bool reg = v == RB_IH_MODE_REG || v == RB_IH_MODE_ON;
+            if (reg && g_ih_wbn != RB_IH_WB_N) { return 11; }
             if (g_ih_call) { thread_call_cancel(g_ih_call); }
-            rbgpu_ih_readreg(v == RB_IH_MODE_REG);
+            rbgpu_ih_readreg(reg);
             g_ih.mode = v;
-            if (rb_ih_trial(v)) { rbgpu_ih_arm_trial(); }
+            if (rb_ih_trial(v)) { rbgpu_ih_arm_trial(v); }
         }
         /* Off: the ring's own shutdown must still reach the chip, so the gate
          * closes after the sleep; the wake then leaves it as a stock boot does. */
+        /* The job sources go back while the gate is still open. */
+        if (v == RB_IH_MODE_OFF) { rbgpu_diag_set_num("ih_irqrc", rbgpu_irq_try_3bndfp(0)); }
         g_ih_sleep(mgr);
         if (v == RB_IH_MODE_OFF) { g_ih.mode = v; rbgpu_ih_readreg(false); }
         g_ih_wake(mgr);
+        if (v == RB_IH_MODE_ON) { rbgpu_diag_set_num("ih_irqrc", rbgpu_irq_try_3bndfp(1)); }
     }
     rbgpu_ih_report();
     rbgpu_diag_set_num("ih_mode",  g_ih.mode);

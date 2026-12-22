@@ -79202,3 +79202,9 @@ baseline 28-31), gap p90 0.024 / 0.029 ms (was 1.77). Ring entries: CP EOP (clie
 0x14 src 0xb5) 3067, SDMA trap (client 8 src 0xe0) 2640; ring timestamp callback
 4316. 4427 interrupts in 5 s, peak 643 per 100 ms (storm cut 2000). Cut by time;
 CP and SDMA enables back to stock afterwards. Frame rate not yet measured.
+
+#### Always-on mode (2026-12-22, plugin 9B398236, not yet run)
+`ihring on` (dial 6): reg without the time limit, storm cut at 20000 per 100 ms
+(falls back to the poll), and the job enables go on with it (`off` takes them back
+before the ring closes). Runtime only; nothing at boot yet. To check on the chip:
+real desktop use, frame pacing, sleep/wake.

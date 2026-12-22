@@ -120,6 +120,16 @@ static int ihpass_tests(void)
           !rb_ih_src_bit(0x187cu), "only the job sources this chip has");
     IWANT(rb_ih_src_merge(0x00180000u, 0x043c0000u, 0x04000000u) == 0x04180000u &&
           rb_ih_src_merge(0x000400c3u, 0u, 1u) == 0x000400c2u, "one bit changes, no other");
+    {
+        rb_ihcut_t c = { 1u, 1u, 0u, 0u, 0u, 1u };
+        uint32_t why = 0u, i;
+        for (i = 0u; i < RB_IH_WIN_MAX + 5u; i++) { why |= rb_ih_cut_check(&c, 2u); }
+        IWANT(!why && !rb_ih_cut_check(&c, 100u * RB_IH_TRIAL_NS), "left on: no time or trial cut");
+        for (i = 0u; i < RB_IH_ON_WIN_MAX; i++) { why = rb_ih_cut_check(&c, 100u * RB_IH_TRIAL_NS); }
+        IWANT(why == RB_IH_CUT_STORM, "left on: a storm still cuts");
+        s.mode = RB_IH_MODE_ON;
+        IWANT(rb_ih_trial(s.mode) && rb_ih_write(&s, RB_IH_RB_RPTR, 4u, &i) == 1, "left on passes the ring");
+    }
     s.mode = RB_IH_MODE_REG;
     IWANT(rb_ih_trial(s.mode) && rb_ih_write(&s, RB_IH_RB_CNTL, on | RB_IH_CNTL_REARM, &o) &&
           o == (on | RB_IH_CNTL_REARM), "reg: a trial, control untouched");

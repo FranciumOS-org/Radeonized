@@ -47,6 +47,7 @@
 #define RB_IH_MODE_FULL     2u      /* a trial: cut off again, rb_ih_cut_check */
 #define RB_IH_MODE_NOREARM  4u      /* the same trial with RPTR_REARM left out */
 #define RB_IH_MODE_REG      5u      /* the same trial, Apple reading WPTR from the chip */
+#define RB_IH_MODE_ON       6u      /* REG left running: no time limit, storm cut only */
 
 /* The trial's cut-off.  Full mode froze the machine once (2026-12-22), so it
  * only runs bounded: a storm trips the window count from inside the handler, and
@@ -54,6 +55,9 @@
 #define RB_IH_TRIAL_NS      5000000000ull
 #define RB_IH_WIN_NS        100000000ull
 #define RB_IH_WIN_MAX       2000u
+/* Left on, real work may finish thousands of jobs per window (measured peak 643
+ * under a test burst), so only a runaway trips it. */
+#define RB_IH_ON_WIN_MAX    20000u
 #define RB_IH_CUT_STORM     1u
 #define RB_IH_CUT_TIME      2u      /* seen by the handler */
 #define RB_IH_CUT_TIMER     3u      /* seen by the timer */
@@ -61,7 +65,7 @@
 static inline int rb_ih_trial(uint32_t mode)
 {
     return mode == RB_IH_MODE_FULL || mode == RB_IH_MODE_NOREARM ||
-           mode == RB_IH_MODE_REG;
+           mode == RB_IH_MODE_REG || mode == RB_IH_MODE_ON;
 }
 
 /* Apple's get_wptr reads the ring's memory copy of WPTR when ring+0xe4 bit 1 is
@@ -86,6 +90,7 @@ static inline uint32_t rb_ih_wb_sites(const uint8_t *p, size_t n, size_t *at, ui
 typedef struct {
     uint64_t start, win;    /* ns; start 0 = no trial */
     uint32_t n, win_n, peak;
+    uint32_t forever;       /* RB_IH_MODE_ON */
 } rb_ihcut_t;
 
 /* One call per handler run.  0 = carry on, else why to cut. */
@@ -93,10 +98,10 @@ static inline uint32_t rb_ih_cut_check(rb_ihcut_t *c, uint64_t now)
 {
     if (c->start == 0u) { return 0u; }
     c->n++;
-    if (now - c->start >= RB_IH_TRIAL_NS) { return RB_IH_CUT_TIME; }
+    if (!c->forever && now - c->start >= RB_IH_TRIAL_NS) { return RB_IH_CUT_TIME; }
     if (now - c->win >= RB_IH_WIN_NS) { c->win = now; c->win_n = 0u; }
     if (++c->win_n > c->peak) { c->peak = c->win_n; }
-    return c->win_n > RB_IH_WIN_MAX ? RB_IH_CUT_STORM : 0u;
+    return c->win_n > (c->forever ? RB_IH_ON_WIN_MAX : RB_IH_WIN_MAX) ? RB_IH_CUT_STORM : 0u;
 }
 
 /* The one bit of a job source's register that may change; 0 = not such a
