@@ -79289,3 +79289,12 @@ about 03:33:44, launchd "executing pre-reboot tasks" about 03:33:47.2. Still
 alive when sampled: Claude `disclaimer` and crashpad, boringNotch's perl
 MediaRemoteAdapter, `duetexpertd`, `translationd`; not proven to cause the wait.
 The sample ends before the kernel halt: says nothing about the white/black phase.
+
+## 3bnd-gc — basic OpenGL works on the current boot (2026-12-22)
+
+`tools/gltest.c` (offscreen, legacy 2.1: clear, draw, depth, 256x256 texture,
+GLSL 1.20 shader; 4.1 core: clear only) all pixels right, no new gpuRestart.
+`tools/glwin.m`: NSOpenGLContext, layered view, CAOpenGLLayer and translucent
+window each read back red then green from WindowServer; AppKit green window as
+control. `glc_on=1 glc_cave_match=1`. Not covered: scanout, Steam's
+`gldClearFramebufferData` hang (3bnd-u, 3bnd-cf), any real app.
