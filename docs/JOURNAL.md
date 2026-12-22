@@ -79406,3 +79406,7 @@ Counter `mtlk2_reexec`. hosttest passes; ignoring the map fails it.
 Also seen: the exec-time Metal path patches nothing (`mtlk_patched=0`,
 `mtlk_failed` 5375), so every Metal process depends on this late path.
 Not shown until a boot: that the splash and a re-exec come out patched.
+
+Booted 0411E116: `reexec` reads e9 before and after execl, both runs;
+`mtlk2_reexec`=2 (those two), `mtlk2_patched`=47 of 47 calls. The splash itself
+is not yet looked at.
