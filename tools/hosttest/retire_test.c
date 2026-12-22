@@ -36,22 +36,29 @@ static int irqtry_tests(void)
     vt[RB_IRQTRY_SLOT_DISABLE / 8] = off;
     ch[0] = (uint64_t)(uintptr_t)vt;
     *(uint32_t *)((uint8_t *)ch + RB_IRQTRY_OFF_SOURCE) = 0x60000400u;
-#define PICK(c, o, a, b, want, wantfn, name) do {                          \
-        const uint32_t v_ = rb_irqtry_pick((c), (o), 0x1000, (a), (b), &fn); \
+    uintptr_t fns[2][2] = { { off, 0 }, { on, 0 } };
+#define PICK(c, o, want, wantfn, name) do {                                \
+        const uint32_t v_ = rb_irqtry_pick((c), (o), 0x1000,               \
+            (const uintptr_t (*)[2])fns, &fn);                             \
         if (v_ != (want) || fn != (wantfn)) {                              \
             printf("FAIL irqtry: %s (verdict %u)\n", (name), v_); bad++; } \
     } while (0)
-    PICK(ch, 1, on, off, RB_IRQTRY_OK, on, "enable slot");
-    PICK(ch, 0, on, off, RB_IRQTRY_OK, off, "disable slot");
-    PICK(ch, 1, (uintptr_t)&irqtry_other, on, RB_IRQTRY_OK, on, "compute override");
-    PICK(ch, 1, (uintptr_t)&irqtry_other, 0, RB_IRQTRY_UNKNOWN_FN, 0, "unknown function");
-    PICK(NULL, 1, on, off, RB_IRQTRY_BAD_CHANNEL, 0, "null channel");
-    PICK((void *)0x10, 1, on, off, RB_IRQTRY_BAD_CHANNEL, 0, "below floor");
+    PICK(ch, 1, RB_IRQTRY_OK, on, "enable slot");
+    PICK(ch, 0, RB_IRQTRY_OK, off, "disable slot");
+    fns[1][0] = (uintptr_t)&irqtry_other; fns[1][1] = on;
+    PICK(ch, 1, RB_IRQTRY_OK, on, "compute override");
+    fns[1][1] = 0;
+    PICK(ch, 1, RB_IRQTRY_UNKNOWN_FN, 0, "unknown enable");
+    fns[1][0] = on; fns[0][0] = (uintptr_t)&irqtry_other;
+    PICK(ch, 1, RB_IRQTRY_UNKNOWN_FN, 0, "video ring: own disable, enable refused");
+    fns[0][0] = off;
+    PICK(NULL, 1, RB_IRQTRY_BAD_CHANNEL, 0, "null channel");
+    PICK((void *)0x10, 1, RB_IRQTRY_BAD_CHANNEL, 0, "below floor");
     ch[0] = 0;
-    PICK(ch, 1, on, off, RB_IRQTRY_BAD_VTABLE, 0, "null vtable");
+    PICK(ch, 1, RB_IRQTRY_BAD_VTABLE, 0, "null vtable");
     ch[0] = (uint64_t)(uintptr_t)vt;
     *(uint32_t *)((uint8_t *)ch + RB_IRQTRY_OFF_SOURCE) = 0;
-    PICK(ch, 1, on, off, RB_IRQTRY_NO_SOURCE, 0, "no source");
+    PICK(ch, 1, RB_IRQTRY_NO_SOURCE, 0, "no source");
 #undef PICK
     /* The fbkext's load address on this OS: a kext pointer must pass. */
     if (RB_IRQTRY_FLOOR > 0xffffff7f97cc4000ull) {

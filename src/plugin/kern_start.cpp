@@ -24060,13 +24060,6 @@ static uintptr_t g_rb_irq_fn[2][2]; /* [on][base, compute] */
 static void *g_rb_irq_held[RB_IRQTRY_MAX_RINGS];
 
 uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
-    static const char *const keys[RB_IRQTRY_MAX_RINGS][5] = {
-#define RB_IRQ_KEYS(n) { "irq" n "_src", "irq" n "_why", "irq" n "_was", \
-                         "irq" n "_ret", "irq" n "_now" }
-        RB_IRQ_KEYS("0"), RB_IRQ_KEYS("1"), RB_IRQ_KEYS("2"), RB_IRQ_KEYS("3"),
-        RB_IRQ_KEYS("4"), RB_IRQ_KEYS("5"), RB_IRQ_KEYS("6"), RB_IRQ_KEYS("7"),
-#undef RB_IRQ_KEYS
-    };
     if (on > 2u) { return 1; }  /* 2 = report only, call nothing */
     void *s = g_rb_2xg_sched;
     if (!rbgpu_2xg_sane(s)) { return 2; }
@@ -24079,21 +24072,26 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
     for (uint32_t i = 0; i < cnt; i++) {
         void *ch = *reinterpret_cast<void **>(arr + i * 0x98u + 8);
         uintptr_t fn = 0;
+        /* irqNN_{src,why,was,ret,now}; the table copies the key. */
+        char keys[5][16];
+        static const char *const what[5] = { "src", "why", "was", "ret", "now" };
+        for (uint32_t k = 0; k < 5; k++) {
+            snprintf(keys[k], sizeof(keys[k]), "irq%02u_%s", i, what[k]);
+        }
         const uint32_t op = on == 2u ? 1u : on;
         const uint32_t why = rb_irqtry_pick(ch, op != 0u, RB_IRQTRY_FLOOR,
-                                            g_rb_irq_fn[op][0],
-                                            g_rb_irq_fn[op][1], &fn);
-        rbgpu_diag_set_num(keys[i][1], why);
+                                            g_rb_irq_fn, &fn);
+        rbgpu_diag_set_num(keys[1], why);
         if (why != RB_IRQTRY_OK) { continue; }
         const uint8_t *c = static_cast<const uint8_t *>(ch);
-        rbgpu_diag_set_num(keys[i][0], *reinterpret_cast<const uint32_t *>(
+        rbgpu_diag_set_num(keys[0], *reinterpret_cast<const uint32_t *>(
                                            c + RB_IRQTRY_OFF_SOURCE));
-        rbgpu_diag_set_num(keys[i][2], c[RB_IRQTRY_OFF_REG]);
+        rbgpu_diag_set_num(keys[2], c[RB_IRQTRY_OFF_REG]);
         const bool held = g_rb_irq_held[i] == ch;
         if (on != 2u && held != (on == 1u)) {
             if (on == 1u) {
                 const bool ret = reinterpret_cast<bool (*)(void *)>(fn)(ch);
-                rbgpu_diag_set_num(keys[i][3], ret ? 1u : 0u);
+                rbgpu_diag_set_num(keys[3], ret ? 1u : 0u);
                 if (ret) { g_rb_irq_held[i] = ch; }
             } else {
                 reinterpret_cast<void (*)(void *)>(fn)(ch);
@@ -24101,7 +24099,7 @@ uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
             }
             called++;
         }
-        rbgpu_diag_set_num(keys[i][4], c[RB_IRQTRY_OFF_REG]);
+        rbgpu_diag_set_num(keys[4], c[RB_IRQTRY_OFF_REG]);
     }
     if (on != 2u) {
         rbgpu_log("3bnd-fp: timestamp interrupts %s on %u of %llu rings",

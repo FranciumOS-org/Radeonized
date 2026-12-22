@@ -79045,3 +79045,10 @@ a registration before any framebuffer attached is the other candidate.
 `enableTimestampInterrupt` (which registers first if needed) on each scheduler
 ring. Guarded: the vtable slot must hold the solved base or compute function
 (`rb_irqtry.h`, hosttest; break-it check fires). Not yet run on the chip.
+
+First run (plugin A03BEEC6): all refused, nothing called. The pointer floor was
+the heap's, and kext vtables sit below it (why=3); fixed. `irqrings.d`: 24
+rings - 0 graphics, 1-2 empty, 3-10 compute, 11-18 SDMA, 19-23 VCN. VCN
+overrides only the disable, so a ring is called only if both slots are known.
+Baseline, interrupt off, `build/gapload`: 64 jobs 31.2 / 31.2 / 31.6 ms,
+gap p90 1.70-1.77 ms.

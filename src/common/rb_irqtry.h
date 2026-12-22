@@ -11,7 +11,7 @@
 #define RB_IRQTRY_SLOT_DISABLE  0x228u
 #define RB_IRQTRY_OFF_REG       0x88u   /* u8: registered */
 #define RB_IRQTRY_OFF_SOURCE    0xa8u   /* u32: IRQ source, 0 = none */
-#define RB_IRQTRY_MAX_RINGS     8u
+#define RB_IRQTRY_MAX_RINGS     32u  /* this chip has 24; SDMA sits past 8 */
 /* Kext text and vtables start at 0xffffff7f80..., below the heap (rule 19).  A
  * heap floor here refused every ring on the first run. */
 #define RB_IRQTRY_FLOOR         0xffffff7f80000000ull
@@ -22,12 +22,13 @@
 #define RB_IRQTRY_BAD_VTABLE    3u
 #define RB_IRQTRY_UNKNOWN_FN    4u
 
-/* The slot is called only when it holds one of the two functions the caller
- * solved by name (base class and compute override), so a wrong object or a
- * moved slot refuses instead of jumping.  `floor` is the lowest address a
- * pointer may have. */
+/* `fns[on][0]` and `[on][1]` are the base class and compute override the caller
+ * solved by name.  A channel is callable only when BOTH its slots hold one of
+ * them: a wrong object or a moved slot refuses instead of jumping, and a video
+ * ring (its own disable) is left alone in both directions.  `floor` is the
+ * lowest address a pointer may have. */
 static inline uint32_t rb_irqtry_pick(const void *ch, int on, uintptr_t floor,
-                                      uintptr_t fn_base, uintptr_t fn_cp,
+                                      const uintptr_t fns[2][2],
                                       uintptr_t *fn_out)
 {
     const uint8_t *c = (const uint8_t *)ch;
@@ -38,12 +39,16 @@ static inline uint32_t rb_irqtry_pick(const void *ch, int on, uintptr_t floor,
     }
     const uint8_t *vt = *(const uint8_t *const *)(const void *)c;
     if (!vt || (uintptr_t)vt < floor) { return RB_IRQTRY_BAD_VTABLE; }
-    const uintptr_t fn = *(const uintptr_t *)(const void *)(vt +
-        (on ? RB_IRQTRY_SLOT_ENABLE : RB_IRQTRY_SLOT_DISABLE));
-    if (fn == 0u || (fn != fn_base && fn != fn_cp)) {
-        return RB_IRQTRY_UNKNOWN_FN;
+    const uintptr_t slot[2] = {
+        *(const uintptr_t *)(const void *)(vt + RB_IRQTRY_SLOT_DISABLE),
+        *(const uintptr_t *)(const void *)(vt + RB_IRQTRY_SLOT_ENABLE),
+    };
+    for (int k = 0; k < 2; k++) {
+        if (slot[k] == 0u || (slot[k] != fns[k][0] && slot[k] != fns[k][1])) {
+            return RB_IRQTRY_UNKNOWN_FN;
+        }
     }
-    *fn_out = fn;
+    *fn_out = slot[on ? 1 : 0];
     return RB_IRQTRY_OK;
 }
 
