@@ -79408,5 +79408,5 @@ Also seen: the exec-time Metal path patches nothing (`mtlk_patched=0`,
 Not shown until a boot: that the splash and a re-exec come out patched.
 
 Booted 0411E116: `reexec` reads e9 before and after execl, both runs;
-`mtlk2_reexec`=2 (those two), `mtlk2_patched`=47 of 47 calls. The splash itself
-is not yet looked at.
+`mtlk2_reexec`=2 (those two), `mtlk2_patched`=47 of 47 calls. The user reports
+the Steam splash is good now.
