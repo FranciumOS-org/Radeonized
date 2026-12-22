@@ -79590,3 +79590,12 @@ register, so it passes too); unplug with the follower running.
 
 Port detection, designed, not built: VBIOS lists DP on PHY B-E (ours C/HPD2);
 stage 0 reports a pick, refusing unless one monitor is sensed.
+
+## 3bnd-gv (2026-12-22): hot-plug comes back; speed fix had missed a second copy
+
+Booted 52D50DA1 with `patwc off`. **Hot-plug:** replugging the MSI brings the
+picture back by itself. macOS keeps listing it while unplugged (open).
+**Speed:** `pat_state` 1 but `pat_before` 7, `pat_after` 7, WC 230 MB/s. The
+Algrey patch has no Base and Count 0, so it rewrites the same 16 bytes in
+`pat_init` (+0x6a) as well as `mtrr_update_action`; the plugin fixed one and
+then called the other. Both are changed now, and state 1 requires PA6 = 1.

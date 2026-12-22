@@ -10,7 +10,8 @@
  * and XNU uses PAT entry 6 for write-combined mappings, so all of them are
  * uncached (3bnd-gk: 220 MB/s against 40000). Changing that one byte to 01 (WC)
  * and running XNU's own pat_init() on every CPU does what `efi.sh patwc on`
- * does, at boot. Anything else in that spot - no patch, another patch, already
+ * does, at boot. The patch names no function, so it also lands in pat_init;
+ * both copies are changed (3bnd-gv). Anything else in that spot - no patch, another patch, already
  * fixed - is left alone. Pure C, shared with tools/hosttest. */
 #ifndef RB_PATWC_H
 #define RB_PATWC_H
@@ -20,6 +21,7 @@
 #define RB_PATWC_LEN   10u
 #define RB_PATWC_BYTE  8u      /* 07 -> 01 */
 #define RB_PATWC_SPAN  0x400u  /* from _mtrr_update_all_cpus; the action is at +0xb0 */
+#define RB_PATWC_INIT_SPAN 0x100u  /* from _pat_init (3bnd-gv): the second copy */
 
 enum { RB_PATWC_NONE = 0, RB_PATWC_BROKEN = 1, RB_PATWC_FIXED = 2 };
 

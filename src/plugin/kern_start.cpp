@@ -8258,7 +8258,7 @@ static void wrap_rbMtlkTaskSetMainThreadQos(task_t task, thread_t main_thread) {
  * cached-command-buffer fix armed and on its OS: write-combined command buffers
  * are what hung the GPU (3bnd-go/gs). Off: -rbgpunopatwc.
  * diag pat_state: 1 applied, 2 config already fixed, 3 no such patch here,
- * 4 symbol missing, 5 write refused, 6 not armed or other OS. */
+ * 4 symbol missing, 5 write refused, 6 not armed or other OS, 7 ran but not WC. */
 static bool g_patwcDone = false;
 static uint32_t rbgpu_pat_pa6(void) {
     uint32_t lo = 0, hi = 0;
@@ -8283,27 +8283,41 @@ static void rbgpu_patwc(KernelPatcher &patcher) {
         return;
     }
     rbgpu_diag_set_num("pat_before", rbgpu_pat_pa6());
-    uint8_t *text = reinterpret_cast<uint8_t *>(all);
-    uint32_t off = 0;
-    const int kind = rb_patwc_find(text, RB_PATWC_SPAN, &off);
-    if (kind != RB_PATWC_BROKEN) {
-        rbgpu_diag_set_num("pat_state", kind == RB_PATWC_FIXED ? 2 : 3);
+    /* TWO copies. The patch has no Base, so OpenCore also rewrites the same
+     * sequence inside pat_init (3bnd-gv): fixing only the action left pat_init
+     * writing UC-. */
+    struct { uint8_t *text; uint32_t span, off; int kind; } site[2] = {
+        { reinterpret_cast<uint8_t *>(all), RB_PATWC_SPAN, 0, RB_PATWC_NONE },
+        { reinterpret_cast<uint8_t *>(init), RB_PATWC_INIT_SPAN, 0, RB_PATWC_NONE },
+    };
+    uint32_t broken = 0, fixed = 0;
+    for (auto &x : site) {
+        x.kind = rb_patwc_find(x.text, x.span, &x.off);
+        broken += x.kind == RB_PATWC_BROKEN;
+        fixed += x.kind == RB_PATWC_FIXED;
+    }
+    if (broken == 0) {
+        rbgpu_diag_set_num("pat_state", fixed ? 2 : 3);
         return;
     }
-    /* The patched action first, so every later run of it (wake, MTRR changes)
-     * writes write-combining too. */
+    /* The text first, so every later run (wake, MTRR changes) writes
+     * write-combining too. */
     if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) != KERN_SUCCESS) {
         rbgpu_diag_set_num("pat_state", 5);
         return;
     }
-    text[off + RB_PATWC_BYTE] = 0x01;
+    for (auto &x : site)
+        if (x.kind == RB_PATWC_BROKEN)
+            x.text[x.off + RB_PATWC_BYTE] = 0x01;
     MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+    rbgpu_diag_set_num("pat_sites", broken);
     /* Then XNU's own routine, on all CPUs together, interrupts off. */
     reinterpret_cast<void (*)(void (*)(void *), void *)>(rdv)(
         reinterpret_cast<void (*)(void *)>(init), nullptr);
-    rbgpu_diag_set_num("pat_after", rbgpu_pat_pa6());
-    rbgpu_diag_set_num("pat_state", 1);
-    rbgpu_log("3bnd-gt: write-combining restored (PAT entry 6)");
+    const uint32_t after = rbgpu_pat_pa6();
+    rbgpu_diag_set_num("pat_after", after);
+    rbgpu_diag_set_num("pat_state", after == 1u ? 1 : 7);  /* 7: ran, not WC */
+    rbgpu_log("3bnd-gt: PAT entry 6 is now %u (1 = write-combining)", after);
 }
 
 static void rbgpu_mtlk_install(KernelPatcher &patcher) {
