@@ -79368,3 +79368,22 @@ Steam too: started 04:29:48 with no `-cef-*` flags (the 3bnd-u workaround is
 not persisted). Its GPU report has gpu_compositing, rasterization and webgl
 enabled on ANGLE over OpenGL 4.1 ATI-7.1.8; no gpuRestart, no Steam Helper
 crash, no kernel stream errors in the first minute (checked 04:30), n=1.
+
+## 3bnd-gh (2026-12-22): the GL cave corrupted MSAA and hung the GPU (fix built, not booted)
+
+Steam with GPU rendering on draws small icons and its splash animation as
+scrambled blocks. `tools/gltex.c` (offscreen, exact compare): upload, atlas
+sub-updates, render-to-texture and mipmaps are exact at 4..1024 px; 4x MSAA
+resolve is wrong at 128 px and up, and at 200+ the run ended in two gpuRestarts
+(04:32:39, 04:32:50; my test, recovered).
+
+The GL cave remapped 27 (64KB_R_X) to 10 (64KB_D) with no sample-count term;
+the Metal cave has had one since 312. With the driver's own prologue back only
+while the MSAA buffer is made (in-process, vm_protect COPY): 0 failing, no
+reset. The cave now reads numSamples (byte 0x14 of the chooser's 4th argument,
+the value it puts in ADDR2 numSamples) and leaves > 1 alone. The new bytes,
+placed into the test process from the tree's header: 0 failing, no reset.
+hosttest passes; neutralising the sample test fails it.
+
+Not shown: that Steam's icons and splash are this path, or that the 3bnd-u
+`gldClearFramebufferData` hang was (likely: same driver, MSAA clear).

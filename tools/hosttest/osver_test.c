@@ -47,8 +47,8 @@ typedef unsigned (*rb_glcave_fn)(uint64_t, uint64_t, uint64_t, const void *,
                                  uint64_t);
 
 /* The `call TRAMP` in gen_glcave.py's build_cave(): push rbp(1) mov(3)
- * push rbx(1) sub(4) and three load/store pairs (4+4, 4+5, 4+5) = 35. */
-#define RB_GLCAVE_CALL_AT 35u
+ * push rbx(1) movzx(4) sub(4) and three load/store pairs (4+4, 4+5, 4+5) = 39. */
+#define RB_GLCAVE_CALL_AT 39u
 
 static uint8_t *glcave_map(uint32_t *tramp)
 {
@@ -74,12 +74,20 @@ static uint8_t *glcave_map(uint32_t *tramp)
     return m;
 }
 
-static unsigned glcave_ask(uint8_t *m, uint32_t tramp, unsigned orig)
+static unsigned glcave_ask_msaa(uint8_t *m, uint32_t tramp, unsigned orig,
+                                uint8_t samples)
 {
+    uint8_t desc[0x20] = {0};                /* the chooser's 4th argument */
+    desc[0x14] = samples;
     m[tramp] = 0xB8;                         /* mov eax, orig */
     memcpy(m + tramp + 1, &orig, 4);
     m[tramp + 5] = 0xC3;                     /* ret */
-    return ((rb_glcave_fn)(void *)m)(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    return ((rb_glcave_fn)(void *)m)(0, 0, 0, desc, 0, 0, 0, 0, 0);
+}
+
+static unsigned glcave_ask(uint8_t *m, uint32_t tramp, unsigned orig)
+{
+    return glcave_ask_msaa(m, tramp, orig, 1);
 }
 
 /* The table written out, from the journal's statement of it and not from the
@@ -512,6 +520,11 @@ int osver_tests(void)
             }
             CHECK(wrong == 0,
                   "the GL cave agrees with the stated nox table for all 64 modes");
+            CHECK(glcave_ask_msaa(m, tramp, 27, 4) == 27 &&
+                  glcave_ask_msaa(m, tramp, 27, 2) == 27,
+                  "3bnd-gh: a multisample surface keeps 64KB_R_X in OpenGL too");
+            CHECK(glcave_ask_msaa(m, tramp, 27, 0) == 10,
+                  "a zero sample count is a single-sample surface");
             munmap(m, 4096);
         }
     }

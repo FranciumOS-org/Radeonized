@@ -13,7 +13,8 @@ correctly. This emits the bytes that do the same thing from the kext.
 
 WHAT IS DIFFERENT FROM tools/gen_cavepatch.py, and it is only two things:
 
-  1. The policy is `nox` ALONE. No LINEAR term, no mip term, no MSAA term.
+  1. The policy is `nox`, except that multisample surfaces are left alone
+     (3bnd-gh). No LINEAR term, no mip term.
      The Metal cave can tell a render target from a sampled texture because
      2nq located `usage` in the descriptor; nothing locates it in THIS
      function's arguments, so the kext cannot make that distinction and must
@@ -131,6 +132,9 @@ def build_cave(cave_off, fn_off):
     w += bytes([0x55])                               # push rbp
     w += bytes([0x48, 0x89, 0xE5])                   # mov rbp, rsp
     w += bytes([0x53])                               # push rbx
+    # ebx keeps the sample count across the call (the chooser saves rbx).
+    # rcx is its 4th argument; it reads 0x14(rcx) itself as numSamples.
+    w += bytes([0x0F, 0xB6, 0x59, 0x14])             # movzx ebx, byte[rcx+0x14]
     w += bytes([0x48, 0x83, 0xEC, 0x18])             # sub rsp, 0x18
     w += bytes([0x48, 0x8B, 0x45, 0x10])             # mov rax,[rbp+0x10]
     w += bytes([0x48, 0x89, 0x04, 0x24])             # mov [rsp],rax
@@ -143,6 +147,10 @@ def build_cave(cave_off, fn_off):
     w += bytes([0x48, 0x83, 0xC4, 0x18])             # add rsp, 0x18
     w += bytes([0x83, 0xF8, 0x1B])                   # cmp eax, 27
     ja_at = len(w)
+    w += bytes([0x77, 0])                            # ja OUT
+    # 3bnd-gh: multisample keeps the chooser's mode; only R and Z modes hold it.
+    w += bytes([0x80, 0xFB, 0x01])                   # cmp bl, 1
+    msaa_at = len(w)
     w += bytes([0x77, 0])                            # ja OUT
     lea_at = len(w)
     w += bytes([0x48, 0x8D, 0x0D, 0, 0, 0, 0])       # lea rcx,[rip+TABLE]
@@ -161,6 +169,7 @@ def build_cave(cave_off, fn_off):
     # rel32 fixups, all image-relative so the bytes are position independent.
     struct.pack_into("<i", w, call_at + 1, tramp_at - (call_at + 5))
     w[ja_at + 1] = out - (ja_at + 2)
+    w[msaa_at + 1] = out - (msaa_at + 2)
     struct.pack_into("<i", w, lea_at + 3, table_at - (lea_at + 7))
     struct.pack_into("<i", w, jmp_at + 1,
                      back - (cave_off + jmp_at + 5))
@@ -209,7 +218,8 @@ def main():
  * process, so the kext adds that process's base and the bytes themselves
  * never change.
  *
- * The policy is `nox` ALONE - no LINEAR term - because nothing has located
+ * The policy is `nox`, skipped for numSamples > 1 (3bnd-gh: 4x resolve was
+ * corrupt and hung the GPU). No LINEAR term, because nothing has located
  * `usage` among this function's arguments and 2nq measured what a render
  * target forced linear does: a nil pipeline state and a dereference of it.
  */
