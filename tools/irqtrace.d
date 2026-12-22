@@ -15,9 +15,13 @@ fbt:com.apple.kext.AMDRadeonX6800HWLibs:*nterrupt*:entry
     @n[probemod, probefunc] = count();
 }
 
+BEGIN { printf("READY\n"); }
+
+fbt::*AMDSWScheduler*submitCommandBuffer*:entry { @c["control: jobs submitted"] = count(); }
+
 fbt::*IOInterruptEventSource*checkForWork*:entry { @c["control: event source dispatch"] = count(); }
 
-tick-8s { exit(0); }
+tick-30s { exit(0); }
 
 END
 {
