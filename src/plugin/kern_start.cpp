@@ -11237,6 +11237,59 @@ static rb_p1blank_t g_p1b;
 static bool g_p1b_on = false;               /* set at processX6000FB */
 static bool g_curhi_on = false;             /* 3bnd-gn, same place; off: -rbgpunocurhi */
 static uint32_t g_curhi_fixed = 0;
+/* 3bnd-gp: the external pointer, applied as it moves. Off until dialled. */
+static bool g_curnow_on = false;
+static int32_t (*orig_afbSetCursorState)(void *, int32_t, int32_t, bool);
+static int32_t (*g_afbCurCommit)(void *);
+static bool (*g_afbPresEnabled)(const void *);
+static uint32_t g_curnow_n = 0;
+static int32_t hooked_afbSetCursorState(void *self, int32_t x, int32_t y, bool vis) {
+    const int32_t rc = orig_afbSetCursorState(self, x, y, vis);
+    if (g_curnow_on && rc == 0) {
+        void *cur = *reinterpret_cast<void **>(static_cast<uint8_t *>(self) + RB_CUR_AFB_CURSOR);
+        void *pres = *reinterpret_cast<void **>(static_cast<uint8_t *>(self) + RB_CUR_AFB_PRESENTER);
+        /* presenter off: Apple's own function has already committed */
+        if (cur && pres && g_afbPresEnabled(pres)) {
+            g_afbCurCommit(cur);
+            if ((++g_curnow_n & 0x3ffu) == 1u)
+                rbgpu_diag_set_num("curnow_commits", g_curnow_n);
+        }
+    }
+    return rc;
+}
+static __attribute__((noinline)) void rbgpu_curnow_apply(KernelPatcher &patcher, size_t id,
+                                                        mach_vm_address_t address, size_t size) {
+    const char *name = "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer14setCursorStateEiib";
+    const mach_vm_address_t fn = patcher.solveSymbol(id, name, address, size);
+    patcher.clearError();
+    g_afbCurCommit = reinterpret_cast<int32_t (*)(void *)>(patcher.solveSymbol(
+        id, "__ZN24AMDRadeonX6000_AmdCursor19commitCursorUpdatesEv", address, size));
+    patcher.clearError();
+    g_afbPresEnabled = reinterpret_cast<bool (*)(const void *)>(patcher.solveSymbol(
+        id, "__ZNK29AMDRadeonX6000_AmdFbPresenter9isEnabledEv", address, size));
+    patcher.clearError();
+    /* 1 routed, 2 symbol missing, 3 function not as measured, 4 route refused */
+    uint32_t why = 1;
+    if (!fn || !g_afbCurCommit || !g_afbPresEnabled) {
+        why = 2;
+    } else if (fn + 0x170 > address + size ||
+               !rb_cursor_now_sites(reinterpret_cast<const uint8_t *>(fn), 0x170)) {
+        why = 3;
+    } else {
+        KernelPatcher::RouteRequest req(name, hooked_afbSetCursorState, orig_afbSetCursorState);
+        if (!patcher.routeMultiple(id, &req, 1, address, size)) {
+            patcher.clearError();
+            why = 4;
+        }
+    }
+    rbgpu_diag_set_num("curnow_route", why);
+}
+bool rbgpu_curnow_dial(uint32_t v) {                 /* RBGPUCurNow */
+    if (v > 1u || !orig_afbSetCursorState) return false;
+    g_curnow_on = v != 0;
+    rbgpu_diag_set_num("curnow_on", v);
+    return true;
+}
 static uint32_t rbgpu_p1blank(uint32_t use, uint32_t val, int passed) {
     /* 3bnd-gn: before the p1blank gate - it has its own. */
     if (g_curhi_on && passed && g_dal_enc != RB_DCN_ENC_NONE) {
@@ -18418,6 +18471,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * the same as every other Framebuffer-side key on that boot. The scan and
      * the write both sit inside rbgpu_smf_apply. */
     rbgpu_modelog_apply(patcher, id, address, size);   /* 3bnd-bg: after the -rbgpudal gate */
+    rbgpu_curnow_apply(patcher, id, address, size);    /* 3bnd-gp: same gate */
     rbgpu_modeallow_apply(patcher, id, address, size);  /* 3bi: after the same gate */
     rbgpu_sws_apply(patcher, id, address, size);  /* 3bnd-dx: -rbgpu1080, after 3bi */
     rbgpu_rng_apply(patcher, id, address, size);  /* 3bnd-eh: -rbgpu1080, validateTimingRange record */

@@ -1,6 +1,7 @@
 /* fbcursor: the hardware cursor's dials on RBAMDFramebuffer (3bnd-gj).
  *   fbcursor                 state and registers (no root)
  *   sudo fbcursor on|off
+ *   sudo fbcursor now on|off     external pointer applied as it moves (3bnd-gp)
  *   sudo fbcursor ref KHZ | ttu0 VAL | ttu1 VAL
  * clang -fobjc-arc tools/fbcursor.m -framework Foundation -framework IOKit -o build/out/fbcursor */
 #import <Foundation/Foundation.h>
@@ -9,6 +10,14 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("RBAMDFramebuffer"));
         if (!s) { fprintf(stderr, "no RBAMDFramebuffer\n"); return 1; }
+        if (argc > 2 && !strcmp(argv[1], "now")) {
+            io_service_t p = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("RembrandtGPUPeer"));
+            int on = !strcmp(argv[2], "on");
+            kern_return_t r = p ? IORegistryEntrySetCFProperties(p, (__bridge CFTypeRef)@{ @"RBGPUCurNow" : @(on) }) : KERN_FAILURE;
+            if (r != KERN_SUCCESS) { fprintf(stderr, "refused 0x%x (needs sudo and the route)\n", r); return 1; }
+            printf("external pointer now: %s\n", on ? "on" : "off");
+            return 0;
+        }
         if (argc > 1) {
             NSString *key = nil; unsigned long v = 0;
             if (!strcmp(argv[1], "on")) { key = @"RBFBCursor"; v = 1; }

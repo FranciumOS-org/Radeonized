@@ -116,6 +116,28 @@ static inline uint32_t rb_cursor_dal_hi(uint32_t dw, uint32_t val) {
     return val;
 }
 
+/* 3bnd-gp: Apple's AmdRadeonFramebuffer::setCursorState loads its cursor object
+ * and its flip presenter from these offsets (26.7.3). While the presenter runs,
+ * the position is applied only on a refresh interrupt; the plugin applies it at
+ * once. Before routing, the function's own bytes must show both loads. */
+#define RB_CUR_AFB_CURSOR     0x8a00u
+#define RB_CUR_AFB_PRESENTER  0x8a28u
+static inline int rb_cursor_now_sites(const uint8_t *fn, uint32_t len) {
+    static const uint8_t cur[7]  = { 0x48, 0x8b, 0xbb, 0x00, 0x8a, 0x00, 0x00 };
+    static const uint8_t pres[7] = { 0x48, 0x8b, 0xbb, 0x28, 0x8a, 0x00, 0x00 };
+    int has_cur = 0, has_pres = 0;
+    for (uint32_t i = 0; fn && i + 7u <= len; i++) {
+        int c = 1, p = 1;
+        for (uint32_t j = 0; j < 7u; j++) {
+            c &= fn[i + j] == cur[j];
+            p &= fn[i + j] == pres[j];
+        }
+        has_cur |= c;
+        has_pres |= p;
+    }
+    return has_cur && has_pres;
+}
+
 /* Copy a packed w*h image to a cls*cls one, transparent around it. */
 static inline void rb_cursor_blit(volatile uint32_t *dst, const uint32_t *src,
                                   uint32_t w, uint32_t h, uint32_t cls) {

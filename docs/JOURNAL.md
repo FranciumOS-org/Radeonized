@@ -79518,3 +79518,14 @@ thread, cross thread, fresh pages with caches flushed, pages just zeroed
 cached) shows no hole in >10000 rounds, so plain WC writes of data are whole.
 `IOAccelSysMemory::flushProcessorCacheFor{Out,In}` only `mfence` for WC memory.
 Open: what differs for command buffers (reuse, a cached kernel alias).
+
+## 3bnd-gp (2026-12-22): the external pointer stutters (fix built, not booted)
+
+With gn the MSI pointer draws but skips. Measured (`tools/curtrace.d`,
+`curcommit.d`): IOGraphics calls Apple's setCursorState ~900/s, 4-16 us each.
+While the flip presenter is enabled it only saves the position
+(`saveCursorPosition`); `deferredCursorUpdate` applies it from the VUPDATE
+handler, 89/s on a 100 Hz mode. Fix: route setCursorState and call
+`commitCursorUpdates` straight after (what Apple does with the presenter off).
+Member offsets 0x8a00/0x8a28 are checked in the function's bytes first
+(`curnow_route` 1). Live switch, off at boot: `sudo build/out/fbcursor now on`.

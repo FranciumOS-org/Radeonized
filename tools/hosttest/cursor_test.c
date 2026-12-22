@@ -43,6 +43,16 @@ int cursor_tests(void) {
     ck(dst[0] == 1 && dst[2] == 3 && dst[3] == 0 && dst[64] == 4 && dst[66] == 6 &&
        dst[128] == 0 && dst[64 * 64 - 1] == 0, "image at pitch 64, transparent around");
 
+    {
+        uint8_t fn[32] = { 0x55, 0x48, 0x8b, 0xbb, 0x00, 0x8a, 0x00, 0x00, 0x90,
+                           0x48, 0x8b, 0xbb, 0x28, 0x8a, 0x00, 0x00, 0xc3 };
+        ck(rb_cursor_now_sites(fn, sizeof fn) == 1, "both member loads found: route");
+        ck(rb_cursor_now_sites(fn, 9) == 0, "no presenter load in range: refuse");
+        fn[4] = 0x08;
+        ck(rb_cursor_now_sites(fn, sizeof fn) == 0, "cursor object moved: refuse");
+        ck(rb_cursor_now_sites(0, 32) == 0, "no function: refuse");
+    }
+
     ck(rb_cursor_dal_hi(0x3c16, 1) == 0xf4 && rb_cursor_dal_hi(0x3cf2, 1) == 0xf4 &&
        rb_cursor_dal_hi(0x3dce, 1) == 0xf4, "the DAL's cursor base is translated on pipes 1..3");
     ck(rb_cursor_dal_hi(0x3c16, 0xf4) == 0xf4 && rb_cursor_dal_hi(0x3c16, 0) == 0,

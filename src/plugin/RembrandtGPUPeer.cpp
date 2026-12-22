@@ -183,6 +183,7 @@ extern uint32_t rbgpu_follow_flip_dial(uint32_t v); /* 3bnd-ev: RBGPUFollowFlip 
 extern uint32_t rbgpu_dps_dial(uint32_t v);       /* 3bnd-dt: RBGPUDpStream */
 extern uint32_t rbgpu_dls_dial(uint32_t op, uint32_t arg);   /* 3dls */
 extern bool rbgpu_poke_dial(uint64_t arg);                  /* 3dpk */
+extern bool rbgpu_curnow_dial(uint32_t v);                  /* 3bnd-gp */
 extern bool rbgpu_vram_dial(uint64_t arg);                 /* 3bnd-bz */
 extern void rbgpu_vram_floor_set(uint64_t dial);           /* 3bnd-et */
 extern uint64_t rbgpu_vram_floor_eff(void);                /* 3bnd-et */
@@ -4921,6 +4922,12 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (pok) {
         handled++;
         if (!rbgpu_poke_dial(pok->unsigned64BitValue())) rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-gp: RBGPUCurNow 0/1, apply the external pointer as it moves. */
+    OSNumber *cn = OSDynamicCast(OSNumber, dict->getObject("RBGPUCurNow"));
+    if (cn) {
+        handled++;
+        if (!rbgpu_curnow_dial(cn->unsigned32BitValue())) rc = kIOReturnBadArgument;
     }
     /* 3bnd-bz: RBVramRead, the read-only VRAM dump (-rbgpudalpoke). offset | len << 40
      * (src/common/rb_vramdump.h). Result: vram_rc / vram_seq in the diag, bytes in RBVramBlob. */
