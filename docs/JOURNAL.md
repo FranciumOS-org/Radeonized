@@ -79456,10 +79456,16 @@ The enabled CPU patch "Algrey / Zormeister | _mtrr_update_action | Fix PAT |
 macOS asks for is uncached. Shaneee's alternative (disabled) makes all entries
 WB, which drops WC semantics altogether.
 
-Fix (not applied): `sudo tools/efi.sh patwc on` changes one byte so PA6 = 01
+Fix (applied, result below): `sudo tools/efi.sh patwc on` changes one byte so PA6 = 01
 (EDX 0x00010106); `off` undoes it; a copy of the config stays on the ESP.
 Check after boot with `build/out/wcspeed`. Risk to watch: code of ours that
 relied on uncached ordering and lacks a store fence.
 
 Also open: why this GL path inlines indices at all (not reproduced by
 `tools/gldrawperf.m`, 0.1 us/draw; context field +0x308 was nonzero).
+
+Booted with `patwc on` (15:58): `wcspeed` write-combined **40548 MB/s** (was
+203-220), cached 48642. Plugin 0411E116 and fb CB1650E3 loaded, `reexec` still
+patched, no new gpuRestart or panic. Cursor (3bnd-gj) with the dial off:
+reserved=1, sig_changes=0, 52 images refused (why=5); pipe 0 TTU0/1 are zero,
+pipe 1's (Apple's) are 0x08001af2 / 0x1af2.
