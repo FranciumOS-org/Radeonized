@@ -78988,3 +78988,4 @@ RBRangeLog, live on plugin E12DF041: `validateTimingRange` gets range max pclk 1
 - Internal: 125-141 fps, 2-15 % late over the same six runs (3bnd-fm's build read 12-15 % over two runs; not enough to call a change). Next target.
 - One 5 s run about 2 min after boot fell to ~29 fps on BOTH displays (p99 110-140 ms) with WindowServer at 141 % CPU. Not reproduced; cause not established (login-time load is a guess).
 - `followdial pace on|off` is the live A/B (needs root).
+- Cause of the ~29 fps run, from the user: Messages was un-minimising onto a chat with an animated background. A reproducible heavy load. `linear_force` read 1 on this boot (2oo: every kernel-managed surface linear) and is the first suspect, not yet measured against this load.
