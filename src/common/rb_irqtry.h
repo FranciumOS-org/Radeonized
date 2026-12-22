@@ -64,7 +64,9 @@ static inline uint32_t rb_irqtry_pick(const void *ch, int on, uintptr_t floor,
 #define RB_IRQ_GATE_UNLOCK      0x3e8u
 #define RB_IRQ_FBINDEX          0x1e0u  /* u8 in AmdRadeonFramebuffer */
 #define RB_IRQ_TYPE_VBL         0x76626c20u
-#define RB_IRQ_MAX_REFS         RB_IRQTRY_MAX_RINGS
+/* A compute ring registers 4 sources (0xff000152..155), so 8 of them, the
+ * graphics ring and 8 SDMA rings are 41 handles; 32 slots filled at ring 10. */
+#define RB_IRQ_MAX_REFS         128u
 
 static inline int rb_irq_redirects(const void *armed, const void *cur,
                                    uint32_t type)
