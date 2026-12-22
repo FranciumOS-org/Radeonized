@@ -13,6 +13,9 @@ fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent9doDisable*:entry
     @off[*(uint32_t *)*(uintptr_t *)(arg0 + 0x18)] = count(); }
 fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent*notifyCallback*:entry {
     @f[*(uint32_t *)*(uintptr_t *)(arg0 + 0x18)] = count(); }
+/* the PCI MSI handler itself, and every event it dispatches */
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptManager7handler*:entry { @n["MSI handler (any GPU interrupt)"] = count(); }
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent15callbackHandler*:entry { @n["event callbackHandler"] = count(); }
 profile:::tick-20s { exit(0); }
 dtrace:::END {
     printa("%-36s %@d\n", @n);

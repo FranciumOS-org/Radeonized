@@ -19,3 +19,4 @@ wait $d
 cat "$out"
 echo "-- handler probes dtrace can see (none = the zero above means nothing):"
 dtrace -l -n 'fbt:com.apple.kext.AMDRadeonX6000:*timeStampInterruptCallback*:entry' 2>&1 | tail -n +2 | cut -c1-200
+dtrace -l -n 'fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptManager7handler*:entry' 2>&1 | tail -n +2 | cut -c1-200
