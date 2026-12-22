@@ -12,6 +12,10 @@ until grep -q READY "$out" 2>/dev/null; do
     i=$((i+1)); [ $i -ge 60 ] && { echo "no READY after 60 s"; kill $d; exit 1; }
     sleep 1
 done
+build/out/irqtry off >/dev/null
+build/out/irqtry on >/dev/null
 for n in 1 2 3 4 5; do env -u DYLD_INSERT_LIBRARIES build/gapload | grep "all done"; sleep 1; done
 wait $d
 cat "$out"
+echo "-- handler probes dtrace can see (none = the zero above means nothing):"
+dtrace -l -n 'fbt:com.apple.kext.AMDRadeonX6000:*timeStampInterruptCallback*:entry' 2>&1 | tail -n +2 | cut -c1-200

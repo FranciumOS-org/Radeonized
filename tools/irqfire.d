@@ -3,11 +3,20 @@
 #pragma D option quiet
 dtrace:::BEGIN { printf("READY\n"); }
 fbt:com.apple.kext.AMDRadeonX6000:*timeStampInterruptCallback*:entry { @n["ring interrupt handler"] = count(); }
+fbt:com.apple.kext.AMDRadeonX6000:*timestampUpdated*:entry { @n["timestampUpdated"] = count(); }
 fbt:com.apple.kext.AMDRadeonX6000:*AMDSWScheduler*deferredCallback*:entry { @n["scheduler deferredCallback"] = count(); }
 fbt:com.apple.kext.AMDRadeonX6000:*AMDSWScheduler*checkTimestamps*:entry { @n["scheduler checkTimestamps"] = count(); }
-fbt:com.apple.kext.AMDRadeonX6000:*AMDSWScheduler*submitCommandBuffer*:entry { @n["submit"] = count(); }
-fbt:com.apple.kext.AMDRadeonX6000:*useTimestampInterrupts*:return { @u["useTimestampInterrupts returns", arg1 & 0xff] = count(); }
-fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent*occurred*:entry { @n["AMD interrupt occurred (any source)"] = count(); }
-fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent*notifyCallback*:entry { @n["AMD interrupt notify"] = count(); }
-profile:::tick-10s { exit(0); }
-dtrace:::END { printa("%-36s %@d\n", @n); printa("%-36s %d  x%@d\n", @u); }
+/* AmdInterruptEvent +0x18 -> InterruptInfo; u32 type at 0. */
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent8doEnable*:entry {
+    @on[*(uint32_t *)*(uintptr_t *)(arg0 + 0x18)] = count(); }
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent9doDisable*:entry {
+    @off[*(uint32_t *)*(uintptr_t *)(arg0 + 0x18)] = count(); }
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent*notifyCallback*:entry {
+    @f[*(uint32_t *)*(uintptr_t *)(arg0 + 0x18)] = count(); }
+profile:::tick-20s { exit(0); }
+dtrace:::END {
+    printa("%-36s %@d\n", @n);
+    printa("hardware enable  type %#10x  x%@d\n", @on);
+    printa("hardware disable type %#10x  x%@d\n", @off);
+    printa("interrupt fired  type %#10x  x%@d\n", @f);
+}
