@@ -28,7 +28,7 @@ set -eu
 [ "$(id -u)" = 0 ] || { echo "run with sudo: sudo tools/fbinstall.sh" >&2; exit 1; }
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-src="$root/build/out/RBAMDFramebuffer.kext"
+src="${RBGPU_FBKEXT:-$root/build/out/RBAMDFramebuffer.kext}"
 bin="$src/Contents/MacOS/RBAMDFramebuffer"
 boot=/System/Library/KernelCollections/BootKernelExtensions.kc
 sys=/System/Library/KernelCollections/SystemKernelExtensions.kc

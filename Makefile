@@ -452,7 +452,7 @@ fbkext: hosttest $(FBKEXT_OBJS) $(FBKEXT_SRC)/Info.plist
 # supplies the IOService class and the kern_start/kern_stop entry points.
 LILU        := $(PROJ_ROOT)/third_party/Lilu/Lilu
 PLUGIN_SRC  := $(PROJ_ROOT)/src/plugin
-PLUGIN_VER  := 1.0.0
+PLUGIN_VER  := 2.0.0
 # 3fwc: the yellow_carp images stay in the RELEASE build.
 #
 # Taking them out shrank the plugin from 1818032 bytes to 455088 and moved a

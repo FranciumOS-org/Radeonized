@@ -79621,3 +79621,9 @@ macOS, replugging brings the picture back.
 leaves the panel lit and frozen (`PMRD: System sleep prevented by
 kPMCPUAssertion`), so the PAT fix's wake path is unreached. Wanted by users: real
 S0ix. The panel going dark is `-rbgpufbsleep` (3bnd-eb, opt-in, never booted).
+
+## v2.0 prepared (2026-12-22)
+
+Versions 2.0.0, notes `docs/RELEASE-v2.0.md`. RELEASE build: plugin AD9D6BC2,
+fb B4637B46, not yet booted. `fbinstall.sh` takes `RBGPU_FBKEXT`. Booted test and
+zip/DMG pending; nothing published.
