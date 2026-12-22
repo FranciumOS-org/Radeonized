@@ -79357,3 +79357,9 @@ Method notes: fbt has no probe on some leaf methods (getSurfaceInfo2,
 getPreferredSwizzleMode2 did not fire); the request was read from the caller's
 stack frame at determineMaskMemoryAllocBytes (rcx = shapeSurfaceBuffer rbp-0x730).
 dtrace `sym()` names an unnamed function after the previous symbol.
+
+## 3bnd-gg (2026-12-22, booted D059F60B): the 3bnd-gf fix holds
+
+`gldraw` 14/14 ok (was 9 of 14 failing). Minecraft 26.4.1 OpenGL plays at
+1920x1080 (user screenshot), no "no memory" lines. It shows 21 fps, not yet
+investigated. MSAA colour not looked at. Steam not retried.
