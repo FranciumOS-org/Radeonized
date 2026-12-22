@@ -11213,6 +11213,69 @@ static inline bool rbgpu_ih_open(uint32_t reg) {
            rb_ih_core(rbgpu_ih_dw(reg));
 }
 
+/* The trial (RB_IH_MODE_FULL).  Apple's handler runs at primary interrupt level:
+ * while it does, the DAL hooks apply the write policy and record nothing. */
+static void (*orig_ih_handler)(void *, void *, void *, int);
+static t_rbDalCurThread g_ih_curthr = nullptr;
+static void *volatile g_ih_thread = nullptr;
+static volatile UInt32 g_ih_cut = 0;
+static rb_ihcut_t g_ih_c;
+static uint32_t g_ih_after = 0;             /* handler runs after the cut */
+#define RB_IH_OTHER_N 16u                   /* the handler's non-ring writes */
+static struct { uint32_t dw, cnt, pass; } g_ih_other[RB_IH_OTHER_N];
+static uint32_t g_ih_olost = 0;
+static thread_call_t g_ih_call = nullptr;
+static void rbgpu_ih_timer(thread_call_param_t, thread_call_param_t);
+static void rbgpu_ih_cntl_write(uint32_t val);     /* after g_dmub_self */
+
+static inline uint64_t rbgpu_ih_now(void) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
+}
+static inline bool rbgpu_in_ih(void) {
+    void *const t = g_ih_thread;
+    return t && g_ih_curthr() == t;
+}
+/* Ring off as well as its interrupt: a handler still looping on the ring drains.
+ * One register write, safe from the handler. */
+static void rbgpu_ih_cut(uint32_t why) {
+    if (g_ih.mode != RB_IH_MODE_FULL || !OSCompareAndSwap(0, why, &g_ih_cut)) { return; }
+    g_ih.mode = RB_IH_MODE_DRY;
+    rbgpu_ih_cntl_write(g_ih.cntl & ~(RB_IH_CNTL_ENABLE | RB_IH_CNTL_INTR));
+}
+static void hooked_ih_handler(void *o, void *r, void *nub, int src) {
+    if (g_ih.mode == RB_IH_MODE_FULL) {
+        const uint32_t why = rb_ih_cut_check(&g_ih_c, rbgpu_ih_now());
+        if (why) { rbgpu_ih_cut(why); }
+    } else if (g_ih_cut) {
+        g_ih_after++;
+    }
+    if (g_ih_curthr) { g_ih_thread = g_ih_curthr(); }
+    orig_ih_handler(o, r, nub, src);
+    g_ih_thread = nullptr;
+}
+/* 1 = send *use.  The normal policy, without its logging and counters. */
+static int rbgpu_ih_other(uint32_t reg, uint32_t *use) {
+    uint32_t wall = RB_DAW_WALL_NONE;
+    *use = reg;
+    const uint32_t dec = rb_daw_decide_ext(reg, g_dal_enc, g_dal_pass ? 1u : 0u,
+        g_dal_aux2 ? 1u : 0u, g_dal_dmub ? 1u : 0u, g_dal_dig2 ? 1u : 0u,
+        g_dal_pipe ? 1u : 0u, g_dal_remap ? 1u : 0u, use, &wall);
+    const int pass = dec == RB_DAW_DEC_PASS || dec == RB_DAW_DEC_REDIRECT;
+    const uint32_t dw = rbgpu_ih_dw(reg);
+    uint32_t i = 0;
+    while (i < RB_IH_OTHER_N && g_ih_other[i].cnt && g_ih_other[i].dw != dw) { i++; }
+    if (i < RB_IH_OTHER_N) {
+        g_ih_other[i].dw = dw;
+        g_ih_other[i].cnt++;
+        g_ih_other[i].pass = pass ? 1u : 0u;
+    } else {
+        g_ih_olost++;
+    }
+    return pass;
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     if (rbgpu_ih_open(reg)) {
         uint32_t out = 0;
@@ -11222,6 +11285,10 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
         }
     }
     uint32_t use = reg;
+    if (rbgpu_in_ih()) {                                                  /* 3bnd-ft */
+        if (rbgpu_ih_other(reg, &use)) { orig_dal_w2_2ph(self, use, val); }
+        return;
+    }
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
     rbgpu_train_feed(RB_AUX2_OP_WRITE, reg, g_dal_enc, val, self);       /* 3bnd-w */
@@ -11258,6 +11325,10 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
 static void hooked_dal_w4_2ph(void *self, uint32_t reg, uint32_t val,
                               uint8_t a, uint32_t b) {
     uint32_t use = reg;
+    if (rbgpu_in_ih()) {                                                  /* 3bnd-ft */
+        if (rbgpu_ih_other(reg, &use)) { orig_dal_w4_2ph(self, use, val, a, b); }
+        return;
+    }
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "4", __builtin_frame_address(0));
     {   /* 3bnd-bt: -rbgpudalpg. */
@@ -14067,6 +14138,7 @@ static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t v
 
 static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
     if (rbgpu_ih_open(reg)) { return orig_dal_rvr(self, reg); }          /* 3bnd-ft */
+    if (rbgpu_in_ih()) { return orig_dal_rvr(self, rbgpu_dpg_remap_read(reg)); }
     reg = rbgpu_dpg_remap_read(reg);
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
@@ -14081,6 +14153,7 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
     if (rbgpu_ih_open(reg)) { return orig_dal_hwr_2pj(self, reg); }      /* 3bnd-ft */
+    if (rbgpu_in_ih()) { return orig_dal_hwr_2pj(self, rbgpu_dpg_remap_read(reg)); }
     reg = rbgpu_dpg_remap_read(reg);
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
@@ -16110,6 +16183,17 @@ static void rbgpu_ih_solve_3bndft(KernelPatcher &patcher, size_t id,
         id, "__ZN34AMDRadeonX6000_AmdInterruptManager14wakeInterruptsEv", address, size));
     if (!g_ih_wake) { patcher.clearError(); }
     rbgpu_diag_set_num("ih_solved", (g_ih_sleep ? 1u : 0u) + (g_ih_wake ? 1u : 0u));
+
+    g_ih_curthr = reinterpret_cast<t_rbDalCurThread>(
+        patcher.solveSymbol(KernelPatcher::KernelID, "_current_thread"));
+    if (!g_ih_curthr) { patcher.clearError(); }
+    g_ih_call = thread_call_allocate(rbgpu_ih_timer, nullptr);
+    KernelPatcher::RouteRequest h(
+        "__ZN34AMDRadeonX6000_AmdInterruptManager7handlerEP8OSObjectPvP9IOServicei",
+        hooked_ih_handler, orig_ih_handler);
+    const bool routed = patcher.routeMultiple(id, &h, 1, address, size);
+    if (!routed) { patcher.clearError(); }
+    rbgpu_diag_set_num("ih_hrouted", routed ? 1u : 0u);
 }
 
 /* 3dpg: seed dpg_* diag keys and route readValidateReg32 out of processX6000FB's
@@ -24177,6 +24261,59 @@ static void rbgpu_irq_find_fb_3bndfq(void) {
 static uint32_t rbgpu_ih_rd(uint32_t dw) {
     return orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
 }
+static void rbgpu_ih_cntl_write(uint32_t val) {
+    orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(RB_IH_RB_CNTL, g_dal_enc), val);
+}
+static uint32_t g_ih_phase = 0;
+/* NVRAM as well: the machine may not live to be asked. */
+static void rbgpu_ih_note(const char *at) {
+    char t[160];
+    snprintf(t, sizeof(t), "%s cut=%u n=%u peak=%u after=%u pass=%u wptr=%#x", at,
+             static_cast<unsigned>(g_ih_cut), g_ih_c.n, g_ih_c.peak, g_ih_after,
+             g_ih.passed, rbgpu_ih_rd(RB_IH_RB_WPTR));
+    rbgpu_nvram_note("rbgpu-ih", t);
+}
+static void rbgpu_ih_timer(thread_call_param_t, thread_call_param_t) {
+    if (g_ih.mode == RB_IH_MODE_OFF) { return; }
+    if (g_ih_phase == 0u) {
+        g_ih_phase = 1u;
+        rbgpu_ih_note("300ms");
+        uint64_t dl = 0;
+        clock_interval_to_deadline(1700, kMillisecondScale, &dl);
+        thread_call_enter_delayed(g_ih_call, dl);
+        return;
+    }
+    rbgpu_ih_cut(RB_IH_CUT_TIMER);
+    rbgpu_ih_note("end");
+}
+static void rbgpu_ih_arm_trial(void) {
+    bzero(&g_ih_c, sizeof(g_ih_c));
+    bzero(g_ih_other, sizeof(g_ih_other));
+    g_ih_after = 0;
+    g_ih_olost = 0;
+    g_ih_phase = 0;
+    g_ih_cut = 0;
+    g_ih_c.start = rbgpu_ih_now();
+    g_ih_c.win = g_ih_c.start;
+    rbgpu_ih_note("armed");
+    uint64_t dl = 0;
+    clock_interval_to_deadline(300, kMillisecondScale, &dl);
+    thread_call_enter_delayed(g_ih_call, dl);
+}
+static void rbgpu_ih_report(void) {
+    rbgpu_diag_set_num("ih_irqs",  g_ih_c.n);
+    rbgpu_diag_set_num("ih_peak",  g_ih_c.peak);
+    rbgpu_diag_set_num("ih_cut",   g_ih_cut);
+    rbgpu_diag_set_num("ih_after", g_ih_after);
+    rbgpu_diag_set_num("ih_olost", g_ih_olost);
+    for (uint32_t i = 0; i < RB_IH_OTHER_N && g_ih_other[i].cnt; i++) {
+        char k[16];
+        snprintf(k, sizeof(k), "ih_ow%02u", i);       /* dw << 32 | passed << 31 | count */
+        rbgpu_diag_set_num(k, (static_cast<uint64_t>(g_ih_other[i].dw) << 32) |
+                              (static_cast<uint64_t>(g_ih_other[i].pass) << 31) |
+                              (g_ih_other[i].cnt & 0x7fffffffu));
+    }
+}
 static uint32_t rbgpu_ih_dial_body(uint32_t v) {
     if (v > 3u) { return 1; }
     if (!g_ih_sleep || !g_ih_wake || !orig_dal_w2_2ph) { return 2; }
@@ -24201,7 +24338,12 @@ static uint32_t rbgpu_ih_dial_body(uint32_t v) {
             rbgpu_diag_set_num("ih_chk1", now);
             g_ih.gpa_ok = (now & RB_IH_CHICKEN_GPA) ? 1u : 0u;
             if (!g_ih.gpa_ok) { return 8; }
+            if (v == RB_IH_MODE_FULL && (!orig_ih_handler || !g_ih_curthr || !g_ih_call)) {
+                return 10;                      /* no trial without its cut-off */
+            }
+            if (g_ih_call) { thread_call_cancel(g_ih_call); }
             g_ih.mode = v;
+            if (v == RB_IH_MODE_FULL) { rbgpu_ih_arm_trial(); }
         }
         /* Off: the ring's own shutdown must still reach the chip, so the gate
          * closes after the sleep; the wake then leaves it as a stock boot does. */
@@ -24209,6 +24351,7 @@ static uint32_t rbgpu_ih_dial_body(uint32_t v) {
         if (v == RB_IH_MODE_OFF) { g_ih.mode = v; }
         g_ih_wake(mgr);
     }
+    rbgpu_ih_report();
     rbgpu_diag_set_num("ih_mode",  g_ih.mode);
     rbgpu_diag_set_num("ih_pass",  g_ih.passed);
     rbgpu_diag_set_num("ih_gated", g_ih.gated);

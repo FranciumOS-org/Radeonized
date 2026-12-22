@@ -79135,3 +79135,13 @@ fault is in what happens once the MSI fires. NOT established which: storm,
 handler stuck, or a handler register write our DAL policy refuses (e.g. an ack).
 Do not run `on` again as it is: it needs a cut-off the plugin applies itself
 (interrupt off after N handler runs or a short window) and evidence in NVRAM.
+
+#### The bounded trial (2026-12-22, plugin 4456322B, not yet run)
+`sudo sh tools/ihwatch.sh trial` (dial 2; there is no unbounded mode). Cut-off =
+ring and interrupt off: >2000 handler runs in 100 ms (from the routed
+`AmdInterruptManager::handler`), or 2 s (handler, else a thread_call). While the
+handler runs, the DAL hooks apply the write policy and record nothing (they were
+written for thread context; not shown to be the freeze). Read: ih_cut (1 storm,
+2/3 time), ih_irqs, ih_peak, ih_after, ih_ow* (handler's non-ring writes: dw<<32
+| passed<<31 | count), ih_rc 10 = cut-off unavailable, NVRAM rbgpu-ih (armed /
+300ms / end). A handler stuck with the ring off would still hang.

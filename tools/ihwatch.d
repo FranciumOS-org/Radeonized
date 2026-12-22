@@ -16,7 +16,6 @@ fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptManager14wakeInterrupt
     seen = 0;
     printf("wake: ring %p phys %x entries %d\n", base, *(uint64_t *)(hw + 0x18), *(uint32_t *)(hw + 0x3c));
 }
-fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptManager7handler*:entry { @n["MSI handler"] = count(); }
 fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptEvent15callbackHandler*:entry { @n["event callback"] = count(); }
 fbt:com.apple.kext.AMDRadeonX6000:*timeStampInterruptCallback*:entry { @n["ring timestamp callback"] = count(); }
 

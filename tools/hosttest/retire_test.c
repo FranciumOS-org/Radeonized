@@ -116,6 +116,21 @@ static int ihpass_tests(void)
           !rb_ih_write(&s, 0x1189u, 1u, &o) && !rb_ih_write(&s, 0xe11u, 1u, &o) &&
           !rb_ih_write(&s, RB_IH_CHICKEN, 1u, &o), "everything else is not ours");
 #undef IWANT
+    {
+        rb_ihcut_t c = {0};
+        uint32_t why = 0;
+        if (rb_ih_cut_check(&c, 5) != 0) { printf("FAIL ihpass: no trial, no cut\n"); bad++; }
+        c.start = c.win = 1000;
+        for (uint32_t i = 0; i < RB_IH_WIN_MAX; i++) { why |= rb_ih_cut_check(&c, 1000); }
+        if (why != 0) { printf("FAIL ihpass: a full window is not a storm\n"); bad++; }
+        if (rb_ih_cut_check(&c, 1000) != RB_IH_CUT_STORM) { printf("FAIL ihpass: storm cuts\n"); bad++; }
+        rb_ihcut_t slow = { .start = 1000, .win = 1000 };
+        for (uint64_t t = 1; t < 1500; t++) { why |= rb_ih_cut_check(&slow, 1000 + t * 1000000ull); }
+        if (why != 0) { printf("FAIL ihpass: a steady 1000 a second is not a storm\n"); bad++; }
+        if (rb_ih_cut_check(&slow, 1000 + RB_IH_TRIAL_NS) != RB_IH_CUT_TIME) {
+            printf("FAIL ihpass: the trial ends on time\n"); bad++;
+        }
+    }
     return bad;
 }
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* 3bnd-ft: ihring off|dry|on|state - RBGPUIhRing, needs root.  Apple's interrupt
- * ring: dry turns the ring on with its interrupt off (src/common/rb_ihpass.h).
+/* 3bnd-ft: ihring off|dry|trial|state - RBGPUIhRing, needs root.  Apple's interrupt
+ * ring: dry turns the ring on with its interrupt off; trial turns both on and the
+ * plugin cuts them off within 2 s (src/common/rb_ihpass.h).
  * ih_rc is 0, or why the dial did nothing (rbgpu_ih_dial_body). */
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
@@ -11,9 +12,9 @@
 int main(int argc, char **argv)
 {
     const char *verb = argc == 2 ? argv[1] : "";
-    int v = !strcmp(verb, "on") ? 2 : !strcmp(verb, "dry") ? 1 : !strcmp(verb, "off") ? 0
+    int v = !strcmp(verb, "trial") ? 2 : !strcmp(verb, "dry") ? 1 : !strcmp(verb, "off") ? 0
           : !strcmp(verb, "state") ? 3 : -1;
-    if (v < 0) { fprintf(stderr, "usage: ihring off|dry|on|state\n"); return 2; }
+    if (v < 0) { fprintf(stderr, "usage: ihring off|dry|trial|state\n"); return 2; }
     io_service_t peer = IOServiceGetMatchingService(
         kIOMainPortDefault, IOServiceMatching("RembrandtGPUPeer"));
     if (!peer) { fprintf(stderr, "no RembrandtGPUPeer\n"); return 1; }

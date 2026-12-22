@@ -32,7 +32,33 @@
 
 #define RB_IH_MODE_OFF      0u
 #define RB_IH_MODE_DRY      1u      /* ring on, interrupt off: look before it fires */
-#define RB_IH_MODE_FULL     2u
+#define RB_IH_MODE_FULL     2u      /* a trial: cut off again, rb_ih_cut_check */
+
+/* The trial's cut-off.  Full mode froze the machine once (2026-12-22), so it
+ * only runs bounded: a storm trips the window count from inside the handler, and
+ * anything else trips the time limit.  Normal traffic is about 250 a second. */
+#define RB_IH_TRIAL_NS      2000000000ull
+#define RB_IH_WIN_NS        100000000ull
+#define RB_IH_WIN_MAX       2000u
+#define RB_IH_CUT_STORM     1u
+#define RB_IH_CUT_TIME      2u      /* seen by the handler */
+#define RB_IH_CUT_TIMER     3u      /* seen by the timer */
+
+typedef struct {
+    uint64_t start, win;    /* ns; start 0 = no trial */
+    uint32_t n, win_n, peak;
+} rb_ihcut_t;
+
+/* One call per handler run.  0 = carry on, else why to cut. */
+static inline uint32_t rb_ih_cut_check(rb_ihcut_t *c, uint64_t now)
+{
+    if (c->start == 0u) { return 0u; }
+    c->n++;
+    if (now - c->start >= RB_IH_TRIAL_NS) { return RB_IH_CUT_TIME; }
+    if (now - c->win >= RB_IH_WIN_NS) { c->win = now; c->win_n = 0u; }
+    if (++c->win_n > c->peak) { c->peak = c->win_n; }
+    return c->win_n > RB_IH_WIN_MAX ? RB_IH_CUT_STORM : 0u;
+}
 
 typedef struct {
     volatile uint32_t mode;
