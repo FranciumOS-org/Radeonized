@@ -10264,6 +10264,7 @@ static uint32_t g_hpd_acks    = 0;         // 3bnd-gw
  * the peer does as it publishes the VBIOS, before Apple's display code starts. */
 #define RB_PORT_NONE 7u
 static uint32_t g_port = RB_PORT_NONE;
+static void rbgpu_port_retry(void);                     /* 3bnd-gy */
 static inline uint32_t rbgpu_pm(uint32_t dw) { return rb_portmap(dw, g_port ? g_port : 2u); }
 static inline uint32_t rbgpu_dig2_flags(void) {
     if (!g_dal_dig2 || g_port == RB_PORT_NONE)
@@ -10636,6 +10637,7 @@ static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t val, uint32
     const uint32_t passAux2 = g_dal_aux2 ? 1u : 0u;
     const uint32_t remap    = g_dal_remap ? 1u : 0u;
     const uint32_t passDmub = g_dal_dmub ? 1u : 0u;
+    rbgpu_port_retry();                                                  /* 3bnd-gy */
     const uint32_t passDig2 = rbgpu_dig2_flags();                         /* 3bnd-r */
     const uint32_t passPipe = g_dal_pipe ? 1u : 0u;                       /* 3bnd-t */
     rbgpu_aux2_rec_op(RB_AUX2_OP_WRITE, reg, enc, val);                   /* 3bnd-t */
@@ -10911,40 +10913,50 @@ static void rbgpu_dmub_note_self(void *self);
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
 static rb_dmubf_t      g_dmubf;
 
-/* 3bnd-gx: choose the external port. Called once by the peer, after the VBIOS is
- * published. `mmio` is BAR5, read only: HPDn status (bit 1 sense) and control
- * (bit 28 enable). This board keeps port 2 unless rbgpuport= names another; any
- * other needs -rbgpuextdisp and a single monitor, else no port is written.
- * diag port_pick_rc is rb_portpick's refusal (0 = ok), port_used 7 = none.
- * -rbgpunoport: never pick (this board stays on 2, others get none). */
-void rbgpu_port_latch(const uint8_t *bios, uint32_t len,
-                      const volatile uint8_t *mmio, uint64_t mmioLen) {
-    uint32_t sense = 0, enabled = 0;
-    if (mmio != nullptr && mmioLen >= 0x53f8u * 4u) {
-        for (uint32_t i = 0; i < 5u; i++) {
-            const uint32_t st = *reinterpret_cast<const volatile uint32_t *>(mmio + (0x53d4u + 8u * i) * 4u);
-            const uint32_t ct = *reinterpret_cast<const volatile uint32_t *>(mmio + (0x53d6u + 8u * i) * 4u);
-            if (st != 0xffffffffu && (st & 2u)) sense |= 1u << i;
-            if (ct != 0xffffffffu && (ct & 0x10000000u)) enabled |= 1u << i;
-        }
+/* 3bnd-gx: choose the external port. The peer calls rbgpu_port_latch() once, as
+ * it publishes the VBIOS. `mmio` is BAR5, read only: HPDn status (bit 1 sense)
+ * and control (bit 28 enable). This board keeps port 2 unless rbgpuport= names
+ * another; any other needs -rbgpuextdisp and a single monitor, else no port is
+ * written. diag port_pick_rc is rb_portpick's refusal (0 = ok), port_used 7 =
+ * none. -rbgpunoport: never pick (this board stays on 2, others get none).
+ *
+ * 3bnd-gy: at that moment this board's monitor does not sense yet, so a pick
+ * refused for want of a sink is tried again at Apple's register writes until
+ * one senses. port_late_writes = how many writes that took. */
+#define RB_PORT_RETRY_WRITES 200000u
+static const uint8_t         *g_pp_bios   = nullptr;
+static uint32_t               g_pp_len    = 0;
+static const volatile uint8_t *g_pp_mmio  = nullptr;
+static bool                   g_pp_board  = false, g_pp_opt = false, g_pp_noport = false;
+static int                    g_pp_forced = -1;
+static uint32_t               g_pp_retry  = 0;   /* DAL writes left to retry on */
+
+static uint32_t rbgpu_port_hpd(uint32_t first_reg, uint32_t bit) {
+    uint32_t mask = 0;
+    for (uint32_t i = 0; g_pp_mmio != nullptr && i < 5u; i++) {
+        const uint32_t v = *reinterpret_cast<const volatile uint32_t *>(g_pp_mmio + (first_reg + 8u * i) * 4u);
+        if (v != 0xffffffffu && (v & bit))
+            mask |= 1u << i;
     }
-    int forced = -1;
-    if (PE_parse_boot_argn("rbgpuport", &forced, sizeof(forced)) == false)
-        forced = -1;
+    return mask;
+}
+
+/* No allocation, lock or log: it also runs inside a DAL write hook. */
+static uint32_t rbgpu_port_pick(void) {
+    const uint32_t sense = rbgpu_port_hpd(0x53d4u, 2u);
+    const uint32_t enabled = rbgpu_port_hpd(0x53d6u, 0x10000000u);
     rb_portpick_t out = {};
-    const uint32_t rc = bios ? rb_portpick(bios, len, sense, enabled, forced, &out)
-                             : RB_PORTPICK_E_ARG;
-    const bool board = rbgpu_board_ok();
-    if (board && (forced < 0 || checkKernelArgument("-rbgpunoport")))
+    const uint32_t rc = g_pp_bios ? rb_portpick(g_pp_bios, g_pp_len, sense, enabled, g_pp_forced, &out)
+                                  : RB_PORTPICK_E_ARG;
+    if (g_pp_board && (g_pp_forced < 0 || g_pp_noport))
         g_port = 0;                                     /* as before */
     /* rb_portmap() moves DIG, AUX and HPD together: refuse a board that wires
      * the port's AUX or HPD to another number. */
     else if (rc == RB_PORTPICK_OK && out.aux == out.port && out.hpd == out.port &&
-             !checkKernelArgument("-rbgpunoport") &&
-             (board || checkKernelArgument("-rbgpuextdisp")))
+             !g_pp_noport && (g_pp_board || g_pp_opt))
         g_port = out.port == 2u ? 0u : out.port;
     else
-        g_port = board ? 0u : RB_PORT_NONE;
+        g_port = g_pp_board ? 0u : RB_PORT_NONE;
     g_dmubf.port = g_port;
     rbgpu_diag_set_num("port_hpd_sense", sense);
     rbgpu_diag_set_num("port_hpd_en", enabled);
@@ -10952,6 +10964,34 @@ void rbgpu_port_latch(const uint8_t *bios, uint32_t len,
     if (rc == RB_PORTPICK_OK)
         rbgpu_diag_set_num("port_pick", out.port);
     rbgpu_diag_set_num("port_used", g_port ? g_port : 2u);
+    return rc;
+}
+
+static void rbgpu_port_retry(void) {
+    const uint32_t left = g_pp_retry;
+    if (left == 0u)
+        return;
+    g_pp_retry = left - 1u;
+    if ((rbgpu_port_hpd(0x53d4u, 2u) & 0x1eu) == 0u)    /* no external sink yet */
+        return;
+    if (rbgpu_port_pick() == RB_PORTPICK_E_NO_SINK)
+        return;
+    g_pp_retry = 0u;
+    rbgpu_diag_set_num("port_late_writes", RB_PORT_RETRY_WRITES - left + 1u);
+}
+
+void rbgpu_port_latch(const uint8_t *bios, uint32_t len,
+                      const volatile uint8_t *mmio, uint64_t mmioLen) {
+    g_pp_bios = bios;
+    g_pp_len = len;
+    g_pp_mmio = mmioLen >= 0x53f8u * 4u ? mmio : nullptr;
+    if (PE_parse_boot_argn("rbgpuport", &g_pp_forced, sizeof(g_pp_forced)) == false)
+        g_pp_forced = -1;
+    g_pp_board = rbgpu_board_ok();
+    g_pp_opt = checkKernelArgument("-rbgpuextdisp");
+    g_pp_noport = checkKernelArgument("-rbgpunoport");
+    if (rbgpu_port_pick() == RB_PORTPICK_E_NO_SINK)
+        g_pp_retry = RB_PORT_RETRY_WRITES;
 }
 static IOSimpleLock   *g_mmidx_lock = nullptr;
 static uint32_t        g_dmubf_code = 0xffffffffu;   /* UNREAD until a walk runs */

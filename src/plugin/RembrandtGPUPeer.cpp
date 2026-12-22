@@ -1281,7 +1281,9 @@ bool RembrandtGPUPeer::start(IOService *provider) {
                          rom ? rom->getLength() : 0,
                          bar5 ? reinterpret_cast<const volatile uint8_t *>(bar5->getVirtualAddress()) : nullptr,
                          bar5 ? bar5->getLength() : 0);
-        OSSafeReleaseNULL(bar5);
+        /* 3bnd-gy: both are kept (never released): the pick may be repeated. */
+        if (rom)
+            rom->retain();
     }
 
     /* 3fxc: RBGPULoad and LoadHWServices go out immediately again.

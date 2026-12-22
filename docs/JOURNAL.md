@@ -79639,3 +79639,13 @@ on 2 whatever the picker says. **Only port 2 is testable here**; 1, 3, 4 are
 host-checked only. **To test:** `port_pick_rc` 0, `port_pick` 2, external as
 before. The fbkext's dormant DIG2/HPD2 experiments still assume port 2.
 RELEASE build with port choice: plugin 74C7603A, fb EF2B7AEA (not booted).
+
+## 3bnd-gy (2026-12-22): public build boots clean; the port pick was too early
+
+**Booted 74C7603A + fb EF2B7AEA, no driver boot-args:** armed, `vbios_src` 3,
+144 and 100 Hz, name/memory derived, `pat_state` 1, `ibwb_ok`, no gpuRestart.
+**Port pick:** `port_pick_rc` 10, `port_hpd_en` 31, `port_hpd_sense` 1 - at the
+peer's VBIOS publish only the panel senses, so another board would always be
+refused. Now retried at DAL writes until an external port senses
+(`port_late_writes`). Not known: whether writes for that port are dropped before
+then. **To test:** `port_pick` 2 and the value of `port_late_writes`.
