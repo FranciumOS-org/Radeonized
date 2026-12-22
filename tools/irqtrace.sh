@@ -1,9 +1,11 @@
 #!/bin/sh
-# Trace GPU interrupt functions while submitting jobs.  sudo sh tools/irqtrace.sh
+# Trace GPU interrupt functions while submitting jobs.
+#   sudo sh tools/irqtrace.sh [irqtrace|irqreg]
 # The load is started here, not by dtrace -c, which ran nothing.
-out=build/irqtrace.txt
+name=${1:-irqtrace}
+out=build/$name.txt
 rm -f "$out"
-dtrace -Z -s tools/irqtrace.d -o "$out" &
+dtrace -Z -s "tools/$name.d" -o "$out" &
 d=$!
 i=0
 until grep -q READY "$out" 2>/dev/null; do

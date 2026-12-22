@@ -79021,3 +79021,14 @@ pacing under sub 4 vs 8 (`tools/subpace.sh`) not yet measured.
 background intended on screen): inconclusive. Laptop fps sub 4 = 139/52/79,
 sub 8 = 45/64/85; the load swung more than any dial effect. `rbpoke` cannot
 read IH registers (not in its read list), so next is `tools/irqtrace.sh`.
+
+`irqtrace.sh` (30 s, load running): no `timeStampInterruptCallback` or any GFX
+interrupt handler traced; the `processTransactionInterrupt` hits are our own
+pacing thread_call. Not every function is fbt-visible
+(`SWScheduler::submitCommandBuffer` never fires), so a zero is weak.
+By reading: `AMDHWChannel::registerTimestampInterrupt` ->
+`AMDGraphicsAccelerator::registerInterrupt` -> vtable +0xad0 =
+`registerForInterruptType` on a framebuffer, and
+`RBAMDFramebuffer::registerForInterruptType` returns Unsupported for anything
+but `'vbl '`. Hypothesis: that framebuffer is ours, so the EOP interrupt is
+never registered. `tools/irqreg.d` checks it.
