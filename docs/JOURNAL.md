@@ -79218,3 +79218,11 @@ surfaces in and out of the 512 MB UMA carve-out (inference for the fps drop; the
 is a bigger carve-out). The 512 MB limit in rb_pipe1.h would have refused buffers
 above it; plugin 13CC07EB reads RCC_CONFIG_MEMSIZE (p1_vram_mb). rb_vramdump.h
 (diagnostic) still stops at 512 MB.
+
+### 3 GB carve-out (2026-12-22, plugin 13CC07EB, tag: perf, vram)
+UMA raised to 3 GB in SmokelessUMAF. p1_vram_mb 3072, both displays up, no surface
+or texture page-out; inUseVidMemory reached 1.2 GB, so 512 MB was far too small.
+With job interrupts on, as the user saw it (n=1, no frame counter): windows leaving
+on a wallpaper click ~55 fps, returning still stuttered with Safari open; after
+closing Safari, smooth 60 fps with Messages open. What Safari costs here is not
+measured; `tools/animwatch.sh` (written, not yet run) records it.
