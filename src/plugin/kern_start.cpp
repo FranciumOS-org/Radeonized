@@ -87,6 +87,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_trainlog.h" /* 3bnd-w: the DisplayPort training log (recording only) */
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
+#include "rb_irqtry.h"  /* 3bnd-fp */
 #include "rb_dalsolo.h"  /* 3bnd-cw: -rbgpudalsolo, skip the original for AMD index 0 (Belknap@0) */
 
 #ifndef RB_HWID_MP1
@@ -24050,6 +24051,88 @@ static bool rbgpu_2zd_retire_once(void) {
     return false;
 }
 
+/* 3bnd-fp: ask each ring's channel to register and enable its timestamp
+ * interrupt (or turn it off).  From setProperties only: it takes Apple's
+ * locks.  The answer per ring is published, refused or not. */
+static uintptr_t g_rb_irq_fn[2][2]; /* [on][base, compute] */
+/* The channel each ring's enable is held on.  The channel counts enables, so
+ * we take one at most and give back only our own. */
+static void *g_rb_irq_held[RB_IRQTRY_MAX_RINGS];
+
+uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {
+    static const char *const keys[RB_IRQTRY_MAX_RINGS][5] = {
+#define RB_IRQ_KEYS(n) { "irq" n "_src", "irq" n "_why", "irq" n "_was", \
+                         "irq" n "_ret", "irq" n "_now" }
+        RB_IRQ_KEYS("0"), RB_IRQ_KEYS("1"), RB_IRQ_KEYS("2"), RB_IRQ_KEYS("3"),
+        RB_IRQ_KEYS("4"), RB_IRQ_KEYS("5"), RB_IRQ_KEYS("6"), RB_IRQ_KEYS("7"),
+#undef RB_IRQ_KEYS
+    };
+    const uintptr_t kFloor = 0xffffff8000000000ull;
+    if (on > 2u) { return 1; }  /* 2 = report only, call nothing */
+    void *s = g_rb_2xg_sched;
+    if (!rbgpu_2xg_sane(s)) { return 2; }
+    uint8_t *b = static_cast<uint8_t *>(s);
+    uint8_t *arr = *reinterpret_cast<uint8_t **>(b + 0x58);
+    uint64_t cnt = *reinterpret_cast<uint64_t *>(b + 0x60);
+    if (cnt > RB_IRQTRY_MAX_RINGS) { cnt = RB_IRQTRY_MAX_RINGS; }
+    rbgpu_diag_set_num("irq_rings", cnt);
+    uint32_t called = 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        void *ch = *reinterpret_cast<void **>(arr + i * 0x98u + 8);
+        uintptr_t fn = 0;
+        const uint32_t op = on == 2u ? 1u : on;
+        const uint32_t why = rb_irqtry_pick(ch, op != 0u, kFloor,
+                                            g_rb_irq_fn[op][0],
+                                            g_rb_irq_fn[op][1], &fn);
+        rbgpu_diag_set_num(keys[i][1], why);
+        if (why != RB_IRQTRY_OK) { continue; }
+        const uint8_t *c = static_cast<const uint8_t *>(ch);
+        rbgpu_diag_set_num(keys[i][0], *reinterpret_cast<const uint32_t *>(
+                                           c + RB_IRQTRY_OFF_SOURCE));
+        rbgpu_diag_set_num(keys[i][2], c[RB_IRQTRY_OFF_REG]);
+        const bool held = g_rb_irq_held[i] == ch;
+        if (on != 2u && held != (on == 1u)) {
+            if (on == 1u) {
+                const bool ret = reinterpret_cast<bool (*)(void *)>(fn)(ch);
+                rbgpu_diag_set_num(keys[i][3], ret ? 1u : 0u);
+                if (ret) { g_rb_irq_held[i] = ch; }
+            } else {
+                reinterpret_cast<void (*)(void *)>(fn)(ch);
+                g_rb_irq_held[i] = nullptr;
+            }
+            called++;
+        }
+        rbgpu_diag_set_num(keys[i][4], c[RB_IRQTRY_OFF_REG]);
+    }
+    if (on != 2u) {
+        rbgpu_log("3bnd-fp: timestamp interrupts %s on %u of %llu rings",
+                  on ? "enable" : "disable", called,
+                  static_cast<unsigned long long>(cnt));
+    }
+    return 0;
+}
+
+static void __attribute__((noinline))
+rbgpu_irqtry_solve(KernelPatcher &patcher, size_t id, mach_vm_address_t address,
+                   size_t size) {
+    static const char *const names[2][2] = {
+        { "__ZN27AMDRadeonX6000_AMDHWChannel25disableTimestampInterruptEv",
+          "__ZN40AMDRadeonX6000_AMDGFX10PM4ComputeChannel25disableTimestampInterruptEv" },
+        { "__ZN27AMDRadeonX6000_AMDHWChannel24enableTimestampInterruptEv",
+          "__ZN40AMDRadeonX6000_AMDGFX10PM4ComputeChannel24enableTimestampInterruptEv" },
+    };
+    uint32_t solved = 0;
+    for (uint32_t on = 0; on < 2; on++) {
+        for (uint32_t k = 0; k < 2; k++) {
+            g_rb_irq_fn[on][k] = static_cast<uintptr_t>(
+                patcher.solveSymbol(id, names[on][k], address, size));
+            if (g_rb_irq_fn[on][k]) { solved++; }
+            else { patcher.clearError(); }
+        }
+    }
+    rbgpu_diag_set_num("irq_solved", solved);
+}
+
 /* 2zd: the vblank's entry point, called from RBAMDFramebuffer's vblank through
  * the peer's callPlatformFunction - the two kexts are in different kernel
  * collections and cannot link against each other, so a virtual call by name
@@ -24408,6 +24491,7 @@ static void rbgpu_route_sched_2wv(KernelPatcher &patcher, size_t id,
      * import would hand back a bare slide. Nothing is routed here, so rule 2
      * does not apply; we only take the address and call it. */
     if (want_tick) rbgpu_2xg_solve(patcher, id, address, size);
+    if (want_tick) rbgpu_irqtry_solve(patcher, id, address, size);
 }
 
 static void rbgpu_route_restart_2iq(KernelPatcher &patcher, size_t id,

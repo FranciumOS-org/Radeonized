@@ -79032,3 +79032,16 @@ By reading: `AMDHWChannel::registerTimestampInterrupt` ->
 `RBAMDFramebuffer::registerForInterruptType` returns Unsupported for anything
 but `'vbl '`. Hypothesis: that framebuffer is ours, so the EOP interrupt is
 never registered. `tools/irqreg.d` checks it.
+
+`irqstate.d`: every ring reads registered = 0, handle = 0, enables = 0 (PM4
+source 0x60000400 x2, DMA 0xff0003de / 0xff0003df). No ring has an EOP
+interrupt. Why registration failed is not established: our framebuffer is
+OpenGLIndex 5 (AMD's are 0..4), so the "it is ours that refuses" guess is weak;
+a registration before any framebuffer attached is the other candidate.
+
+## 3bnd-fp - runtime switch for the timestamp interrupt (tag: perf, interrupt)
+
+`sudo build/out/irqtry on|off|state` calls Apple's own
+`enableTimestampInterrupt` (which registers first if needed) on each scheduler
+ring. Guarded: the vtable slot must hold the solved base or compute function
+(`rb_irqtry.h`, hosttest; break-it check fires). Not yet run on the chip.

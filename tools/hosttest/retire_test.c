@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "rb_retire.h"
+#include "rb_irqtry.h"
 #include <stdio.h>
 
 /* 2zd: the handover between the two frame-retirement drivers. The invariant
@@ -18,6 +19,42 @@
  * the "the framebuffer did not say" branch - the one case that exercises a
  * zero says so by name. */
 #define VBLNS 6952507u
+
+/* 3bnd-fp: rb_irqtry_pick against a fake channel and vtable. */
+static void irqtry_on(void) {}
+static void irqtry_off(void) {}
+static void irqtry_other(void) {}
+
+static int irqtry_tests(void)
+{
+    static uint64_t vt[0x240 / 8];
+    static uint64_t ch[0x100 / 8];
+    const uintptr_t on = (uintptr_t)&irqtry_on, off = (uintptr_t)&irqtry_off;
+    uintptr_t fn = 1;
+    int bad = 0;
+    vt[RB_IRQTRY_SLOT_ENABLE / 8] = on;
+    vt[RB_IRQTRY_SLOT_DISABLE / 8] = off;
+    ch[0] = (uint64_t)(uintptr_t)vt;
+    *(uint32_t *)((uint8_t *)ch + RB_IRQTRY_OFF_SOURCE) = 0x60000400u;
+#define PICK(c, o, a, b, want, wantfn, name) do {                          \
+        const uint32_t v_ = rb_irqtry_pick((c), (o), 0x1000, (a), (b), &fn); \
+        if (v_ != (want) || fn != (wantfn)) {                              \
+            printf("FAIL irqtry: %s (verdict %u)\n", (name), v_); bad++; } \
+    } while (0)
+    PICK(ch, 1, on, off, RB_IRQTRY_OK, on, "enable slot");
+    PICK(ch, 0, on, off, RB_IRQTRY_OK, off, "disable slot");
+    PICK(ch, 1, (uintptr_t)&irqtry_other, on, RB_IRQTRY_OK, on, "compute override");
+    PICK(ch, 1, (uintptr_t)&irqtry_other, 0, RB_IRQTRY_UNKNOWN_FN, 0, "unknown function");
+    PICK(NULL, 1, on, off, RB_IRQTRY_BAD_CHANNEL, 0, "null channel");
+    PICK((void *)0x10, 1, on, off, RB_IRQTRY_BAD_CHANNEL, 0, "below floor");
+    ch[0] = 0;
+    PICK(ch, 1, on, off, RB_IRQTRY_BAD_VTABLE, 0, "null vtable");
+    ch[0] = (uint64_t)(uintptr_t)vt;
+    *(uint32_t *)((uint8_t *)ch + RB_IRQTRY_OFF_SOURCE) = 0;
+    PICK(ch, 1, on, off, RB_IRQTRY_NO_SOURCE, 0, "no source");
+#undef PICK
+    return bad;
+}
 
 int retire_tests(void)
 {
@@ -822,6 +859,8 @@ int retire_tests(void)
             }
         }
     }
+
+    bad += irqtry_tests();
 
     printf("retire: the 2zd handover - unarmed decline, single handoff, the "
            "watchdog takeback, a non-advancing clock, role-dependent period "
