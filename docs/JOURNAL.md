@@ -79664,3 +79664,11 @@ Run from a shell, Discord exits 1 with `Intel MKL ERROR: CPU 0 is not supported.
 as the call starts Krisp noise suppression (`requested=Krisp`): Intel's maths
 library refusing an AMD CPU. 3bnd-gz's HEVC change is not related to this crash.
 **To test:** noise suppression set to Standard or None in Discord.
+
+## 3bnd-hb (2026-12-22): Discord's Intel check patched on this machine
+
+`mkl_serv_intel_cpu_true` (0x202ee2e in `libdiscord_media_core.dylib`,
+phoenix-2.0.101989) now returns 1; original kept in Discord's support folder,
+dylib re-signed ad hoc, loads by `dlopen`. Script `build/out/discord_amd.py`
+(local, not part of the driver; `revert` undoes it; rerun after a Discord
+update). **Not yet tried in a call.**
