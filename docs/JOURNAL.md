@@ -79313,3 +79313,25 @@ java, Metal context); the OpenGL run 2 min later was killed in `glClear`
 (`java-2026-12-19-015904.ips`, `gpusKillClientExt`), no restart report of its
 own. Kernel log for it is gone. That was 512 MB VRAM and an older plugin: not
 retested since.
+
+## 3bnd-ge (2026-12-22): OpenGL windows with depth or MSAA cannot present (read-only, no boot)
+
+Minecraft 26.4.1 OpenGL, exit 6, "Graphics kernel error: 0xfffffff9" at
+flushBuffer. Kernel log at that second: `IOAccelResource2::map(): no memory.
+resType=0x1` -> `IOAccelGLContext2::processDataBuffers: Failed to wire down
+surface drawable` -> `setContextError ... token_id 0x0200`.
+
+`tools/gldraw.m` reproduces it, one child per window setup, 14 setups, n=1:
+every setup with a depth buffer or MSAA (9 of 9) gets GL_OUT_OF_MEMORY (0x505)
+after the first present, with the same kernel lines; every color-only setup
+(5 of 5), legacy and 4.1 core, is clean. Offscreen FBO depth is fine (gltest,
+gldepth), so it is the window surface's own depth/multisample buffer.
+
+In map(), resType 1 finds the surface by id, takes its buffer by index and asks
+that buffer's IOAccelMemory (vtable 0x138) for a mapping; it returned NULL.
+Not known: why. `tools/maptrace.d` prints the calls under a failed map().
+Not shown: that Steam's GPU resets are this.
+
+Also: `tools/re/dscdis.sh` at a wrong address disassembles another function
+without complaint; `dyld_info -disassemble` names the functions but mislabels
+stub call targets.
