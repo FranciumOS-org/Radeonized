@@ -79507,3 +79507,14 @@ moving, address **0x1_00000000** - the DAL's own video-memory base, as for
 HUBP1's surface at restart (3bnd-fy). The chip's is 0xF4_00000000 with the same
 offsets. The plugin now rewrites the high word 1 -> 0xF4 for pipes 1..3
 (`rb_cursor_dal_hi`, hosttested; diag `curhi_fixed`; off `-rbgpunocurhi`).
+
+## 3bnd-go (2026-12-22): the holes are whole cache lines; no on-demand repro yet
+
+Five of five reports with the fix: zeros covering one or two 64-byte lines,
+ending on a line boundary, good data both sides, still there when the report
+read them. The IB memory is write-combined (`tools/ibwhere.m`: tag 100 region,
+145 MB/s reads). `tools/wcholes.m` (Metal WC buffers blitted and compared: same
+thread, cross thread, fresh pages with caches flushed, pages just zeroed
+cached) shows no hole in >10000 rounds, so plain WC writes of data are whole.
+`IOAccelSysMemory::flushProcessorCacheFor{Out,In}` only `mfence` for WC memory.
+Open: what differs for command buffers (reuse, a cached kernel alias).
