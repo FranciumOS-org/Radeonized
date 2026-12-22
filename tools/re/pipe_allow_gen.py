@@ -55,6 +55,9 @@ PIPES = (1, 2, 3)
 FAMILIES = (
     "HUBP", "HUBPREQ", "HUBPRET",
     "CNVC_CFG", "CNVC_CUR", "DPP_TOP", "DSCL", "CM",
+    # 3bnd-gl: the HUBP half of the cursor, CURSOR0_<pipe>_*. Without it the
+    # DAL's pointer on the external display was dropped: CNVC on, no image.
+    "CURSOR0_",
     "MPCC", "MPCC_OGAM", "MPC_OUT",
     "OPP_PIPE", "FMT", "DPG", "OPPBUF",
     "ODM", "OTG", "VTG",

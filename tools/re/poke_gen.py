@@ -34,7 +34,7 @@ BASES = {0: 0x12, 1: 0xc0, 2: 0x34c0, 3: 0x9000, 4: 0x2403c00}
 BAR5_DW = 0x20000
 
 INST0 = ("DIG0_", "DP0_", "DOMAIN0_", "OTG0_", "HUBP0_", "HUBPREQ0_", "HUBPRET0_",
-         "DPP0_", "MPCC0_", "CURSOR0_", "DP_DTO0_", "DPPCLK0_", "SYMCLKA_",
+         "DPP0_", "MPCC0_", "CURSOR0_0_", "DP_DTO0_", "DPPCLK0_", "SYMCLKA_",
          "DPCS0_", "RDPCS0_", "RDPCSTX0_", "OPP0_", "CM0_", "FMT0_", "AFMT0_",
          "DSCL0_", "DSCC0_", "ABM0_", "PHY")
 

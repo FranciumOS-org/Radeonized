@@ -79476,3 +79476,17 @@ the GPU on 2026-12-20 17:49, before the PAT fix. n=1: not attributed.
 
 User, Minecraft OpenGL after the fix, same world: looking down 32 -> 72 fps,
 at the mountain 5 -> 35 fps; the whole OS feels snappier. One reading each.
+
+## 3bnd-gl (2026-12-22): the external display's pointer vanishes (fix built, not booted)
+
+With `fbcursor on` the panel's hardware cursor works (user: smooth; images and
+positions accepted, sig_changes=0, no refusal) and the MSI loses its pointer.
+Both framebuffers now report one, so WindowServer uses the MSI's too - and
+Apple's writes to it were dropped: `CURSOR0_1_*` (address, size, control,
+position, hot spot) was not in the pipe allowlist, only `CNVC_CUR1_*`
+(RBFBCurPipe1: cnvc enable set, everything else 0).
+
+Fix: `CURSOR0_` added to `pipe_allow_gen.py` (2126 -> 2177). `poke_gen.py`
+counted every `CURSOR0_*` as instance 0; now `CURSOR0_0_`. Pipe 0's cursor
+stays unwritable by the DAL. Offsets are the same in DCN 3.0.2 and 3.1.2.
+Plugin 0474DA22.

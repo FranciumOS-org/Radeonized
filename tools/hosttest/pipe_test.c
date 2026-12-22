@@ -34,7 +34,7 @@ static void case_table(void) {
     uint32_t i;
     static const uint32_t unsorted[4] = { 0x0144u, 0x0146u, 0x0145u, 0x0147u };
     static const uint32_t dup[3]      = { 0x0144u, 0x0144u, 0x0145u };
-    ck(RB_PIPE_ALLOW_COUNT == 2126u, "pipe allowlist count is 2126 (2104 + OTG1 H/V + 15 update locks + DC_IP_REQUEST_CNTL)");
+    ck(RB_PIPE_ALLOW_COUNT == 2177u, "pipe allowlist count is 2177 (2104 + OTG1 H/V + 15 update locks + DC_IP_REQUEST_CNTL + 51 CURSOR0_1..3)");
     ck(rb_pipe_allow_tbl[0] == RB_PIPE_ALLOW_LO, "LO is the first entry");
     ck(rb_pipe_allow_tbl[RB_PIPE_ALLOW_COUNT - 1u] == RB_PIPE_ALLOW_HI, "HI is the last entry");
     ck(rb_pipe_allow_sorted(rb_pipe_allow_tbl, RB_PIPE_ALLOW_COUNT) == 1,
