@@ -11263,7 +11263,7 @@ static __attribute__((noinline)) void rbgpu_curnow_apply(KernelPatcher &patcher,
     const mach_vm_address_t fn = patcher.solveSymbol(id, name, address, size);
     patcher.clearError();
     g_afbCurCommit = reinterpret_cast<int32_t (*)(void *)>(patcher.solveSymbol(
-        id, "__ZN24AMDRadeonX6000_AmdCursor19commitCursorUpdatesEv", address, size));
+        id, "__ZN24AMDRadeonX6000_AmdCursor20commitCursorPositionEv", address, size));
     patcher.clearError();
     g_afbPresEnabled = reinterpret_cast<bool (*)(const void *)>(patcher.solveSymbol(
         id, "__ZNK29AMDRadeonX6000_AmdFbPresenter9isEnabledEv", address, size));

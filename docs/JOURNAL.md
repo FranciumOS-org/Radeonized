@@ -79526,6 +79526,9 @@ With gn the MSI pointer draws but skips. Measured (`tools/curtrace.d`,
 While the flip presenter is enabled it only saves the position
 (`saveCursorPosition`); `deferredCursorUpdate` applies it from the VUPDATE
 handler, 89/s on a 100 Hz mode. Fix: route setCursorState and call
-`commitCursorUpdates` straight after (what Apple does with the presenter off).
+`commitCursorPosition` straight after (vtable 0x160: what Apple does with the
+presenter off; it signals the event source that runs `deferredCursorUpdate`).
+The first build (DC8C2518) called `commitCursorUpdates` instead, which re-sends
+the image (`curhi_fixed` rose with every move): its "no better" says nothing.
 Member offsets 0x8a00/0x8a28 are checked in the function's bytes first
 (`curnow_route` 1). Live switch, off at boot: `sudo build/out/fbcursor now on`.
