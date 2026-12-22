@@ -79562,3 +79562,8 @@ The mechanism of the holes stays unexplained; this removes the memory type they
 occurred in. OpenGL's driver allocates its own and is unchanged.
 OpenGL (AMDRadeonX6000GLDriver) gets its command buffers from the kernel, not
 through IOAccelResourceCreate; only one pool there asks for 0x400 itself.
+
+**Booted (3305FC50, fb B150A6FE, 17:21):** command buffer cached (10,109 MB/s),
+`ibwb_ok` 193, cursor on without a command, `curnow_on` 1. Speedometer and
+Geekbench ran with no freeze and no gpuRestart report (short run; the earlier
+rate was about five resets an hour).
