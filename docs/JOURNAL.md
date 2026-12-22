@@ -79438,3 +79438,28 @@ Unknown until a boot: whether WindowServer still draws the pointer while the
 capability is reported and the dial is off; whether the cursor's TTU registers
 (fetch deadline) need values - pipe 1's, programmed by Apple, are in
 `RBFBCurPipe1`; the 48 MHz reference clock behind CURSOR_DST_OFFSET.
+
+## 3bnd-gk (2026-12-22): write-combined memory is uncached - the OpenCore PAT patch
+
+Found from Minecraft (OpenGL, 2 fps looking far): GPU 9-22 % busy, VRAM not
+full, CPU 4.2 GHz; 94 % of the render thread inside draw calls, ~82 us each
+(tools/mcmove.d). `glrdAMD_RenderVertexArray` copies index data inline, split in
+65535-index (256 KB) pieces. Source reads at 12 GB/s; the same copy INTO the
+command buffer takes 1.2-4.7 ms (lldb, live game).
+
+`tools/wcspeed.m`: a Metal shared buffer writes 64395 MB/s cached,
+**220 MB/s write-combined**.
+
+Cause: XNU makes PAT entry 6 write-combining (osfmk/i386/mtrr.c, pat_init).
+The enabled CPU patch "Algrey / Zormeister | _mtrr_update_action | Fix PAT |
+15.0+" loads 0x00070106 into both halves: PA6 = 07, UC-. So every WC mapping
+macOS asks for is uncached. Shaneee's alternative (disabled) makes all entries
+WB, which drops WC semantics altogether.
+
+Fix (not applied): `sudo tools/efi.sh patwc on` changes one byte so PA6 = 01
+(EDX 0x00010106); `off` undoes it; a copy of the config stays on the ESP.
+Check after boot with `build/out/wcspeed`. Risk to watch: code of ours that
+relied on uncached ordering and lacks a store fence.
+
+Also open: why this GL path inlines indices at all (not reproduced by
+`tools/gldrawperf.m`, 0.1 us/draw; context field +0x308 was nonzero).

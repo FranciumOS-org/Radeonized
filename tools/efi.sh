@@ -13,6 +13,7 @@
 #   sudo tools/efi.sh bootarg add|remove ARG   # e.g. msgbuf=1048576 (bigger kernel log buffer)
 #   sudo tools/efi.sh csr show                 # the SIP mask, decoded
 #   sudo tools/efi.sh csr add|remove BIT...    # e.g. task_for_pid dtrace
+#   sudo tools/efi.sh patwc on|off|status    # the write-combine memory fix (3bnd-gk)
 #   sudo tools/efi.sh defaults    # take our now-redundant tokens out of boot-args (2xw)
 #   sudo tools/efi.sh usbintr0 on|off|status  # the XHCI interrupter-0 patches
 #   sudo tools/efi.sh usbpoke on|off|install  # XHCIPoke.kext (the 10 ms polling fallback)
@@ -26,8 +27,8 @@ set -eu
 
 [ "$(id -u)" = 0 ] || { echo "run with sudo: sudo tools/efi.sh ${1:-status}" >&2; exit 1; }
 cmd="${1:-}"
-case "$cmd" in install|uninstall|on|off|status|restore|sysreport-on|sysreport-off|vbios|bootarg|csr|usbintr0|usbpoke|defaults) ;; *)
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+case "$cmd" in install|uninstall|on|off|status|restore|sysreport-on|sysreport-off|vbios|bootarg|csr|usbintr0|usbpoke|defaults|patwc) ;; *)
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -215,6 +216,19 @@ bootarg)
         edit bootarg "$op" "$arg"
     done
     sync
+    ;;
+patwc)
+    case "${2:-}" in
+    status) python3 -I "$root/tools/patfix.py" "$config" status ;;
+    on|off)
+        backup
+        # A copy on the EFI partition itself, for putting back from another OS
+        # if macOS does not boot.
+        [ "$2" = off ] || cp "$config" "$(dirname "$config")/config.before-patwc.plist"
+        python3 -I "$root/tools/patfix.py" "$config" "$2"
+        sync ;;
+    *) echo "usage: sudo tools/efi.sh patwc on|off|status" >&2; exit 2 ;;
+    esac
     ;;
 csr)
     # The SIP mask the kernel reads at boot. NVRAM -> Delete lists
