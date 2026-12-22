@@ -79234,3 +79234,7 @@ dials ON once the DAL register path, the ring hooks and a sane scheduler exist
 (rb_ih_boot_step; three refusals or 600 ticks give up; a hand-used dial wins).
 The registration redirect now matches the calling thread, not the task: from the
 poll the task is kernel_task. Plugin 96AF7218, not yet run.
+
+Boot of 96AF7218 (2026-12-22): irqboot_armed 1, rc 0, armed after 4 one-second polls,
+ih_mode 6, cut 0, recoveryCount 0, arm_why 0; gapload 1.4 / 2.1 / 4.9 ms under
+login load (polled baseline 28-31). User: "OS feels snappy".
