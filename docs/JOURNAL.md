@@ -79270,3 +79270,11 @@ login load (polled baseline 28-31). User: "OS feels snappy".
 **Panic (boot 795, 16 s, plugin 49C3F585).** `rbgpu_ih_boot_tick` -> `rbgpu_ih_dial_run` -> `AmdInterruptManager::sleepInterrupts`, null deref: the ring's sub-object (+0x20) not built yet. 3bnd-fv's "ready" did not include Apple having started its interrupts. The next boot (796) ran clean, so it is a race. The sentinel did not catch it (`rbgpu-safe`=0, 796 armed).
 
 **Fix.** Wait for two events: `startInterrupts` returned (routed) and the manager's enabled bit (`+0x78` bit 0, `setEnabled` sets it after the ring enable). Both the boot tick and the manual dial (rc 12). hosttest + break-it. Diag `ih_srouted`=1, then `irqboot_mode`=6.
+
+## 3bnd-ga (2026-12-22): XHCIPoke 2 (built, not booted)
+
+**Old panic (5 logs, 12-17..12-20, `publishStatus+0x3a4`).** R13=0xffffffe0, R15=0x20, CR2 = R14 + 4 GB: RTSOFF read all ones (controller powered down), `rtsoff + 0x40` wrapped in 32 bits and passed the length check.
+
+**Live read of the old kext:** every AppleUSBXHCIPCI work loop has exactly one IOFilterInterruptEventSource (`extra 0`), so only the primary-handler poke was doing anything.
+
+**New (`src/xhcipoke`, `make xhcipoke`, UUID 5021DBF6).** Calls `interruptOccurred()` on that source inside the controller's gate, interrupts off; skips power state 0 / vendor 0xffff. Per XNU, `normalInterruptOccurred` of a filter source runs the filter first, so it is a real interrupt's path. No MMIO, no private vector table, no EINT write (the one behaviour dropped: USBSTS.EINT clear). Vtable offsets match the old binary. Install: `sudo tools/efi.sh usbpoke install` (old copy saved in logs/efi-backups). Check: `ioreg -rl -c XHCIPoke` pokes rising, keyboard/mouse/camera normal.

@@ -866,3 +866,19 @@ $(OUT)/RBDisplayStream.app: $(OUT)/dstream tools/dstream-Info.plist | $(OUT)
 	cp tools/dstream-Info.plist $@/Contents/Info.plist
 	codesign --force --sign - --identifier com.rembrandtgpu.displaystream $@
 	@codesign -dv $@ 2>&1 | grep -E 'Identifier|Signature' | sed 's/^/  /'
+
+# XHCIPoke 2: its own kext, nothing to do with the GPU (src/xhcipoke).
+POKE_SRC    := $(PROJ_ROOT)/src/xhcipoke
+POKE_BUNDLE := $(OUT)/XHCIPoke.kext
+.PHONY: xhcipoke
+xhcipoke:
+	@rm -rf $(POKE_BUNDLE); mkdir -p $(BUILD_DIR)/xhcipoke $(POKE_BUNDLE)/Contents/MacOS
+	@$(CXX) $(KEXT_CXXFLAGS) -c $(POKE_SRC)/XHCIPoke.cpp -o $(BUILD_DIR)/xhcipoke/XHCIPoke.o
+	@$(CC) $(KEXT_CFLAGS) -c $(POKE_SRC)/kmod_info.c -o $(BUILD_DIR)/xhcipoke/kmod_info.o
+	@cp $(POKE_SRC)/Info.plist $(POKE_BUNDLE)/Contents/Info.plist
+	@$(CXX) $(ARCH) $(MINOS) -isysroot $(SDK) -nostdlib -Xlinker -kext \
+	    -L$(MKSDK)/Library/x86_64 $(BUILD_DIR)/xhcipoke/*.o -lkmod -o $(POKE_BUNDLE)/Contents/MacOS/XHCIPoke
+	@codesign --force --sign - $(POKE_BUNDLE) 2>/dev/null || true
+	@kmutil libraries -p $(POKE_BUNDLE) > $(BUILD_DIR)/xhcipoke/libraries.txt 2>&1 || \
+	    { cat $(BUILD_DIR)/xhcipoke/libraries.txt; exit 1; }
+	@echo "  KEXT $(POKE_BUNDLE)"

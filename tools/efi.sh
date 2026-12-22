@@ -15,7 +15,7 @@
 #   sudo tools/efi.sh csr add|remove BIT...    # e.g. task_for_pid dtrace
 #   sudo tools/efi.sh defaults    # take our now-redundant tokens out of boot-args (2xw)
 #   sudo tools/efi.sh usbintr0 on|off|status  # the XHCI interrupter-0 patches
-#   sudo tools/efi.sh usbpoke on|off          # XHCIPoke.kext (the 10 ms polling fallback)
+#   sudo tools/efi.sh usbpoke on|off|install  # XHCIPoke.kext (the 10 ms polling fallback)
 #
 # Only a person runs this (see docs/RULES.md). Every change first saves the EFI's
 # config.plist to logs/efi-backups/<time>/; edits go through
@@ -264,7 +264,19 @@ usbpoke)
         sync
         usbedit status
         ;;
-    *) echo "usage: sudo tools/efi.sh usbpoke on|off" >&2; exit 2 ;;
+    install)                                   # replace the kext file only
+        new="$root/build/out/XHCIPoke.kext"
+        [ -d "$new" ] || { echo "run: make xhcipoke" >&2; exit 1; }
+        [ -d "$oc/Kexts/XHCIPoke.kext" ] || { echo "no XHCIPoke.kext in this EFI" >&2; exit 1; }
+        backup
+        cp -RX "$oc/Kexts/XHCIPoke.kext" "$dir/"
+        chown -R "$user" "$dir"
+        rm -rf "$oc/Kexts/XHCIPoke.kext"
+        cp -RX "$new" "$oc/Kexts/"
+        sync
+        dwarfdump --uuid "$oc/Kexts/XHCIPoke.kext/Contents/MacOS/XHCIPoke"
+        ;;
+    *) echo "usage: sudo tools/efi.sh usbpoke on|off|install" >&2; exit 2 ;;
     esac
     ;;
 sysreport-on)
