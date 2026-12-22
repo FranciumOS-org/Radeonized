@@ -79657,3 +79657,10 @@ hardware session fails (-12903), H.264/VP9/AV1 none. `-rbgpuhevc` (board
 default) publishes `IOGVAHEVCEncode/Decode` with no VCN behind it - what 3gva
 warned of. Now opt-in. **Inferred, not proven, to be the cause.** To test: join a
 Discord call and share a FaceTime screen.
+
+## 3bnd-ha (2026-12-22): the Discord call crash is not the driver
+
+Run from a shell, Discord exits 1 with `Intel MKL ERROR: CPU 0 is not supported.`
+as the call starts Krisp noise suppression (`requested=Krisp`): Intel's maths
+library refusing an AMD CPU. 3bnd-gz's HEVC change is not related to this crash.
+**To test:** noise suppression set to Standard or None in Discord.
