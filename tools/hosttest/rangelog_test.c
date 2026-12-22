@@ -125,7 +125,7 @@ int rangelog_tests(void) {
         ck(rb_rangelog_prologue_ok(0) == 0, "prologue: a null pointer is refused");
     }
 
-    /* 10 (3bnd-ej): the lift. Only a 1920x1080 timing with pclk <= 150 MHz and original 0 becomes 1. */
+    /* 10 (3bnd-ej): the lift. Only a 1920x1080 timing with pclk <= 230 MHz and original 0 becomes 1. */
     {
         uint32_t t_1080_50[RB_RANGELOG_TIMING_DW], t_1200[RB_RANGELOG_TIMING_DW];
         uint32_t t_1080_cap[RB_RANGELOG_TIMING_DW], t_1080_over[RB_RANGELOG_TIMING_DW];
@@ -140,10 +140,11 @@ int rangelog_tests(void) {
 
         ck(rb_rangelog_lift(0u, t1080) == 1u, "lift: 1080p60 at 148.5 MHz, original 0, becomes 1");
         ck(rb_rangelog_lift(0u, t_1080_50) == 1u, "lift: 1080p50 at 148.5 MHz, original 0, becomes 1");
-        ck(rb_rangelog_lift(0u, t_1080_cap) == 1u, "lift: 1080p at exactly 150 MHz (inclusive cap) becomes 1");
-        ck(rb_rangelog_lift(0u, t_1080_over) == 0u, "lift: 1080p at 150 MHz + 1 Hz is not lifted");
-        ck(rb_rangelog_lift(0u, t_1080_198) == 0u, "lift: 1080p at 198.5 MHz is not lifted");
-        ck(rb_rangelog_lift(0u, t_1080_228) == 0u, "lift: 1080p at 228 MHz is not lifted");
+        ck(rb_rangelog_lift(0u, t_1080_cap) == 1u, "lift: 1080p at exactly the cap (inclusive) becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_over) == 0u, "lift: 1080p at cap + 1 Hz is not lifted");
+        ck(rb_rangelog_lift(0u, t_1080_198) == 1u, "lift: 1080p 84.9 Hz at 198.5 MHz becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_228) == 1u, "lift: 1080p 99.65 Hz at 228 MHz becomes 1");
+        ck(RB_RANGELOG_LIFT_PCLK_MAX == 230000000ull, "lift: the cap is 230 MHz");
         ck(rb_rangelog_lift(0u, t720) == 0u, "lift: 720p at 74.25 MHz, original 0, is not lifted");
         ck(rb_rangelog_lift(0u, t_1200) == 0u, "lift: 1920x1200 at 154 MHz is not lifted (other size)");
         ck(rb_rangelog_lift(1u, t1080) == 1u, "lift: a result already 1 stays 1");

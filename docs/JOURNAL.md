@@ -78956,3 +78956,7 @@ pipe is tried live by replugging the cable, and a reboot returns to today's stat
 - Currently installed in EFI (running Boot 777): `711C0049-D19C-3DEF-80BC-773559D33556`.
 - Newly built `build/out/RembrandtGPU.kext` (has `3bnd-fi` defaults, NOT installed yet): `E12DF041-D3AE-3190-9B44-95BE3D59F075`.
 - `env -u DYLD_INSERT_LIBRARIES make plugin` (includes `hosttest`): passed (`board_test`, `extflip: ok`, `pipetry: ok`, `hosttest: all passed`; 45 pre-existing warnings, 0 new); `plutil -lint` `OK`; `nm -u`: `OwnUndef_hits=0`; `kmutil libraries -p`: `kmutil_rc=0`.
+
+## 3bnd-fj (2026-12-21): the 60 Hz cap is the 150 MHz lift; raised to 230 MHz (built, hosttested, NOT loaded)
+
+RBRangeLog, live on plugin E12DF041: `validateTimingRange` gets range max pclk 100 MHz x n (n = 1) and fails every 1920x1080 offer. The 3bnd-ej lift only covered <= 150 MHz, so 198.5 MHz (84.9 Hz) and 228 MHz (99.65 Hz) stayed refused. `RB_RANGELOG_LIFT_PCLK_MAX` is now 230 MHz. Link headroom: DP 2 lanes HBR2 = 8.64 Gbps; 228 MHz at 30 bpp = 6.84 Gbps. The adapter's DPCD TMDS limit is 340 MHz. Not measured: a picture above 60 Hz. Plugin 37260AA1.
