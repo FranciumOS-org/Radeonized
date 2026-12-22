@@ -79567,3 +79567,13 @@ through IOAccelResourceCreate; only one pool there asks for 0x400 itself.
 `ibwb_ok` 193, cursor on without a command, `curnow_on` 1. Speedometer and
 Geekbench ran with no freeze and no gpuRestart report (short run; the earlier
 rate was about five resets an hour).
+
+## 3bnd-gt (2026-12-22): the speed fix in the plugin (built, not booted)
+
+`efi.sh patwc` needs each user to edit config.plist. The plugin now changes the
+same byte in the running kernel (inside `mtrr_update_action`, found within 0x400
+of `_mtrr_update_all_cpus`) and runs XNU's `pat_init` on all CPUs through
+`mp_rendezvous_no_intrs`. `pat_init` sets PA6 = WC only when it is not already,
+and is also what XNU runs on wake and AP start. Darwin 25 only, and only with
+`-rbgpuibwb`. **To test:** `efi.sh patwc off`, reboot, expect `pat_state` 1,
+`pat_before` 7, `pat_after` 1, `wcspeed` ~40000 MB/s, and again after sleep.

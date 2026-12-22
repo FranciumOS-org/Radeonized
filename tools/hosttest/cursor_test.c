@@ -4,6 +4,7 @@
 #include "../../src/common/rb_cursor.h"
 
 #include "rb_ibwb.h"
+#include "rb_patwc.h"
 static int fails;
 static void ck(int cond, const char *what) {
     if (!cond) { printf("FAIL cursor: %s\n", what); fails++; }
@@ -66,6 +67,23 @@ int cursor_tests(void) {
         for (uint32_t i = 0; i < RB_IBWB_LEN; i++) diff += rb_ibwb_find[i] != rb_ibwb_repl[i];
         ck(diff == 1 && rb_ibwb_find[RB_IBWB_BYTE] == 0x04 && rb_ibwb_repl[RB_IBWB_BYTE] == 0,
            "the command-buffer patch changes only the write-combine byte");
+    }
+    {
+        /* the patch as OpenCore writes it, with its prefix and wrmsr */
+        uint8_t a[24] = { 0x89, 0xc0, 0xb8, 0x06, 0x01, 0x07, 0x00, 0xba, 0x06, 0x01, 0x07, 0x00,
+                          0x0f, 0x30, 0x90, 0x90 };
+        uint32_t off = 99;
+        ck(rb_patwc_find(a, sizeof(a), &off) == RB_PATWC_BROKEN && off == 2 &&
+           a[off + RB_PATWC_BYTE] == 0x07, "the Algrey PAT patch is found at its PA6 byte");
+        a[2 + RB_PATWC_BYTE] = 0x01;
+        ck(rb_patwc_find(a, sizeof(a), &off) == RB_PATWC_FIXED, "a fixed config is left alone");
+        a[2 + RB_PATWC_BYTE] = 0x06;
+        ck(rb_patwc_find(a, sizeof(a), &off) == RB_PATWC_NONE, "another PAT patch is left alone");
+        a[2 + RB_PATWC_BYTE] = 0x07;
+        ck(rb_patwc_find(a, 11, &off) == RB_PATWC_NONE, "no match runs past the end");
+        uint8_t two[32];
+        for (int i = 0; i < 16; i++) two[i] = two[16 + i] = a[i];
+        ck(rb_patwc_find(two, sizeof(two), &off) == RB_PATWC_NONE, "two matches are ambiguous");
     }
     ck(rb_cursor_vram_off(0x7E9000) == 0x800000, "1080p: 8 MB, under the moved DMCUB region");
     ck(rb_cursor_vram_off(1366 * 768 * 4) == 0x800000, "smaller screens: still 8 MB");

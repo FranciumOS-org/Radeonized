@@ -53,6 +53,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_p1blank.h"  /* 3bnd-fy: -rbgpup1blank */
 #include "rb_cursor.h"   /* 3bnd-gn: the DAL cursor address */
 #include "rb_ibwb.h"     /* 3bnd-gs: cached command buffers */
+#include "rb_patwc.h"    /* 3bnd-gt: write-combining */
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
@@ -8251,6 +8252,58 @@ static void wrap_rbMtlkTaskSetMainThreadQos(task_t task, thread_t main_thread) {
         FunctionCast(wrap_rbMtlkTaskSetMainThreadQos, g_mtlkOrgQos)(task, main_thread);
     }
     rbgpu_mtlk_on_exec(task);
+}
+
+/* 3bnd-gt (src/common/rb_patwc.h). Once, after all CPUs are up. Only with the
+ * cached-command-buffer fix armed and on its OS: write-combined command buffers
+ * are what hung the GPU (3bnd-go/gs). Off: -rbgpunopatwc.
+ * diag pat_state: 1 applied, 2 config already fixed, 3 no such patch here,
+ * 4 symbol missing, 5 write refused, 6 not armed or other OS. */
+static bool g_patwcDone = false;
+static uint32_t rbgpu_pat_pa6(void) {
+    uint32_t lo = 0, hi = 0;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x277u));
+    return (hi >> 16) & 0xffu;      /* 1 = write-combining, 7 = UC- */
+}
+static void rbgpu_patwc(KernelPatcher &patcher) {
+    if (g_patwcDone)
+        return;
+    g_patwcDone = true;
+    if (!rbgpu_arg("-rbgpupatwc") || !rbgpu_arg("-rbgpuibwb") ||
+        getKernelVersion() != RB_IBWB_DARWIN) {
+        rbgpu_diag_set_num("pat_state", 6);
+        return;
+    }
+    mach_vm_address_t all = patcher.solveSymbol(KernelPatcher::KernelID, "_mtrr_update_all_cpus");
+    mach_vm_address_t init = patcher.solveSymbol(KernelPatcher::KernelID, "_pat_init");
+    mach_vm_address_t rdv = patcher.solveSymbol(KernelPatcher::KernelID, "_mp_rendezvous_no_intrs");
+    patcher.clearError();
+    if (!all || !init || !rdv) {
+        rbgpu_diag_set_num("pat_state", 4);
+        return;
+    }
+    rbgpu_diag_set_num("pat_before", rbgpu_pat_pa6());
+    uint8_t *text = reinterpret_cast<uint8_t *>(all);
+    uint32_t off = 0;
+    const int kind = rb_patwc_find(text, RB_PATWC_SPAN, &off);
+    if (kind != RB_PATWC_BROKEN) {
+        rbgpu_diag_set_num("pat_state", kind == RB_PATWC_FIXED ? 2 : 3);
+        return;
+    }
+    /* The patched action first, so every later run of it (wake, MTRR changes)
+     * writes write-combining too. */
+    if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) != KERN_SUCCESS) {
+        rbgpu_diag_set_num("pat_state", 5);
+        return;
+    }
+    text[off + RB_PATWC_BYTE] = 0x01;
+    MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+    /* Then XNU's own routine, on all CPUs together, interrupts off. */
+    reinterpret_cast<void (*)(void (*)(void *), void *)>(rdv)(
+        reinterpret_cast<void (*)(void *)>(init), nullptr);
+    rbgpu_diag_set_num("pat_after", rbgpu_pat_pa6());
+    rbgpu_diag_set_num("pat_state", 1);
+    rbgpu_log("3bnd-gt: write-combining restored (PAT entry 6)");
 }
 
 static void rbgpu_mtlk_install(KernelPatcher &patcher) {
@@ -19995,6 +20048,7 @@ void RGPU::init() {
     // by the first process that needs it. processKext also calls this, as a
     // guarded fallback; whichever runs first wins.
     lilu.onPatcherLoad([](void *, KernelPatcher &patcher) {
+        rbgpu_patwc(patcher);       // 3bnd-gt
         rbgpu_mtlk_install(patcher);
         // 3vb-c: solve getACPITableData here, because the peer needs it at
         // ~740 ms and processKext does not fire until a matching kext loads.

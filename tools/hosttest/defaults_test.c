@@ -47,13 +47,13 @@ int defaults_tests(void)
     /* 3bnd-ed: 3bnd-eb's -rbgpufbsleep left this table (unmeasured PM
      * registration, 4579e77), so the table is boot 231's tokens plus the
      * brightness, power-gate, mode, native, retire and gpuname tokens below. */
-    CHECK(RB_DEFAULT_ON_COUNT == 57,
+    CHECK(RB_DEFAULT_ON_COUNT == 58,
           "the table holds boot 231's 45 tokens, 2y2's three brightness "
           "tokens, 2z4's -rbgpunopg, 2CA's -rbgpufbgpuname, 2CE's "
           "-rbgpumtlname, 3rgr-f's -rbgpufbmodes, 3ret's "
           "-rbgpuretirevbl and 3bnd-dq's -rbgpufbnative (3bnd-eb's "
           "-rbgpufbsleep was removed in 3bnd-ed), and 3bnd-gr's "
-          "-rbgpufbcursor and 3bnd-gs's -rbgpuibwb");
+          "-rbgpufbcursor 3bnd-gs's -rbgpuibwb and 3bnd-gt's -rbgpupatwc");
     /* 3bnd-ed: -rbgpufbsleep is OPT-IN everywhere now. Named = on, no default,
      * and its negative token is still derived for any future default. */
     CHECK(rb_default_on("-rbgpufbsleep") == 0 &&

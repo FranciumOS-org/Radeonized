@@ -90,6 +90,8 @@ static const char *const rb_default_on_tokens[] = {
     /* 3bnd-gs: Metal command buffers in cached memory - the fix for GPU hangs
      * with write-combine working (off: -rbgpunoibwb). */
     "-rbgpuibwb",
+    /* 3bnd-gt: write-combining on AMD without a config edit (off: -rbgpunopatwc) */
+    "-rbgpupatwc",
     /* 3gl-d: the OpenGL swizzle cave. Default-on for the same reason the
      * Metal one is: without it every OpenGL client on this machine renders
      * the `_X` swizzle defect - eaten glyphs and scrambled images - while

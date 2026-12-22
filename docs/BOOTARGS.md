@@ -99,3 +99,8 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
   pools in cached memory instead of write-combined (one byte, per app, when it
   opens the GPU). Check: `build/out/ibwhere` reads its command buffer at
   GB/s, not ~140 MB/s.
+
+- `-rbgpupatwc` (3bnd-gt; a default, off: `-rbgpunopatwc`): restores
+  write-combining on AMD installs whose "Fix PAT" CPU patch makes it uncached,
+  without editing config.plist. diag `pat_state` 1 applied, 2 config already
+  fixed, 3 no such patch, 4 symbol, 5 write refused, 6 off/other OS.
