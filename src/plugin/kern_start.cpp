@@ -16,6 +16,7 @@
  * RembrandtGPUPeer.cpp. Declared here because the board tokens are read
  * from the first function below that uses them. */
 bool        rbgpu_arg(const char *tok);
+bool        rbgpu_board_ok(void);   /* 3bnd-gx: the FA507NU itself */
 const char *rbgpu_board_value(const char *name);
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -54,6 +55,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_cursor.h"   /* 3bnd-gn: the DAL cursor address */
 #include "rb_ibwb.h"     /* 3bnd-gs: cached command buffers */
 #include "rb_patwc.h"    /* 3bnd-gt: write-combining */
+#include "rb_portpick.h" /* 3bnd-gx: which port the monitor is on */
 #include "rb_dmubfilter.h" /* 3bnd-p: -rbgpudmubwin, the INBOX1 command filter and its class mask */
 #include "rb_dig2.h"      /* 3bnd-r: -rbgpudaldig2, DIG2/DP2 allowlist and its readouts */
 #include "rb_digen.h"     /* 3bnd-y: -rbgpudaldig2 DIG2 enable at a trigger write */
@@ -10257,8 +10259,16 @@ static bool     g_dal_dmub    = false;     // -rbgpudaldmub
 static bool     g_dal_dig2    = false;     // -rbgpudaldig2
 static bool     g_dal_hpd     = false;     // -rbgpuhpd (3bnd-gu)
 static uint32_t g_hpd_acks    = 0;         // 3bnd-gw
+/* 3bnd-gx: the external port. 0 = this board's (2), 1..4 = picked, 7 = none:
+ * nothing is written to any port. None until rbgpu_port_latch() has run, which
+ * the peer does as it publishes the VBIOS, before Apple's display code starts. */
+#define RB_PORT_NONE 7u
+static uint32_t g_port = RB_PORT_NONE;
+static inline uint32_t rbgpu_pm(uint32_t dw) { return rb_portmap(dw, g_port ? g_port : 2u); }
 static inline uint32_t rbgpu_dig2_flags(void) {
-    return !g_dal_dig2 ? 0u : (g_dal_hpd ? 3u : 1u);
+    if (!g_dal_dig2 || g_port == RB_PORT_NONE)
+        return 0u;
+    return RB_DAW_DIG2_ROUTE | (g_dal_hpd ? RB_DAW_DIG2_HPD : 0u) | RB_DAW_DIG2_PORT(g_port);
 }
 static rb_dig2_t g_dig2       = {};        // readouts (RBDIG2Pass, RBDIG2Drop)
 // 3bnd-t: -rbgpudalpipe. Extends the DIG2/DP2 route with the display pipe 1..3
@@ -10900,6 +10910,49 @@ static void rbgpu_dmub_note_self(void *self);
  * not audited for MM_INDEX use; that is the residual gap. */
 bool rbgpu_publish_blob(const char *key, const void *bytes, uint32_t len);   /* RembrandtGPUPeer.cpp */
 static rb_dmubf_t      g_dmubf;
+
+/* 3bnd-gx: choose the external port. Called once by the peer, after the VBIOS is
+ * published. `mmio` is BAR5, read only: HPDn status (bit 1 sense) and control
+ * (bit 28 enable). This board keeps port 2 unless rbgpuport= names another; any
+ * other needs -rbgpuextdisp and a single monitor, else no port is written.
+ * diag port_pick_rc is rb_portpick's refusal (0 = ok), port_used 7 = none.
+ * -rbgpunoport: never pick (this board stays on 2, others get none). */
+void rbgpu_port_latch(const uint8_t *bios, uint32_t len,
+                      const volatile uint8_t *mmio, uint64_t mmioLen) {
+    uint32_t sense = 0, enabled = 0;
+    if (mmio != nullptr && mmioLen >= 0x53f8u * 4u) {
+        for (uint32_t i = 0; i < 5u; i++) {
+            const uint32_t st = *reinterpret_cast<const volatile uint32_t *>(mmio + (0x53d4u + 8u * i) * 4u);
+            const uint32_t ct = *reinterpret_cast<const volatile uint32_t *>(mmio + (0x53d6u + 8u * i) * 4u);
+            if (st != 0xffffffffu && (st & 2u)) sense |= 1u << i;
+            if (ct != 0xffffffffu && (ct & 0x10000000u)) enabled |= 1u << i;
+        }
+    }
+    int forced = -1;
+    if (PE_parse_boot_argn("rbgpuport", &forced, sizeof(forced)) == false)
+        forced = -1;
+    rb_portpick_t out = {};
+    const uint32_t rc = bios ? rb_portpick(bios, len, sense, enabled, forced, &out)
+                             : RB_PORTPICK_E_ARG;
+    const bool board = rbgpu_board_ok();
+    if (board && (forced < 0 || checkKernelArgument("-rbgpunoport")))
+        g_port = 0;                                     /* as before */
+    /* rb_portmap() moves DIG, AUX and HPD together: refuse a board that wires
+     * the port's AUX or HPD to another number. */
+    else if (rc == RB_PORTPICK_OK && out.aux == out.port && out.hpd == out.port &&
+             !checkKernelArgument("-rbgpunoport") &&
+             (board || checkKernelArgument("-rbgpuextdisp")))
+        g_port = out.port == 2u ? 0u : out.port;
+    else
+        g_port = board ? 0u : RB_PORT_NONE;
+    g_dmubf.port = g_port;
+    rbgpu_diag_set_num("port_hpd_sense", sense);
+    rbgpu_diag_set_num("port_hpd_en", enabled);
+    rbgpu_diag_set_num("port_pick_rc", rc);
+    if (rc == RB_PORTPICK_OK)
+        rbgpu_diag_set_num("port_pick", out.port);
+    rbgpu_diag_set_num("port_used", g_port ? g_port : 2u);
+}
 static IOSimpleLock   *g_mmidx_lock = nullptr;
 static uint32_t        g_dmubf_code = 0xffffffffu;   /* UNREAD until a walk runs */
 static uint32_t rbgpu_dmubf_wptr(uint32_t val);   /* defined below, after the DAL self */
@@ -11012,7 +11065,7 @@ static void rbgpu_digen_trigger(void *self, uint32_t dw, uint32_t enc) {
         return;
     if (!rb_digen_target_ok(RB_DIGEN_BE_EN_DW))     /* DIG2 only, pinned in hosttest */
         return;
-    const uint32_t arg = rb_dmub_arg(RB_DIGEN_BE_EN_DW, enc);
+    const uint32_t arg = rb_dmub_arg(rbgpu_pm(RB_DIGEN_BE_EN_DW), enc);
     if (arg == RB_DMUB_ARG_BAD)
         return;
     const uint32_t ms  = rbgpu_uptime_ms32();
@@ -11074,7 +11127,7 @@ static void rbgpu_digfe_trigger(void *self, uint32_t dw, uint32_t enc) {
     g_digfe.last_ms   = ms;
 
     // SYMCLKC_CLOCK_ENABLE (0x162): FE clock on, FE source DIG2 (Linux 0x221).
-    const uint32_t argS = rb_dmub_arg(RB_DIGFE_SYMCLKC_DW, enc);
+    const uint32_t argS = rb_dmub_arg(rbgpu_pm(RB_DIGFE_SYMCLKC_DW), enc);
     if (argS != RB_DMUB_ARG_BAD && rb_digfe_target_ok(RB_DIGFE_SYMCLKC_DW)) {
         const uint32_t curS  = orig_dal_hwr_2pj(self, argS);            /* read, original path */
         const uint32_t wantS = rb_digfe_symclk_value(curS);
@@ -11091,7 +11144,7 @@ static void rbgpu_digfe_trigger(void *self, uint32_t dw, uint32_t enc) {
     }
 
     // DIG2_DIG_BE_CNTL (0x5770): add DIG2 to DIG_FE_SOURCE_SELECT (bit 10).
-    const uint32_t argB = rb_dmub_arg(RB_DIGFE_BE_CNTL_DW, enc);
+    const uint32_t argB = rb_dmub_arg(rbgpu_pm(RB_DIGFE_BE_CNTL_DW), enc);
     if (argB != RB_DMUB_ARG_BAD && rb_digfe_target_ok(RB_DIGFE_BE_CNTL_DW)) {
         const uint32_t curB  = orig_dal_hwr_2pj(self, argB);
         const uint32_t wantB = rb_digfe_be_value(curB);
@@ -11137,7 +11190,7 @@ static void rbgpu_tps3_write_feed(uint32_t reg, uint32_t val) {
     if (g_dal_enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
         return;
     const uint32_t dw = (g_dal_enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
-    rb_tps3_write(&g_tps3, dw, RB_AUX2_OP_WRITE, val);
+    rb_tps3_write(&g_tps3, rbgpu_pm(dw), RB_AUX2_OP_WRITE, val);
     rbgpu_tps3_publish_if_due();
 }
 
@@ -11150,7 +11203,7 @@ static uint32_t rbgpu_tps3_out(uint32_t reg, uint32_t wire, uint32_t out) {
         return out;
     const uint32_t dw = (g_dal_enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
     const uint32_t appliedBefore = g_tps3.applied;
-    const uint32_t mod = rb_tps3_read(&g_tps3, dw, RB_AUX2_OP_READ, wire);
+    const uint32_t mod = rb_tps3_read(&g_tps3, rbgpu_pm(dw), RB_AUX2_OP_READ, wire);
     if (g_tps3.applied != appliedBefore && g_tps3.applied <= 16u)
         rbgpu_log("3bnd-aa: TPS4 bit hidden at %#x: wire %#x, returned %#x",
                   g_tps3.last_addr, wire, out & ~(wire ^ mod));
@@ -11198,7 +11251,7 @@ static uint32_t rbgpu_novsc_sub(uint32_t reg, uint32_t val) {
         return val;
     const uint32_t hitsBefore = g_novsc.hits;
     const uint32_t out = rb_novsc_write(&g_novsc,
-                                        rb_novsc_dword(reg, g_dal_enc == RB_DCN_ENC_BYTE),
+                                        rbgpu_pm(rb_novsc_dword(reg, g_dal_enc == RB_DCN_ENC_BYTE)),
                                         val);
     if (g_novsc.hits != hitsBefore || g_novsc.seen <= 16u || (g_novsc.seen & 255u) == 0u)
         rbgpu_novsc_publish();
@@ -11384,7 +11437,7 @@ bool rbgpu_curnow_dial(uint32_t v) {                 /* RBGPUCurNow */
 static uint32_t rbgpu_p1blank(uint32_t use, uint32_t val, int passed) {
     /* 3bnd-gw: acknowledge HPD2 as Apple enables it. */
     if (g_dal_hpd && passed && g_dal_enc != RB_DCN_ENC_NONE) {
-        const uint32_t ack = rb_daw_hpd_ack(rb_dmubwlog_dw(use, g_dal_enc), val);
+        const uint32_t ack = rb_daw_hpd_ack(rbgpu_pm(rb_dmubwlog_dw(use, g_dal_enc)), val);
         if (ack != val) {
             rbgpu_diag_set_num("hpd_acks", ++g_hpd_acks);
             return ack;
@@ -11562,10 +11615,10 @@ static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
     const uint32_t bval = rbgpu_p1blank(use, val, h1ok);  /* 3bnd-fy */
     if (h1ok) {
         int ix = -1;
-        if (g_digfe_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
-            rbgpu_digfe_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-ae */
-        if (g_digen_on && g_dal_dig2 && rb_digen_is_trigger(rb_digen_dw(use, g_dal_enc)))
-            rbgpu_digen_trigger(self, rb_digen_dw(use, g_dal_enc), g_dal_enc);  /* 3bnd-y */
+        if (g_digfe_on && g_dal_dig2 && g_port != RB_PORT_NONE && rb_digen_is_trigger(rbgpu_pm(rb_digen_dw(use, g_dal_enc))))
+            rbgpu_digfe_trigger(self, rbgpu_pm(rb_digen_dw(use, g_dal_enc)), g_dal_enc);  /* 3bnd-ae */
+        if (g_digen_on && g_dal_dig2 && g_port != RB_PORT_NONE && rb_digen_is_trigger(rbgpu_pm(rb_digen_dw(use, g_dal_enc))))
+            rbgpu_digen_trigger(self, rbgpu_pm(rb_digen_dw(use, g_dal_enc)), g_dal_enc);  /* 3bnd-y */
         const uint32_t v2 = rbgpu_dmubw_pre(use, rbgpu_novsc_sub(use, rbgpu_dprefclk_sub(use, rbgpu_fields_wr_hook(use, bval))), g_dal_enc, &ix);  /* 3bnd-o, 3bnd-bo, 3bnd-bp, 3bnd-bs */
         orig_dal_w2_2ph(self, use, v2);
         rbgpu_dmubw_post(ix);                                               /* 3bnd-o */
@@ -14373,7 +14426,7 @@ static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t v
         return;
     if (enc == RB_DCN_ENC_BYTE && (reg & 3u) != 0u)
         return;
-    const uint32_t dw = (enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg;
+    const uint32_t dw = rbgpu_pm((enc == RB_DCN_ENC_BYTE) ? (reg >> 2) : reg);
     if (dw < RB_TRAIN_AUX_LO || dw > RB_TRAIN_AUX_HI)
         return;
     if (self != nullptr && rb_vhs_self_ok(reinterpret_cast<uint64_t>(self)))
@@ -17521,10 +17574,10 @@ static struct rb_dps_st g_dps;
 static uint32_t g_dps_rd_pf = 0u, g_dps_rd_col = 0u, g_dps_rd_misc = 0u, g_dps_rd_vid = 0u;
 
 static uint32_t rbgpu_dps_read(void) {
-    g_dps_rd_pf   = rbgpu_p1_rd(RB_DPS_PIXFMT_DW);
-    g_dps_rd_col  = rbgpu_p1_rd(RB_DPS_COLOR_DW);
-    g_dps_rd_misc = rbgpu_p1_rd(RB_DPS_MISC_DW);
-    g_dps_rd_vid  = rbgpu_p1_rd(RB_DPS_VID_DW);
+    g_dps_rd_pf   = rbgpu_p1_rd(rbgpu_pm(RB_DPS_PIXFMT_DW));
+    g_dps_rd_col  = rbgpu_p1_rd(rbgpu_pm(RB_DPS_COLOR_DW));
+    g_dps_rd_misc = rbgpu_p1_rd(rbgpu_pm(RB_DPS_MISC_DW));
+    g_dps_rd_vid  = rbgpu_p1_rd(rbgpu_pm(RB_DPS_VID_DW));
     return rb_dps_mask(g_dps_rd_pf, g_dps_rd_col, g_dps_rd_misc);
 }
 
@@ -17555,7 +17608,7 @@ static void rbgpu_dps_step(void) {
     }
     g_dps.calls++;
     pre = rbgpu_dps_read();
-    act = rb_dps_decide(&g_dps, pre, g_dps_disarm);
+    act = rb_dps_decide(&g_dps, pre, g_dps_disarm || g_port == RB_PORT_NONE);
     if (act == RB_DPS_RUN) {
         n = rb_dps_plan(plan, RB_DPS_PLAN_MAX);
         for (i = 0u; i < n && ok; i++) {
@@ -17568,7 +17621,7 @@ static void rbgpu_dps_step(void) {
                 ok = 0u;
                 break;
             }
-            orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(plan[i].dw, g_dal_enc), plan[i].val);
+            orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(rbgpu_pm(plan[i].dw), g_dal_enc), plan[i].val);
             g_dps.writes++;
         }
         after = ok ? rbgpu_dps_read() : RB_DPS_M_ABORT;
@@ -17642,7 +17695,7 @@ void rbgpu_pipe1_refresh(void) {
     g_p1_mask = 0u;
     if (why == RB_P1_OK && (g_pipe1_stage == 1u || g_pipe1_stage == 2u)) {
         rbgpu_p1_snap(&g_p1_now);
-        g_p1_dig2 = rbgpu_p1_rd(0x57ccu);
+        g_p1_dig2 = rbgpu_p1_rd(rbgpu_pm(0x57ccu));
         g_p1_mask = rb_pipe1_part_lost(&g_p1_base, &g_p1_now);
         switch (rb_pipe1_part_action(g_p1_mask, g_p1_part)) {
         case 1u: g_pipe1_stage = 0u; g_pipe1_force = 1u; g_p1_part++; break;

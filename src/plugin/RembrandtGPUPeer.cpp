@@ -1271,6 +1271,19 @@ bool RembrandtGPUPeer::start(IOService *provider) {
         }
     }
 
+    /* 3bnd-gx: pick the external port while nothing has written to one yet. */
+    {
+        extern void rbgpu_port_latch(const uint8_t *bios, uint32_t len,
+                                     const volatile uint8_t *mmio, uint64_t mmioLen);
+        OSData *rom = OSDynamicCast(OSData, pciDevice->getProperty("ATY,bin_image"));
+        IOMemoryMap *bar5 = pciDevice->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress5);
+        rbgpu_port_latch(rom ? static_cast<const uint8_t *>(rom->getBytesNoCopy()) : nullptr,
+                         rom ? rom->getLength() : 0,
+                         bar5 ? reinterpret_cast<const volatile uint8_t *>(bar5->getVirtualAddress()) : nullptr,
+                         bar5 ? bar5->getLength() : 0);
+        OSSafeReleaseNULL(bar5);
+    }
+
     /* 3fxc: RBGPULoad and LoadHWServices go out immediately again.
      *
      * 3fxb withheld them until our HWLibs patches landed and boot 541 proved
@@ -3475,7 +3488,8 @@ bool rbgpu_board_ok(void) {
 
 // The value default for `rbgpudalenc=` on this board (NULL elsewhere).
 const char *rbgpu_board_value(const char *name) {
-    return rb_board_value_default(name, rbgpu_board_ok_from(name) ? 1 : 0,
+    return rb_board_value_default(name, rbgpu_board_ok_from(name) ||
+                                        checkKernelArgument("-rbgpuextdisp") ? 1 : 0,
                                   rbgpu_stock() ? 1 : 0,
                                   checkKernelArgument(RB_BOARD_MASTER_OFF) ? 1 : 0);
 }
@@ -3486,7 +3500,10 @@ bool rbgpu_arg(const char *tok) {
         // the board default applies; otherwise the token is opt-in, as before.
         char boff[64];
         const bool derived = rb_off_token(tok, boff, sizeof(boff)) != 0;
-        return rb_board_effective(tok, rbgpu_board_ok_from(tok) ? 1 : 0,
+        /* 3bnd-gx: -rbgpuextdisp asks for the same set on another Rembrandt
+         * board; which port it may then write is rbgpu_port_latch()'s call. */
+        return rb_board_effective(tok, rbgpu_board_ok_from(tok) ||
+                                       checkKernelArgument("-rbgpuextdisp") ? 1 : 0,
                                   rbgpu_stock() ? 1 : 0,
                                   checkKernelArgument(RB_BOARD_MASTER_OFF) ? 1 : 0,
                                   RBGPU_HAVE_DMCUB,

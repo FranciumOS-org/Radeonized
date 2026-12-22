@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "rb_dcn_addr.h"
 #include "rb_dig2_allow.h"   /* 3bnd-r: DIG2 / DP2 allowlist */
+#include "rb_portmap.h"
 #include "rb_pipe_allow.h"   /* 3bnd-t: display pipes 1..3 allowlist */
 
 /* Always-on write safety wall reason codes. */
@@ -353,6 +354,16 @@ static inline uint32_t rb_daw_dig2_verdict(uint32_t dest, int allow, int moved,
 #define RB_DAW_DIG2_ROUTE  1u
 #define RB_DAW_DIG2_HPD    2u
 #define RB_DAW_HPD2_INT    0x53e5u
+/* 3bnd-gx: bits 4..6 of the flags name the external port (0 = 2, this board's).
+ * A register is looked up as the port-2 one it corresponds to (rb_portmap), so
+ * the allowlists below serve any port; the walls still see the real address. */
+#define RB_DAW_DIG2_PORT(p)    ((uint32_t)(p) << 4)
+#define RB_DAW_DIG2_PORT_MASK  0x70u
+static inline uint32_t rb_daw_port_of(uint32_t flags)
+{
+    const uint32_t p = (flags & RB_DAW_DIG2_PORT_MASK) >> 4;
+    return p == 0u ? RB_PORT_DEFAULT : p;
+}
 /* 3bnd-gw: bit 0 acknowledges, bit 16 enables. The status is latched from boot
  * and Apple's driver enables without acknowledging, so no interrupt follows.
  * Linux acknowledges when it arms the pin; so does this. */
@@ -386,9 +397,12 @@ static inline uint32_t rb_daw_dig2_route_ext(uint32_t arg, uint32_t enc, uint32_
             return RB_DAW_DEC_DROP;
         dest = dw;
     }
-    allow = rb_dig2_allowed(dest) ||
-            ((pass_pipe & 1u) != 0u && rb_pipe_allowed(dest)) ||
-            ((pass_pipe & RB_DAW_DIG2_HPD) != 0u && dest == RB_DAW_HPD2_INT) ? 1 : 0;
+    {
+        const uint32_t as2 = rb_portmap(dest, rb_daw_port_of(pass_pipe));
+        allow = rb_dig2_allowed(as2) ||
+                ((pass_pipe & 1u) != 0u && rb_pipe_allowed(as2)) ||
+                ((pass_pipe & RB_DAW_DIG2_HPD) != 0u && as2 == RB_DAW_HPD2_INT) ? 1 : 0;
+    }
     return rb_daw_dig2_verdict(dest, allow, moved, wall_reason);
 }
 
@@ -473,10 +487,10 @@ static inline uint32_t rb_daw_decide_ext(uint32_t arg, uint32_t enc,
     }
 
     if (pass_all == 0u) {
-        if (pass_aux2 != 0u && rb_daw_is_aux2(dw))
+        if (pass_aux2 != 0u && rb_daw_is_aux2(rb_portmap(dw, rb_daw_port_of(pass_dig2))))
             return RB_DAW_DEC_PASS;
         if (pass_dig2 != 0u)
-            return rb_daw_dig2_route_ext(arg, enc, dw, remap, pipe | (pass_dig2 & RB_DAW_DIG2_HPD),
+            return rb_daw_dig2_route_ext(arg, enc, dw, remap, pipe | (pass_dig2 & (RB_DAW_DIG2_HPD | RB_DAW_DIG2_PORT_MASK)),
                                          out, wall_reason);
         return RB_DAW_DEC_DROP;
     }

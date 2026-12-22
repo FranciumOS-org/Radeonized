@@ -79627,3 +79627,15 @@ S0ix. The panel going dark is `-rbgpufbsleep` (3bnd-eb, opt-in, never booted).
 Versions 2.0.0, notes `docs/RELEASE-v2.0.md`. RELEASE build: plugin AD9D6BC2,
 fb B4637B46, not yet booted. `fbinstall.sh` takes `RBGPU_FBKEXT`. Booted test and
 zip/DMG pending; nothing published.
+
+## 3bnd-gx (2026-12-22): the external port is a parameter (built, not booted)
+
+`rb_portpick.h` reads the VBIOS object table and HPD; `rb_portmap.h` swaps
+instance 2 with the picked one (generated table: DIG, DP, AUX, HPD, DDC,
+SYMCLK), so the existing allowlists, DIG2 repairs, AUX observers, stream restart
+and DMCUB filter follow it. Latched by the peer after the VBIOS, before DAL;
+until then, and on a refusal on another board, no port is written. FA507NU stays
+on 2 whatever the picker says. **Only port 2 is testable here**; 1, 3, 4 are
+host-checked only. **To test:** `port_pick_rc` 0, `port_pick` 2, external as
+before. The fbkext's dormant DIG2/HPD2 experiments still assume port 2.
+RELEASE build with port choice: plugin 74C7603A, fb EF2B7AEA (not booted).

@@ -317,6 +317,23 @@ static void hpd_tests(void) {
         if (a != b) { ck(0, "the HPD bit opens no other register (HPD0 is the panel's)"); return; }
     }
     ck(1, "the HPD bit opens no other register (HPD0 is the panel's)");
+    /* 3bnd-gx: the same registers follow the picked port. */
+    for (uint32_t p = 1u; p <= 4u; p++) {
+        uint32_t bad = 0;
+        for (uint32_t dw = 0x100u; dw < 0x6400u; dw++) {
+            const uint32_t f2 = RB_DAW_DIG2_ROUTE | RB_DAW_DIG2_HPD;
+            const uint32_t a = rb_daw_decide_ext(dw, RB_DCN_ENC_DWORD, 0u, 1u, 1u, f2, 1u, 0u, &out, &wr);
+            const uint32_t b = rb_daw_decide_ext(rb_portmap(dw, p), RB_DCN_ENC_DWORD, 0u, 1u, 1u,
+                                                 f2 | RB_DAW_DIG2_PORT(p), 1u, 0u, &out, &wr);
+            if (a != b) bad++;
+            if (rb_daw_wall_reason(dw) == RB_DAW_WALL_PANEL && b == RB_DAW_DEC_PASS) bad++;
+            if (rb_portmap(rb_portmap(dw, p), p) != dw) bad++;
+        }
+        ck(bad == 0u, "what passes on port 2 passes on the picked port, and never the panel's");
+    }
+    ck(rb_portmap(0x53e5u, 1u) == 0x53ddu && rb_portmap(0x5770u, 3u) == 0x5870u &&
+       rb_portmap(0x0162u, 4u) == 0x0164u && rb_portmap(0x5540u, 3u) == 0x5540u,
+       "port registers move together; DIG0 never moves");
     ck(rb_daw_hpd_ack(0x53e5u, 0x10000u) == 0x10001u, "enabling HPD2 also acknowledges it");
     ck(rb_daw_hpd_ack(0x53e5u, 0x100u) == 0x100u, "a write that does not enable is untouched");
     ck(rb_daw_hpd_ack(0x53e1u, 0x10000u) == 0x10000u, "no other register is changed");

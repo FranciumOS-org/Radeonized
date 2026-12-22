@@ -43,7 +43,8 @@ those apps.
 
 - **Sleep.** There is no real sleep (S0ix). Sleep turns off the external monitor
   and leaves the laptop panel lit on a frozen picture.
-- External display on laptops other than the FA507NU.
+- External display on laptops other than the FA507NU is **experimental and off**.
+  Add `-rbgpuextdisp` to try it (see below).
 - HDMI audio.
 - DRM video in Safari (issue #14).
 - Scaled HiDPI tiers (issue #13).
@@ -53,6 +54,20 @@ those apps.
 One machine: ASUS FA507NU, Ryzen 7 7735HS, macOS 26.7.3, 1080p panel. The speed
 fix and the restart fix act on macOS 26 only; other versions are left as they
 were.
+
+## Trying the external display on another laptop
+
+Untested on any hardware but the FA507NU. Keep a way to boot without the driver.
+
+1. Plug in **one** USB-C / DisplayPort monitor before powering on.
+2. Add `-rbgpuextdisp` and restart. The driver picks the port the monitor is
+   on; if it cannot tell, it writes to none. `rbgpuport=1` to `4` forces one
+   (the DisplayPort outputs B to E in your video BIOS).
+3. Report `ioreg -rl -c RembrandtGPUPeer | tr ',' '\n' | grep port_`, whether
+   it worked or not. Sending `port_` lines from any Rembrandt laptop helps, even
+   without trying the display.
+
+HDMI outputs are not supported. `-rbgpunoport` turns the port choice off.
 
 ## Turning things off
 

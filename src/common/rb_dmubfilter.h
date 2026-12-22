@@ -114,6 +114,13 @@
 /* Digital encoder for the external port: DIG2 (digid 0..6 = DIG0..DIG6). */
 #define RB_DMUBF_PHY_EXT        2u
 #define RB_DMUBF_DIG_EXT        2u
+/* 3bnd-gx: bits 8..10 of the classify mask name another port (0 = 2). */
+#define RB_DMUBF_MASK_PORT(p)   ((uint32_t)(p) << 8)
+static inline uint32_t rb_dmubf_port_of(uint32_t mask)
+{
+    const uint32_t p = (mask >> 8) & 7u;
+    return p == 0u ? RB_DMUBF_PHY_EXT : p;
+}
 
 /* Classes. The dial mask (RBDMUBWAllow) has one bit per class 0..4. Classes 5
  * and 6 are not maskable: NOOP always passes, OTHER is never allowed. */
@@ -234,7 +241,7 @@ static inline uint32_t rb_dmubf_classify(const uint32_t *w, uint32_t chain_open,
 
     if (type == RB_DMUBF_T_VBIOS) {
         if (sub == RB_DMUBF_V_XMIT) {
-            if (rb_dmubf_b(w, RB_DMUBF_B_XMIT_PHYID) != RB_DMUBF_PHY_EXT)
+            if (rb_dmubf_b(w, RB_DMUBF_B_XMIT_PHYID) != rb_dmubf_port_of(mask))
                 return RB_DMUBF_N_XMIT_PHY;
             act = rb_dmubf_b(w, RB_DMUBF_B_XMIT_ACTION);
             if (act > 31u || ((RB_DMUBF_ACT_OK_MASK >> act) & 1u) == 0u)
@@ -244,7 +251,7 @@ static inline uint32_t rb_dmubf_classify(const uint32_t *w, uint32_t chain_open,
                 conn == RB_DMUBF_CONN_LVDS_EDP)
                 return RB_DMUBF_N_XMIT_CONN;
         } else if (sub == RB_DMUBF_V_ENC) {
-            if (rb_dmubf_b(w, RB_DMUBF_B_ENC_DIGID) != RB_DMUBF_DIG_EXT)
+            if (rb_dmubf_b(w, RB_DMUBF_B_ENC_DIGID) != rb_dmubf_port_of(mask))
                 return RB_DMUBF_N_ENC_DIG;
         } else if (sub == RB_DMUBF_V_PIXCLK) {
             uint32_t crtc = rb_dmubf_b(w, RB_DMUBF_B_PCLK_CRTC);
@@ -295,6 +302,7 @@ typedef struct {
     uint32_t last_head;                    /* next slot in last */
     uint32_t last_held;                    /* entries held in last, <= LAST_CAP */
     uint32_t last[RB_DMUBF_LAST_CAP][RB_DMUBF_LAST_DW];
+    uint32_t port;          /* 3bnd-gx: external port, 0 = 2 */
 } rb_dmubf_t;
 
 /* The VRAM access the walk needs. The kext fills these from MM_INDEX; the
@@ -424,7 +432,7 @@ static inline uint32_t rb_dmubf_walk(rb_dmubf_t *st, const rb_dmubf_io_t *io,
                 *out = cur;
             return RB_DMUBF_W_READ;
         }
-        verdict = rb_dmubf_classify(w, st->chain_open, st->mask, &cls);
+        verdict = rb_dmubf_classify(w, st->chain_open, st->mask | RB_DMUBF_MASK_PORT(st->port), &cls);
         st->seen[cls]++;
         if (verdict == RB_DMUBF_P_PASS || verdict == RB_DMUBF_P_NOOP) {
             st->passed[cls]++;
