@@ -13,14 +13,31 @@ around it in v0.1.1.
   100 Hz at 1080p, hot-plug both ways.
 - **Hardware mouse cursor** on the laptop panel and the external display.
 - **OpenGL works**, including Minecraft and Steam with GPU rendering.
-- Video memory size is read from your machine.
 
 ## Fixed
 
+- Laptop refresh rate is read from your panel instead of assuming the reference
+  board's 144 Hz.
+- "About This Mac" shows a GPU name and video memory size read from your chip,
+  not the reference board's "680M" and 4 GB.
 - GPU restarts caused by blank holes in command buffers once write-combining
   was on.
 - Black, noisy lines on the laptop screen during boot.
 - Scrambled Steam splash screen.
+
+## Security hardening
+
+Three review passes over the driver:
+
+- The runtime tuning controls now require administrator rights.
+- Kernel addresses and raw kernel memory are no longer readable by every user
+  through the I/O Registry.
+- Out-of-bounds reads, integer overflows and race conditions fixed.
+- Dropped private kernel imports that could have stopped the driver loading.
+
+Known and unchanged: to fix rendering bugs, the driver patches Apple's graphics
+libraries in the memory of apps as they run, which weakens code signing for
+those apps.
 
 ## Not working yet
 
