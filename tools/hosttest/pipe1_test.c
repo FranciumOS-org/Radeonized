@@ -173,6 +173,13 @@ static void case_dw_table(void) {
 static void case_addr(void) {
     struct rb_pipe1_in in; struct rb_pipe1_geom g;
     in_1280(&in); rb_pipe1_geom(&in, &g);
+    ck(rb_pipe1_addr_check(0x30000000u, 0xf4u, 0xf4u, &g) == RB_P1_A_RANGE,
+       "above 512 MB refused until the size is known");
+    rb_pipe1_vram_mb(0xffffffffu);
+    ck(rb_pipe1_addr_check(0x30000000u, 0xf4u, 0xf4u, &g) == RB_P1_A_RANGE, "a dead read changes nothing");
+    rb_pipe1_vram_mb(2048u);
+    ck(rb_pipe1_addr_check(0x30000000u, 0xf4u, 0xf4u, &g) == RB_P1_A_OK, "a 2 GB carve-out reaches it");
+    rb_pipe1_vram_mb(512u);
     ck(rb_pipe1_addr_check(0x13fc0000u, 0xf4u, 0xf4u, &g) == RB_P1_A_OK,
        "addr: measured desktop address passes");
     ck(0x13fc0000u + 1280u * 4u * 720u == 0x14344000u,

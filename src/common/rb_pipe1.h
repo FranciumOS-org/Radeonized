@@ -42,7 +42,13 @@
 #define RB_PIPE1_BIG_H     1080u
 #define RB_PIPE1_BPP       4u          /* ARGB2101010, linear, 4 bytes */
 #define RB_PIPE1_ALIGN     0x1000u     /* surface base is page aligned */
-#define RB_PIPE1_VRAM_END  0x20000000u /* 512 MB UMA carve-out (uma-framebuffer-512mb) */
+/* The end of video memory: the firmware's UMA size, read at run time
+ * (RCC_CONFIG_MEMSIZE, in MB).  512 MB until a sane answer arrives. */
+static uint64_t rb_pipe1_vram_end = 0x20000000ull;
+static inline void rb_pipe1_vram_mb(uint32_t mb)
+{
+    if (mb >= 256u && mb <= 16384u) rb_pipe1_vram_end = (uint64_t)mb << 20;
+}
 #define RB_PIPE1_MAX       32u
 
 /* Absolute dwords: DMU seg 2 base 0x34c0 + the rb_regs.h offset. Same space as
@@ -82,7 +88,7 @@ enum rb_pipe1_addr {
     RB_P1_A_ZERO  = 2,
     RB_P1_A_ALIGN = 3,
     RB_P1_A_HI    = 4,  /* high dword is not the carve-out high dword          */
-    RB_P1_A_RANGE = 5   /* the frame does not fit below RB_PIPE1_VRAM_END      */
+    RB_P1_A_RANGE = 5   /* the frame does not fit below rb_pipe1_vram_end      */
 };
 
 /* Raw inputs: every value is a register read, or a flag the kext computed. */
@@ -311,7 +317,7 @@ static inline uint32_t rb_pipe1_addr_frame(uint32_t lo, uint32_t hi, uint32_t ca
     if ((lo & (RB_PIPE1_ALIGN - 1u)) != 0u) return RB_P1_A_ALIGN;
     if (carve_hi == 0u || hi != carve_hi) return RB_P1_A_HI;
     end = (uint64_t)lo + size;
-    if (lo >= RB_PIPE1_VRAM_END || end > RB_PIPE1_VRAM_END) return RB_P1_A_RANGE;
+    if (lo >= rb_pipe1_vram_end || end > rb_pipe1_vram_end) return RB_P1_A_RANGE;
     return RB_P1_A_OK;
 }
 

@@ -17366,6 +17366,11 @@ void rbgpu_pipe1_refresh(void) {
     in.armed = 1u;
     in.live = (rbgpu_dmub_self_live() && orig_dal_w2_2ph != nullptr) ? 1u : 0u;
     in.enc_ok = (g_dal_enc != 0u) ? 1u : 0u;
+    if (in.live && in.enc_ok) {
+        const uint32_t mb = rbgpu_p1_rd(0xde3u);       /* RCC_CONFIG_MEMSIZE */
+        rb_pipe1_vram_mb(mb);
+        rbgpu_diag_set_num("p1_vram_mb", mb);
+    }
     in.otg_ctrl = 0u; in.htot = 0u; in.hblank = 0u; in.hsync = 0u;
     in.vtot = 0u; in.vblank = 0u; in.vsync = 0u;
     in.hubp1_vp = 0u; in.hubp1_pitch = 0u; in.det1 = 0u;

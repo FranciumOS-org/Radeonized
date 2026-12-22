@@ -79208,3 +79208,13 @@ CP and SDMA enables back to stock afterwards. Frame rate not yet measured.
 (falls back to the poll), and the job enables go on with it (`off` takes them back
 before the ring closes). Runtime only; nothing at boot yet. To check on the chip:
 real desktop use, frame pacing, sleep/wake.
+
+## 3bnd-fu - video memory is full: 512 MB is why window animations crawl (tag: perf, vram)
+User, interrupts on: click-wallpaper-to-reveal drops to ~10 fps, worse with
+Messages open. Counters minutes after boot: inUseVidMemory 462 MB, vramFree 9.7 MB,
+ioSurface page out/in 1.4 / 1.8 GB, texture page out 1.56 GB; kernel: "failed to wire
+down video map ... needed 144769024, used 146145280, size 536870912". So macOS pages
+surfaces in and out of the 512 MB UMA carve-out (inference for the fps drop; the test
+is a bigger carve-out). The 512 MB limit in rb_pipe1.h would have refused buffers
+above it; plugin 13CC07EB reads RCC_CONFIG_MEMSIZE (p1_vram_mb). rb_vramdump.h
+(diagnostic) still stops at 512 MB.
