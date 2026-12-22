@@ -5,6 +5,8 @@
 #pragma D option quiet
 #pragma D option bufsize=4m
 
+BEGIN { printf("READY\n"); }
+
 fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdInterruptManager14wakeInterrupts*:entry
 {
     lib = *(uint64_t *)(*(uint64_t *)(arg0 + 0x28) + 0x10);
