@@ -1,33 +1,33 @@
 #!/usr/sbin/dtrace -s
 /*
- * Does the driver try to register its job-finished (timestamp) interrupt, and
- * what answer does it get? Read-only fbt probes. Run via tools/irqtrace.sh irqreg.
+ * Who is asked to register the job-finished (timestamp) interrupt, and what
+ * answer comes back? Registration runs at power-on, so sleep and wake the Mac
+ * inside the window. Read-only.  sudo sh tools/irqtrace.sh irqreg
  */
 #pragma D option quiet
+/* only to switch off the deadman, which would abort across a sleep */
+#pragma D option destructive
 
 BEGIN { printf("READY\n"); }
+
+fbt:com.apple.kext.AMDRadeonX6000:*AMDHardware16enableInterrupts*:entry
+{ printf("C enableInterrupts\n"); }
 
 fbt:com.apple.kext.AMDRadeonX6000:*AMDHWChannel*TimestampInterrupt*:entry
 { @n[probefunc] = count(); }
 
-fbt:com.apple.kext.AMDRadeonX6000:*AMDHWChannel*TimestampInterrupt*:return
-{ @r[probefunc, (uint32_t)arg1 & 0xff] = count(); }
-
 fbt:com.apple.kext.AMDRadeonX6000:*AMDGraphicsAccelerator17registerInterrupt*:entry
-{ @s[(uint32_t)arg1] = count(); }
+{ self->src = (uint32_t)arg1; }
 
 fbt:com.apple.kext.AMDRadeonX6000:*AMDGraphicsAccelerator17registerInterrupt*:return
-{ @ret[(uint32_t)arg1] = count(); }
+{ printf("C accel registerInterrupt source=0x%x returned 0x%x\n", self->src, (uint32_t)arg1); }
 
-fbt::*HWChannel*submitCommandBuffer*:entry { @c["control: ring submits"] = count(); }
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdRadeonFramebuffer24registerForInterruptType*:entry
+{ self->t = (uint32_t)arg1; }
 
-tick-30s { exit(0); }
+fbt:com.apple.kext.AMDRadeonX6000Framebuffer:*AmdRadeonFramebuffer24registerForInterruptType*:return
+{ printf("C AMD framebuffer register type=0x%x returned 0x%x\n", self->t, (uint32_t)arg1); }
 
-END
-{
-    printa("C %@d called %s\n", @n);
-    printa("C %@d %s returned %d\n", @r);
-    printa("C %@d registerInterrupt source 0x%x\n", @s);
-    printa("C %@d registerInterrupt returned 0x%x\n", @ret);
-    printa("C %@d %s\n", @c);
-}
+tick-150s { exit(0); }
+
+END { printa("C %@d called %s\n", @n); }

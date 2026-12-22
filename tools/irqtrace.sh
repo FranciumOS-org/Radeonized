@@ -16,5 +16,6 @@ done
 echo "tracing, running load"
 sh tools/irqload.sh | wc -l
 echo "waiting for the trace to end"
+[ "$name" = irqreg ] && echo ">>> now: Apple menu > Sleep, wait 15 s, wake the Mac <<<"
 wait $d
 grep '^C ' "$out"
