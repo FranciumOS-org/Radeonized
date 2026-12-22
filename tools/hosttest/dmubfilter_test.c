@@ -604,6 +604,45 @@ static void test_last_ring(void) {
     fault_read_off = -1;
 }
 
+/* 3bnd-fx: the DMCUB region move (src/common/rb_dmubrgn.h). */
+static void test_region(void) {
+    uint8_t fn[RB_DMUBRGN_SITE + RB_DMUBRGN_SITE_LEN];
+    static const uint8_t site[RB_DMUBRGN_SITE_LEN] = {
+        0xba, 0, 0, 0x40, 0, 0xb9, 0, 0, 0x10, 0, 0x4c, 0x89, 0xf7, 0xbe, 0x0e, 0, 0, 0 };
+    const uint64_t base = 0xf400000000ull;
+    uint64_t off, size;
+
+    memset(fn, 0x90, sizeof(fn));
+    memcpy(fn + RB_DMUBRGN_SITE, site, sizeof(site));
+    ck(rb_dmubrgn_check(fn, sizeof(fn), 1) == RB_DMUBRGN_OK, "R1 the measured site accepted");
+    ck(rb_dmubrgn_check(fn, sizeof(fn), 0) == RB_DMUBRGN_OFF, "R2 not armed");
+    ck(rb_dmubrgn_check(NULL, 0, 1) == RB_DMUBRGN_NOSYM, "R3 no symbol");
+    ck(rb_dmubrgn_check(fn, sizeof(fn) - 1u, 1) == RB_DMUBRGN_NOSYM, "R4 site past the kext end");
+    fn[RB_DMUBRGN_SITE + 14] = 0x0d;   /* another selector */
+    ck(rb_dmubrgn_check(fn, sizeof(fn), 1) == RB_DMUBRGN_BYTES, "R5 another selector refused");
+
+    off = base; size = RB_DMUBRGN_NDRV1;
+    ck(rb_dmubrgn_resv(1, 0, base, &off, &size) == 1 && off == base &&
+       size == RB_DMUBRGN_NDRV1_WIDE, "R6 first reservation widened");
+    ck(off + size >= base + RB_DMUBRGN_MOVED + RB_DMUBRGN_SIZE, "R7 it covers the moved region");
+    off = base + RB_DMUBRGN_NDRV1; size = RB_DMUBRGN_NDRV2;
+    ck(rb_dmubrgn_resv(1, 0, base, &off, &size) == 2 && off == base + RB_DMUBRGN_NDRV1_WIDE &&
+       size == RB_DMUBRGN_NDRV2, "R8 second reservation starts above it");
+    off = base; size = RB_DMUBRGN_NDRV1;
+    ck(rb_dmubrgn_resv(0, 0, base, &off, &size) == 0 && size == RB_DMUBRGN_NDRV1, "R9 not armed");
+    ck(rb_dmubrgn_resv(1, 0x1e, base, &off, &size) == 0 && size == RB_DMUBRGN_NDRV1,
+       "R10 another originator untouched");
+    off = base + 0x1000000ull; size = 0x7e9000ull;
+    ck(rb_dmubrgn_resv(1, 0, base, &off, &size) == 0 && size == 0x7e9000ull, "R11 other sizes untouched");
+
+    /* The ring the filter writes follows the region. */
+    ck(RB_DMUBF_RING_VRAM == 0x4aae00ull, "R12 stock ring position");
+    rb_dmubrgn_base = RB_DMUBRGN_MOVED;
+    ck(RB_DMUBF_RING_VRAM == 0x9aae00ull && RB_DMUBWSUB_VRAM_POS == 0x9aae00ull, "R13 moved ring position");
+    rb_dmubrgn_base = RB_DMUBRGN_STOCK;
+    ck(RB_DMUBRGN_MOVED >= 0x7e9000u, "R14 the new position is above the 1080p console picture");
+}
+
 int dmubfilter_tests(void) {
     fails = 0;
     test_classify();
@@ -611,6 +650,7 @@ int dmubfilter_tests(void) {
     test_dial();
     test_vram_write();
     test_last_ring();
+    test_region();
     printf("dmubfilter: %s (%d fail)\n", fails ? "FAILED" : "ok", fails);
     return fails ? 1 : 0;
 }

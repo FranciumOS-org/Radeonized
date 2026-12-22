@@ -19,6 +19,7 @@
 #ifndef RB_DMUBWSUB_H
 #define RB_DMUBWSUB_H
 
+#include "rb_dmubrgn.h"
 #include <stdint.h>
 #include "rb_probe.h"   /* struct rb_hw: the VRAM read goes through its accessors */
 #include "rb_regs.h"    /* RB_mmMM_INDEX, RB_mmMM_INDEX_HI, RB_mmMM_DATA */
@@ -34,8 +35,8 @@
 #define RB_DMUBWSUB_GC_SEG0     0x1260u
 #define RB_DMUBWSUB_FB_DW       0x16fcu
 
-/* The read-only VRAM check: 64 bytes at VRAM offset 0x4aae00 (16 dwords). */
-#define RB_DMUBWSUB_VRAM_POS    0x004aae00ull
+/* The read-only VRAM check: 64 bytes at the inbox (16 dwords), 0x4aae00 stock. */
+#define RB_DMUBWSUB_VRAM_POS    (rb_dmubrgn_base + RB_DMUBRGN_RING_OFF)
 #define RB_DMUBWSUB_VRAM_DW     16u
 
 /* Decision codes (rb_dmubwsub_decide). OK_SUB is the only one that changes a

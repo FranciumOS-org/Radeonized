@@ -79248,3 +79248,11 @@ login load (polled baseline 28-31). User: "OS feels snappy".
 **Restart stall reports.** Not ours: six Apple daemons ignore SIGTERM for 5 s; userspace teardown 6.9 s (6.6 s the boot before).
 
 **Tool.** `tools/shutcap.sh`: read-only, ignores TERM, samples the display counters every 0.5 s into `build/shutcap.log`. Not yet run across a restart.
+
+## 3bnd-fx (2026-12-22): boot lines = DMCUB region inside the boot picture; moved to 9 MB (built, not booted)
+
+**Cause (static + photo, not yet fix-verified).** Selector 0xe (DMCUB region, VRAM 0x400000, 1 MB) lies in the 0x7E9000 console picture. DAL writes: VBIOS copy 0x4a0000, inbox 0x4aae00, zeroed outbox 0x4ace00 = screen rows 632-640, where the photo shows the noise and black lines.
+
+**Fix.** `-rbgpudmubmove` (board default; off `-rbgpunodmubmove`), `src/common/rb_dmubrgn.h`: patches the offset immediate in `intializeReservedVram` (+0x74) to 0x900000 at kext load; the `AMDHWMemory::reserve` hook grows the permanent NDRV reservation 5 -> 10 MB and starts the temporary one above it. Filter ring and VRAM check follow `rb_dmubrgn_base`. hosttest R1-R14, break-it R5 fires. Plugin 49C3F585.
+
+**Check after boot.** Diag `dmubrgn_code`=1, `dmubrgn_base`=9437184, `dmubrgn_resv1`=1, `dmubrgn_resv2`=1; `dmubf` still passing; MSI lit; no lines.

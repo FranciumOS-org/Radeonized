@@ -49,13 +49,15 @@
 #include "rb_probe.h"   /* struct rb_hw: the VRAM write goes through its accessors */
 #include "rb_regs.h"    /* RB_mmMM_INDEX, RB_mmMM_INDEX_HI, RB_mmMM_DATA */
 #include "rb_dmubwin.h" /* RB_DMUBWIN_WPTR (abs dword 0x3696) */
+#include "rb_dmubrgn.h"
 #include "rb_dmubwsub.h" /* rb_dmubwsub_vram_read: the one sanctioned VRAM read */
 
 #define RB_DMUBF_SLOT_BYTES     64u
 #define RB_DMUBF_SLOT_DW        16u
 #define RB_DMUBF_RING_BYTES     0x2000u     /* 128 slots, wraps (rb_dmub.h)     */
 #define RB_DMUBF_RING_SLOTS     128u
-#define RB_DMUBF_RING_VRAM      0x004aae00ull /* CW4 = INBOX1 BASE (3bnd-o, 3bnd-n) */
+/* CW4 = INBOX1 BASE (3bnd-o, 3bnd-n): 0x4aae00, or 0x9aae00 under 3bnd-fx. */
+#define RB_DMUBF_RING_VRAM      (rb_dmubrgn_base + RB_DMUBRGN_RING_OFF)
 #define RB_DMUBF_PAYLOAD_MAX    60u         /* dmub_cmd_header: "up to 60 bytes" */
 #define RB_DMUBF_REC_CAP        256u        /* commands recorded per boot       */
 #define RB_DMUBF_REC_DW         18u         /* off, verdict, 16 dwords          */

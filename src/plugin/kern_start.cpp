@@ -6665,6 +6665,10 @@ static RbReserveRec g_reserve_recs[8];
 static int g_reserve_rec_count = 0;
 
 static bool hooked_AMDHWMemory_reserve(void *this_ptr, void *elem, uint64_t offset, uint64_t size, bool flag, int originator) {
+    /* 3bnd-fx: widen the permanent NDRV reservation over the moved DMCUB region. */
+    const int rgn = rb_dmubrgn_resv(rbgpu_arg("-rbgpudmubmove") ? 1 : 0, originator,
+        this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x50) : 0,
+        &offset, &size);
     // Log this+0x50 (base) and this+0x68 (allocator)
     uint64_t base = this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x50) : 0;
     uint64_t allocator = this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x68) : 0;
@@ -6672,6 +6676,11 @@ static bool hooked_AMDHWMemory_reserve(void *this_ptr, void *elem, uint64_t offs
     bool ret = false;
     if (orig_amdhw_reserve) {
         ret = orig_amdhw_reserve(this_ptr, elem, offset, size, flag, originator);
+    }
+    if (rgn) {
+        rbgpu_diag_set_num(rgn == 1 ? "dmubrgn_resv1" : "dmubrgn_resv2", ret ? 1 : 0);
+        rbgpu_log("3bnd-fx: NDRV reservation %d -> off 0x%llx size 0x%llx ret %d",
+                  rgn, offset, size, ret ? 1 : 0);
     }
 
     // Log first few calls (both successes and failures) to see what ranges are accepted
@@ -18199,6 +18208,40 @@ static void rbgpu_rng_apply(KernelPatcher &patcher, size_t id,
 }
 
 __attribute__((noinline))
+/* 3bnd-fx (src/common/rb_dmubrgn.h): move Apple's DMCUB region above the boot
+ * picture. Runs at kext load, before intializeReservedVram can. */
+static __attribute__((noinline)) void rbgpu_dmubrgn_apply(KernelPatcher &patcher, size_t id,
+                                                          mach_vm_address_t address, size_t size) {
+    const int armed = rbgpu_arg("-rbgpudmubmove") ? 1 : 0;
+    mach_vm_address_t fn = 0;
+    if (armed) {
+        fn = patcher.solveSymbol(id,
+            "__ZN42AMDRadeonX6000_AmdDeviceMemoryManagerNavi221intializeReservedVramEv", address, size);
+        patcher.clearError();
+    }
+    const bool in = fn >= address && fn < address + size;
+    uint32_t code = rb_dmubrgn_check(in ? reinterpret_cast<const uint8_t *>(fn) : nullptr,
+                                     in ? address + size - fn : 0, armed);
+    if (code == RB_DMUBRGN_OK) {
+        auto imm = reinterpret_cast<uint8_t *>(fn) + RB_DMUBRGN_IMM;
+        const uint32_t to = RB_DMUBRGN_MOVED;
+        code = RB_DMUBRGN_WRITE;
+        if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) == KERN_SUCCESS) {
+            memcpy(imm, &to, sizeof(to));
+            MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+            uint32_t back = 0;
+            memcpy(&back, imm, sizeof(back));
+            if (back == to) {
+                rb_dmubrgn_base = to;
+                code = RB_DMUBRGN_OK;
+            }
+        }
+    }
+    rbgpu_diag_set_num("dmubrgn_code", code);
+    rbgpu_diag_set_num("dmubrgn_base", rb_dmubrgn_base);
+    rbgpu_log("3bnd-fx: DMCUB region code %u, VRAM offset 0x%llx", code, rb_dmubrgn_base);
+}
+
 void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
                           mach_vm_address_t address, size_t size) {
     /* 3ret-g: THE FIRST MARK IS THE FUNCTION ENTRY, AND 3ret-f'S WAS NOT.
@@ -18242,6 +18285,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
      * thread so it survives the wedge (2eo-2fg). The write path still carries
      * NO mark - see the comment in `rbgpu_dal_allow` and 2fo. */
     rbgpu_dal_mark(695);   /* processX6000FB entered - Apple's FB kext loaded */
+    rbgpu_dmubrgn_apply(patcher, id, address, size);   /* 3bnd-fx */
 
     /* 3ret-d: THE SENTINEL GATE, AT THE POINT OF USE.
      *
