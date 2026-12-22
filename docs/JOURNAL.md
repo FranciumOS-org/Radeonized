@@ -79473,3 +79473,6 @@ pipe 1's (Apple's) are 0x08001af2 / 0x1af2.
 15:59, one minute after that boot: a GPU restart from Safari's WebKit GPU process
 (channel 52, ~4 s freeze), cursor off. The same process and channel restarted
 the GPU on 2026-12-20 17:49, before the PAT fix. n=1: not attributed.
+
+User, Minecraft OpenGL after the fix, same world: looking down 32 -> 72 fps,
+at the mountain 5 -> 35 fps; the whole OS feels snappier. One reading each.
