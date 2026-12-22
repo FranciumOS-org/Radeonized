@@ -41,6 +41,8 @@ those apps.
 
 ## Not working yet
 
+- **FaceTime screen sharing.** The other side sees a black picture. Screen
+  sharing in other apps may work.
 - **Hardware video encode and decode.** The GPU's video engine is not running,
   so video calls, screen sharing and recording use the CPU.
 - **Sleep.** There is no real sleep (S0ix). Sleep turns off the external monitor

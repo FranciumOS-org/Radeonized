@@ -79672,3 +79672,11 @@ phoenix-2.0.101989) now returns 1; original kept in Discord's support folder,
 dylib re-signed ad hoc, loads by `dlopen`. Script `build/out/discord_amd.py`
 (local, not part of the driver; `revert` undoes it; rerun after a Discord
 update). **Not yet tried in a call.**
+
+## 3bnd-hc (2026-12-22): FaceTime screen share still black - the old failure
+
+Read during a live call: `VCPRealtimeEncoder` (software H.264, in
+VTEncoderXPCService) fails every frame, `-8969` (1746) and `-8972` (251),
+`dataBufferPtr = 0x0`, `SetUpBeforeEncoding failed`. Same as 3ftp (boot 633), so
+not from today's changes; HEVC is negotiated away. Why Apple's realtime encoder
+fails is still unknown; a working VCN encoder would bypass it. After v2.0.
