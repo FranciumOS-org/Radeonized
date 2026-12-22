@@ -54,8 +54,10 @@ int board_tests(void)
     }
 
     /* the table: the working set, minus the diagnostics, pinned by count */
-    CHECK(RB_BOARD_ON_COUNT == 35,
-          "the board table holds the 33 working-set tokens (3bnd-fv)");
+    CHECK(RB_BOARD_ON_COUNT == 34,
+          "the board table holds 34 tokens");
+    CHECK(!rb_board_default_on("-rbgpuhevc"),
+          "3bnd-gz: the HEVC advertisement is opt-in - no VCN backs it");
     CHECK(rb_board_default_on("-rbgpuagdcext") && rb_board_default_on("-rbgpuextflip") &&
           !rb_board_default_on("-rbgpufollow"),
           "3bnd-fi: agdcext and extflip are board defaults; follower stays opt-in");

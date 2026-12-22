@@ -377,7 +377,9 @@ static inline int rb_board_match(uint32_t ven, uint32_t dev,
  * opt-in and keeps its meaning. -rbgpudalpass stays off too. */
 static const char *const rb_board_on_tokens[] = {
     /* the display chain as this board runs it */
-    "-rbgpuhevc", "-rbgpufbedid", "-rbgpufbaux",
+    /* 3bnd-gz: -rbgpuhevc left this table. It advertises a hardware HEVC codec
+     * that no VCN backs (the encode session fails), which apps then use. */
+    "-rbgpufbedid", "-rbgpufbaux",
     /* Apple's DAL, its private-category Wrangler and the DMCUB path */
     "-rbgpudal", "-rbgpudalfb", "-rbgpudalremap", "-rbgpudalsmufast",
     "-rbgpudalnowait", "-rbgpudalnoremoval", "-rbgpudalaux2",

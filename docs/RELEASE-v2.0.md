@@ -41,6 +41,8 @@ those apps.
 
 ## Not working yet
 
+- **Hardware video encode and decode.** The GPU's video engine is not running,
+  so video calls, screen sharing and recording use the CPU.
 - **Sleep.** There is no real sleep (S0ix). Sleep turns off the external monitor
   and leaves the laptop panel lit on a frozen picture.
 - External display on laptops other than the FA507NU is **experimental and off**.

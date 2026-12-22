@@ -79649,3 +79649,11 @@ peer's VBIOS publish only the panel senses, so another board would always be
 refused. Now retried at DAL writes until an external port senses
 (`port_late_writes`). Not known: whether writes for that port are dropped before
 then. **To test:** `port_pick` 2 and the value of `port_late_writes`.
+
+## 3bnd-gz (2026-12-22): Discord calls crash, FaceTime screen share black
+
+User report. `vtcaps`: HEVC decode "YES", two hardware HEVC encoders listed, the
+hardware session fails (-12903), H.264/VP9/AV1 none. `-rbgpuhevc` (board
+default) publishes `IOGVAHEVCEncode/Decode` with no VCN behind it - what 3gva
+warned of. Now opt-in. **Inferred, not proven, to be the cause.** To test: join a
+Discord call and share a FaceTime screen.
