@@ -79335,3 +79335,25 @@ Not shown: that Steam's GPU resets are this.
 Also: `tools/re/dscdis.sh` at a wrong address disassembles another function
 without complaint; `dyld_info -disassemble` names the functions but mislabels
 stub call targets.
+
+## 3bnd-gf (2026-12-22): the cause of 3bnd-ge is our linear force (live dtrace, fix built, not yet booted)
+
+Under the failing map() the depth buffer (surface buffer 8) has no IOAccelMemory:
+`shapeSurfaceBuffer` calls `initSurfaceBuffer` with size 0. The size is 0 because
+`getSurfaceInfo2` was asked for flags=depth, swizzle=0, 854x480x32 and AddrLib
+refused. The driver had chosen 0x18 (64KB_Z_X; the live vtable +0x360 method is
+`mov eax,0x18; ret`). `hooked_surfinfo_2lf` (2lf/2oo, default on) rewrote it to
+0 in place. GFX10 has no linear depth or linear MSAA.
+
+Fix (`src/common/rb_linear.h`): both force hooks skip depth, stencil and
+numSamples > 1. `-rbgpunoztile` restores the old rewrite. Counter: `kept` in the
+`rbgpu-si` note. hosttest passes; dropping the depth term fails it.
+
+Unmeasured until a boot: that `gldraw` passes 14/14, that Minecraft runs, what
+MSAA colour looks like now it stays tiled, and that nothing else changes.
+Not shown: that Steam's GPU resets are this.
+
+Method notes: fbt has no probe on some leaf methods (getSurfaceInfo2,
+getPreferredSwizzleMode2 did not fire); the request was read from the caller's
+stack frame at determineMaskMemoryAllocBytes (rcx = shapeSurfaceBuffer rbp-0x730).
+dtrace `sym()` names an unnamed function after the previous symbol.

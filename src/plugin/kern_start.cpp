@@ -72,6 +72,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dpstream.h" /* 3bnd-dt: -rbgpupipe1, the DIG2 stream restart (pipe1_up.sh step 5) */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
+#include "rb_linear.h"   /* 3bnd-ge: what the linear force must leave tiled */
 #include "rb_surfinfo.h" /* 3bnd-es: -rbgpuflipprobe, the plane update to the DAL core (RBSurfInfo) */
 #include "rb_h1addr.h"   /* 3bnd-es: DAL writes that touch the HUBP1 surface address block */
 #include "rb_dprefclk.h"  /* 3bnd-bo: -rbgpudaldprefclk, DP DTO 1..3 730000000 -> 600000000 */
@@ -21443,6 +21444,23 @@ static uint32_t g_rb_2lb_hit = 0;
 // 2ld: see the remap below.
 static uint32_t g_rb_2ld_on  = 0;
 static uint32_t g_rb_2ld_hit = 0;
+// 3bnd-ge: depth, stencil and multisample requests left tiled. -rbgpunoztile
+// restores the old rewrite of every surface.
+static uint32_t g_rb_2ld_kept = 0;
+static uint32_t g_rb_2ld_noztile = 0;    // 0 unread, 1 set, 2 not set
+
+static bool rbgpu_2ld_may_force(void *in) {
+    if (g_rb_2ld_noztile == 0) {
+        g_rb_2ld_noztile = checkKernelArgument("-rbgpunoztile") ? 1u : 2u;
+    }
+    if (!in || g_rb_2ld_noztile == 1) { return true; }
+    auto b = reinterpret_cast<volatile uint8_t *>(in);
+    bool ok = rb_linear_possible(
+        *reinterpret_cast<volatile uint32_t *>(b + RB_LINEAR_IN_FLAGS),
+        *reinterpret_cast<volatile uint32_t *>(b + RB_LINEAR_IN_SAMPLES)) != 0;
+    if (!ok) { g_rb_2ld_kept++; }
+    return ok;
+}
 
 // 2oo: the kernel-side linear force is now ON BY DEFAULT, no boot-arg needed.
 //
@@ -21519,7 +21537,7 @@ static uint32_t hooked_swizmode_2la(void *mgr, void *in) {
     // the fault is a CPU/GPU disagreement about tiling and the direction of
     // the fix is settled. If they are still scrambled with every surface
     // linear, swizzle is excluded ENTIRELY and the cause is elsewhere.
-    if (g_rb_2ld_on == 1 && r != 0) {
+    if (g_rb_2ld_on == 1 && r != 0 && rbgpu_2ld_may_force(in)) {
         g_rb_2ld_hit++;
         return 0;
     }
@@ -21807,7 +21825,7 @@ static uint32_t hooked_surfinfo_2lf(void *mgr, void *in, void *out) {
         g_rb_2lf_calls++;
         if (m == 0) {
             g_rb_2lf_already++;
-        } else if (rbgpu_2ld_state() == 1) {
+        } else if (rbgpu_2ld_state() == 1 && rbgpu_2ld_may_force(in)) {
             p32[0x08 / 4] = 0;          // ADDR_SW_LINEAR
             g_rb_2lf_forced++;
         }
@@ -21825,9 +21843,9 @@ void rbgpu_surfinfo_flush_2lf(void) {
     }
     char n[288];
     snprintf(n, sizeof(n),
-             "hk=1 calls=%u forced=%u already=%u modes=%08x | lin=%u",
+             "hk=1 calls=%u forced=%u already=%u modes=%08x kept=%u | lin=%u",
              g_rb_2lf_calls, g_rb_2lf_forced, g_rb_2lf_already,
-             g_rb_2lf_seen, g_rb_2ld_on);
+             g_rb_2lf_seen, g_rb_2ld_kept, g_rb_2ld_on);
     rbgpu_nvram_note("rbgpu-si", n);
     rbgpu_log("2lf: %s", n);
     rbgpu_log("2lf: `modes` is a bitmask of the swizzle modes arriving here, "

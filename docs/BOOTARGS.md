@@ -79,3 +79,7 @@ flip the `holdset` default. Diag counters: `ioreg -rl -c RembrandtGPUPeer`
 `RBGPUDiag` (decimal; NVRAM copy is hex and truncated).
 
 STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
+
+- `-rbgpunoztile` (3bnd-ge): the linear force (2ld/2lf) rewrites depth, stencil
+  and multisample surfaces to linear again. That is the broken old behaviour
+  (GL window depth/MSAA buffers fail to present); here as the disarm.

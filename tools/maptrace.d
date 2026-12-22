@@ -12,6 +12,12 @@
 #pragma D option nspec=8
 #pragma D option flowindent
 
+BEGIN
+{
+    shown = 0;
+    good = 0;
+}
+
 fbt::_ZN16IOAccelResource23mapEv:entry
 /execname == "gldraw" && shown < 3/
 {

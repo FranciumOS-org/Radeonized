@@ -92,6 +92,7 @@ int poke_tests(void);         /* 3dpk */
 int vramdump_tests(void);    /* 3bnd-bz */
 int flipraw_tests(void);     /* 3bnd-cb */
 int surfinfo_tests(void);    /* 3bnd-es */
+int linear_tests(void);      /* 3bnd-ge */
 int h1addr_tests(void);      /* 3bnd-es */
 int wrangler_tests(void);     /* 3bnd-ck */
 int pipelog_tests(void);     /* 3bnd-cu */
@@ -1011,6 +1012,7 @@ int main(int argc, char **argv)
     failures += vramdump_tests();     /* 3bnd-bz */
     failures += flipraw_tests();      /* 3bnd-cb */
     failures += surfinfo_tests();     /* 3bnd-es */
+    failures += linear_tests();       /* 3bnd-ge */
     failures += h1addr_tests();       /* 3bnd-es */
     failures += wrangler_tests();     /* 3bnd-ck */
     failures += pipelog_tests();      /* 3bnd-cu */
