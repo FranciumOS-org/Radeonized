@@ -11229,6 +11229,20 @@ static uint32_t g_ih_olost = 0;
 static uint64_t g_ih_tr[RB_IH_TR_N];       /* dw << 48 | (WPTR >> 2) << 32 | value */
 static uint32_t g_ih_trn = 0;
 static uint32_t rbgpu_ih_rd(uint32_t dw);          /* after g_dmub_self */
+/* One get_wptr per ring version in the framebuffer kext (rb_ih_wb_sites). */
+#define RB_IH_WB_N 2u
+static uint8_t *g_ih_wb[RB_IH_WB_N];
+static uint16_t g_ih_wborig[RB_IH_WB_N];
+static uint32_t g_ih_wbn = 0;
+static void rbgpu_ih_readreg(bool on) {
+    if (g_ih_wbn != RB_IH_WB_N) { return; }
+    if (MachInfo::setKernelWriting(true, KernelPatcher::kernelWriteLock) != KERN_SUCCESS) { return; }
+    for (uint32_t i = 0; i < RB_IH_WB_N; i++) {
+        *reinterpret_cast<volatile uint16_t *>(g_ih_wb[i]) = on ? 0x9090u : g_ih_wborig[i];
+    }
+    MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
+    rbgpu_diag_set_num("ih_reg", *reinterpret_cast<volatile uint16_t *>(g_ih_wb[0]) == 0x9090u);
+}
 static thread_call_t g_ih_call = nullptr;
 static void rbgpu_ih_timer(thread_call_param_t, thread_call_param_t);
 static void rbgpu_ih_cntl_write(uint32_t val);     /* after g_dmub_self */
@@ -16207,6 +16221,15 @@ static void rbgpu_ih_solve_3bndft(KernelPatcher &patcher, size_t id,
     const bool routed = patcher.routeMultiple(id, &h, 1, address, size);
     if (!routed) { patcher.clearError(); }
     rbgpu_diag_set_num("ih_hrouted", routed ? 1u : 0u);
+
+    size_t at[RB_IH_WB_N] = {};
+    uint8_t *const base = reinterpret_cast<uint8_t *>(address);
+    g_ih_wbn = rb_ih_wb_sites(base, size < 0x280000u ? size : 0x280000u, at, RB_IH_WB_N);
+    for (uint32_t i = 0; i < g_ih_wbn && i < RB_IH_WB_N; i++) {
+        g_ih_wb[i] = base + at[i];
+        g_ih_wborig[i] = *reinterpret_cast<uint16_t *>(g_ih_wb[i]);
+    }
+    rbgpu_diag_set_num("ih_wbn", g_ih_wbn);
 }
 
 /* 3dpg: seed dpg_* diag keys and route readValidateReg32 out of processX6000FB's
@@ -24335,7 +24358,7 @@ static void rbgpu_ih_report(void) {
     }
 }
 static uint32_t rbgpu_ih_dial_body(uint32_t v) {
-    if (v > 4u) { return 1; }
+    if (v > 5u) { return 1; }
     if (!g_ih_sleep || !g_ih_wake || !orig_dal_w2_2ph) { return 2; }
     if (!rbgpu_dmub_self_live()) { return 3; }
     if (v != 3u) {
@@ -24361,14 +24384,16 @@ static uint32_t rbgpu_ih_dial_body(uint32_t v) {
             if (rb_ih_trial(v) && (!orig_ih_handler || !g_ih_curthr || !g_ih_call)) {
                 return 10;                      /* no trial without its cut-off */
             }
+            if (v == RB_IH_MODE_REG && g_ih_wbn != RB_IH_WB_N) { return 11; }
             if (g_ih_call) { thread_call_cancel(g_ih_call); }
+            rbgpu_ih_readreg(v == RB_IH_MODE_REG);
             g_ih.mode = v;
             if (rb_ih_trial(v)) { rbgpu_ih_arm_trial(); }
         }
         /* Off: the ring's own shutdown must still reach the chip, so the gate
          * closes after the sleep; the wake then leaves it as a stock boot does. */
         g_ih_sleep(mgr);
-        if (v == RB_IH_MODE_OFF) { g_ih.mode = v; }
+        if (v == RB_IH_MODE_OFF) { g_ih.mode = v; rbgpu_ih_readreg(false); }
         g_ih_wake(mgr);
     }
     rbgpu_ih_report();

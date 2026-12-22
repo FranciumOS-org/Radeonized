@@ -11,6 +11,7 @@
 #ifndef RB_IHPASS_H
 #define RB_IHPASS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define RB_IH_RB_CNTL       0x1120u
@@ -35,6 +36,7 @@
 #define RB_IH_MODE_DRY      1u      /* ring on, interrupt off: look before it fires */
 #define RB_IH_MODE_FULL     2u      /* a trial: cut off again, rb_ih_cut_check */
 #define RB_IH_MODE_NOREARM  4u      /* the same trial with RPTR_REARM left out */
+#define RB_IH_MODE_REG      5u      /* the same trial, Apple reading WPTR from the chip */
 
 /* The trial's cut-off.  Full mode froze the machine once (2026-12-22), so it
  * only runs bounded: a storm trips the window count from inside the handler, and
@@ -48,7 +50,27 @@
 
 static inline int rb_ih_trial(uint32_t mode)
 {
-    return mode == RB_IH_MODE_FULL || mode == RB_IH_MODE_NOREARM;
+    return mode == RB_IH_MODE_FULL || mode == RB_IH_MODE_NOREARM ||
+           mode == RB_IH_MODE_REG;
+}
+
+/* Apple's get_wptr reads the ring's memory copy of WPTR when ring+0xe4 bit 1 is
+ * set, else the register:  testb $2,0xe4(%rsi); jne +d; movl $0x1124,%esi.
+ * The memory copy lagged the register in both trials.  Fills at[] with each jne's
+ * offset (the two bytes to NOP) and returns how many sites there are. */
+static inline uint32_t rb_ih_wb_sites(const uint8_t *p, size_t n, size_t *at, uint32_t max)
+{
+    static const uint8_t pat[14] = { 0xf6, 0x86, 0xe4, 0x00, 0x00, 0x00, 0x02,
+                                     0x75, 0x00, 0xbe, 0x24, 0x11, 0x00, 0x00 };
+    uint32_t found = 0;
+    for (size_t i = 0; i + sizeof(pat) <= n; i++) {
+        size_t j = 0;
+        while (j < sizeof(pat) && (j == 8u || p[i + j] == pat[j])) { j++; }
+        if (j != sizeof(pat)) { continue; }
+        if (found < max) { at[found] = i + 7u; }
+        found++;
+    }
+    return found;
 }
 
 typedef struct {

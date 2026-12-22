@@ -115,6 +115,17 @@ static int ihpass_tests(void)
           o == (on & ~RB_IH_CNTL_REARM) && (o & RB_IH_CNTL_INTR), "norearm: interrupt on, rearm off");
     IWANT(rb_ih_trial(RB_IH_MODE_NOREARM) && rb_ih_trial(RB_IH_MODE_FULL) &&
           !rb_ih_trial(RB_IH_MODE_DRY), "both trials are cut off");
+    s.mode = RB_IH_MODE_REG;
+    IWANT(rb_ih_trial(s.mode) && rb_ih_write(&s, RB_IH_RB_CNTL, on | RB_IH_CNTL_REARM, &o) &&
+          o == (on | RB_IH_CNTL_REARM), "reg: a trial, control untouched");
+    {
+        const uint8_t code[] = { 0x90, 0xf6, 0x86, 0xe4, 0, 0, 0, 2, 0x75, 0x0d, 0xbe, 0x24, 0x11, 0, 0,
+                                 0xf6, 0x86, 0xe4, 0, 0, 0, 2, 0x75, 0x0d, 0xbe, 0x30, 0x11, 0, 0 };
+        size_t at[2] = { 0, 0 };
+        IWANT(rb_ih_wb_sites(code, sizeof(code), at, 2) == 1u && at[0] == 8u,
+              "one ring-0 WPTR reader, at its jne; ring 1 is not ours");
+        IWANT(rb_ih_wb_sites(code, 14u, at, 2) == 0u, "a site cut short is not one");
+    }
     s.mode = RB_IH_MODE_DRY;
     IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on, &o) && o == (on & ~0x20000u), "dry keeps the interrupt off");
     IWANT(!rb_ih_write(&s, 0x1128u, 1u, &o) && !rb_ih_write(&s, 0x112cu, 1u, &o) &&

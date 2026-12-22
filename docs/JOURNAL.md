@@ -79163,3 +79163,17 @@ RPTR_REARM left out; same cut-off). New: ih_tr00..31 = the handler's ring writes
 (first 8, then every 128th): dw<<48 | (WPTR register >> 2)<<32 | value written.
 Read: value stuck while WPTR climbs = software's view of WPTR is stale. norearm
 without ih_cut = the re-send bit feeds the storm; ih_irqs over 2 s is the real rate.
+
+#### Results: the memory copy of WPTR lags (2026-12-22, b=789, plugin 0CE30523)
+trial: storm again (2001 runs, cut). All 23 trace slots: RPTR written 0x20 while the
+WPTR register read 0x40 (first: 0x20). Software sees one entry, chip has two, REARM
+re-raises for ever.
+norearm: no storm (cut 3 = time) but ih_irqs 2 in 2 s; written 0 with WPTR 0, then 0
+with WPTR 0x20; ih_wptr 0xa60 by the state read. Both runs saw an empty ring the chip
+had already filled. Why the write-back lags: NOT established.
+
+#### Read WPTR from the chip (2026-12-22, plugin 9EA4A57C, not yet run)
+get_wptr (c139344, and c13644f for the other ring version) reads ring+0x48 when
+ring+0xe4 bit 1, else register 0x1124. `ihwatch.sh reg` (dial 5) NOPs that jne in both
+(rb_ih_wb_sites, ih_wbn 2, ih_reg 1) for the trial; `off` restores the bytes. Open
+risk: if the ring entries are as late as WPTR, events are read before they arrive.
