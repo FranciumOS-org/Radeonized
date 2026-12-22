@@ -79084,3 +79084,32 @@ Next (3bnd-fs, plugin 0F0B954B): read the IH ring (OSSSYS seg0 0x10A0,
 Linux `navi10_ih.c` / `osssys_5_0_0_offset.h`) and the PCI MSI capability:
 `sudo sh tools/ihsnap.sh`. RB_CNTL bit 0 = ring on, bit 17 = interrupts on (bit positions not yet checked against sh_mask);
 WPTR moving with no MSI = delivery; WPTR 0 = the ring is never written.
+
+## 3bnd-ft - our write filter refused Apple's interrupt ring (tag: perf, interrupt, root cause)
+
+**ihsnap (plugin 0F0B954B).** MSI is on (`irq_msictl` 0x85, address 0xfee00000,
+`irq_pcicmd` 0x406). The IH ring is off: IH_RB_BASE, WPTR, RPTR 0 in both passes,
+IH_RB_CNTL 0x40610000 (its reset value). `irq_redir` 41: every handle fits.
+
+**Cause.** `RBDIG2Drop` holds the refused DAL writes: 0x1120 IH_RB_CNTL x8 (last
+0x40630001), 0x1121 base 0x328180, 0x1125/6 write-back address, 0x1123/4 pointers,
+0x1160. The DAL policy drops what it does not list. (3bnd-bx's "the plugin does not
+touch the IH" was wrong: it refused it.)
+
+**What Apple programs** (AMDRadeonX6000Framebuffer 0xc138a9f): 4096 x 32-byte
+entries of system memory, MC_SPACE 1 (bus address; table 0xc1dd614), snoop, RPTR
+through the register (lib+0x78 0x7ef15c: doorbell off). It does not set
+IH_CHICKEN GPA_ENABLE; Linux says firmware must allow bus addresses, and uses
+0x18d for OSSSYS 5.2.1 (0x122d here). Unread so far on this board.
+`sleepInterrupts` + `wakeInterrupts` run the whole setup again, so the ring can be
+brought up on a running system.
+
+**Change (plugin 82BB2E05, not run).** `rb_ihpass.h`: ring 0's nine registers pass
+only while `RBGPUIhRing` (`build/out/ihring off|dry|on|state`) is open; the ring
+enable is stripped without a base, bus space and GPA_ENABLE read back. Dry = ring
+on, ENABLE_INTR off. Off by default, so the boot is as before. The staging and
+MM_INDEX spin locks now disable interrupts: DAL hooks will run in the MSI handler,
+which would have spun on its own CPU.
+
+Order: `sudo sh tools/ihwatch.sh dry` (entries must appear in the ring's memory),
+then `on`, then irqfire and gapload against the 28-31 ms baseline.

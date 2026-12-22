@@ -88,9 +88,40 @@ static int irqtry_tests(void)
     return bad;
 }
 
-int retire_tests(void)
+/* 3bnd-ft */
+#include "../../src/common/rb_ihpass.h"
+static int ihpass_tests(void)
 {
     int bad = 0;
+    uint32_t o = 0;
+    const uint32_t on = 0x90330121u | (1u << 28);
+    rb_ihpass_t s = { 0 };
+#define IWANT(x, name) do { if (!(x)) { printf("FAIL ihpass: %s\n", (name)); bad++; } } while (0)
+    IWANT(!rb_ih_write(&s, RB_IH_RB_BASE, 0x328180u, &o) && s.base == 0u, "closed by default");
+    s.mode = RB_IH_MODE_FULL;
+    IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on, &o) && !(o & 0x20001u), "no base: ring stays off");
+    s.gpa_ok = 1u;
+    IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on, &o) && !(o & 0x20001u), "no base alone: ring stays off");
+    s.gpa_ok = 0u;
+    IWANT(rb_ih_write(&s, RB_IH_RB_BASE, 0x328180u, &o) && o == 0x328180u, "base passes");
+    IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on, &o) && !(o & 0x20001u), "no GPA bit: ring stays off");
+    s.gpa_ok = 1u;
+    IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on, &o) && o == on, "full passes unchanged");
+    IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, (on & 0x8fffffffu) | 0x40000000u, &o) &&
+          !(o & 0x20001u), "wrong address space: ring stays off");
+    IWANT(s.gated == 4u, "gated counted");
+    s.mode = RB_IH_MODE_DRY;
+    IWANT(rb_ih_write(&s, RB_IH_RB_CNTL, on, &o) && o == (on & ~0x20000u), "dry keeps the interrupt off");
+    IWANT(!rb_ih_write(&s, 0x1128u, 1u, &o) && !rb_ih_write(&s, 0x112cu, 1u, &o) &&
+          !rb_ih_write(&s, 0x1189u, 1u, &o) && !rb_ih_write(&s, 0xe11u, 1u, &o) &&
+          !rb_ih_write(&s, RB_IH_CHICKEN, 1u, &o), "everything else is not ours");
+#undef IWANT
+    return bad;
+}
+
+int retire_tests(void)
+{
+    int bad = ihpass_tests();   /* 3bnd-ft */
 
     /* Unarmed: the vblank never takes over, and the offer is COUNTED rather
      * than dropped, so "the handover did nothing" is distinguishable from

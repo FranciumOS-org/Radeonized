@@ -128,11 +128,11 @@ static inline int rb_poke_write_listed(uint32_t dw)
 /* 3bnd-fs: the interrupt ring, READ ONLY. OSSSYS seg0 0x10A0 (this chip's IP
  * discovery) + osssys_5_0_0_offset.h: RB_CNTL, RB_BASE, BASE_HI, RPTR, WPTR,
  * WPTR_ADDR_HI, WPTR_ADDR_LO, DOORBELL_RPTR (0x1120..0x1127), IH_CNTL 0x1160,
- * IH_STATUS 0x1162, IH_CHICKEN 0x122c. */
+ * IH_STATUS 0x1162, IH_CHICKEN 0x122c (0x122d on this OSSSYS). */
 static inline int rb_poke_ih_listed(uint32_t dw)
 {
     return ((dw >= 0x1120u && dw <= 0x1127u) || dw == 0x1160u ||
-            dw == 0x1162u || dw == 0x122cu) ? 1 : 0;
+            dw == 0x1162u || dw == 0x122cu || dw == 0x122du) ? 1 : 0;
 }
 
 /* The read set: the write set, the RBPipe1Snap list, and the 3bu read-only table

@@ -88,6 +88,7 @@ const char *rbgpu_board_value(const char *name);
 #include <IOKit/IOLocks.h>  /* 3bnd-p: g_mmidx_lock */
 #include "rb_dalbind.h"  /* 3bnd: -rbgpudalbind, framebuffer-1 binding to the USB-C link */
 #include "rb_irqtry.h"  /* 3bnd-fp */
+#include "rb_ihpass.h"  /* 3bnd-ft */
 #include "rb_dalsolo.h"  /* 3bnd-cw: -rbgpudalsolo, skip the original for AMD index 0 (Belknap@0) */
 
 #ifndef RB_HWID_MP1
@@ -11201,7 +11202,25 @@ static void rbgpu_h1addr_note(uint32_t req, uint32_t enc, uint32_t dest, uint32_
         rbgpu_pub_request(RBGPU_PUB_H1ADDR);
 }
 
+/* 3bnd-ft: the IH ring registers, ahead of everything the DAL hooks record: the
+ * interrupt handler itself reads and writes them. */
+static rb_ihpass_t g_ih;
+static inline uint32_t rbgpu_ih_dw(uint32_t reg) {
+    return g_dal_enc == RB_DCN_ENC_BYTE ? reg >> 2 : reg;
+}
+static inline bool rbgpu_ih_open(uint32_t reg) {
+    return g_ih.mode != RB_IH_MODE_OFF && g_dal_enc != RB_DCN_ENC_NONE &&
+           rb_ih_core(rbgpu_ih_dw(reg));
+}
+
 static void hooked_dal_w2_2ph(void *self, uint32_t reg, uint32_t val) {
+    if (rbgpu_ih_open(reg)) {
+        uint32_t out = 0;
+        if (rb_ih_write(&g_ih, rbgpu_ih_dw(reg), val, &out)) {
+            orig_dal_w2_2ph(self, reg, out);
+            return;
+        }
+    }
     uint32_t use = reg;
     if (g_dal_dmub) rbgpu_dmub_note_self(self);                                /* 3bnd-f */
     rbgpu_dal_record(reg, val, "2", __builtin_frame_address(0));
@@ -11634,12 +11653,12 @@ static uint32_t rbgpu_dmubf_wptr(uint32_t val) {
             live = 0u;
     }
     const uint32_t xp0 = g_dmubf.passed[RB_DMUBF_C_XMIT];         /* 3bnd-ac */
-    IOSimpleLockLock(g_mmidx_lock);
+    const IOInterruptState mmIs = IOSimpleLockLockDisableInterrupt(g_mmidx_lock);
     rb_dmubf_set_base(&g_dmubf, live, src);
     rb_dmubf_set_now(&g_dmubf, rbgpu_uptime_ms32());          /* 3bnd-w */
     code = rb_dmubf_walk(&g_dmubf, &io, val, &out);
     const uint32_t xpass = g_dmubf.passed[RB_DMUBF_C_XMIT] - xp0;   /* 3bnd-ac */
-    IOSimpleLockUnlock(g_mmidx_lock);
+    IOSimpleLockUnlockEnableInterrupt(g_mmidx_lock, mmIs);
     g_dmubf_code = code;
     rbgpu_diag_set_num("dmubf_code", code);
     if (g_physnap_on && xpass != 0u)                          /* 3bnd-ac: A, before the write */
@@ -11664,9 +11683,10 @@ static uint32_t rbgpu_dmubw_vram_publish(uint64_t pos) {
     uint32_t i;
     for (i = 0; i < RB_DMUBWSUB_VRAM_DW; i++)
         vr[i] = RB_DMUBWSUB_UNREAD;
-    if (g_mmidx_lock) IOSimpleLockLock(g_mmidx_lock);      /* 3bnd-p: shared MM_INDEX */
+    IOInterruptState mmIs = 0;
+    if (g_mmidx_lock) mmIs = IOSimpleLockLockDisableInterrupt(g_mmidx_lock);  /* 3bnd-p: shared MM_INDEX */
     const uint32_t rc = rb_dmubwsub_vram_read(&g_hw, pos, vr, RB_DMUBWSUB_VRAM_DW);
-    if (g_mmidx_lock) IOSimpleLockUnlock(g_mmidx_lock);
+    if (g_mmidx_lock) IOSimpleLockUnlockEnableInterrupt(g_mmidx_lock, mmIs);
     rbgpu_diag_set_num("dmubw_vram_rc", rc);
     rbgpu_publish_blob("RBDMUBWVram", vr, sizeof(vr));
     rbgpu_diag_set_num("dmub_cmd0_w0", vr[0]);
@@ -11687,7 +11707,7 @@ static void rbgpu_dmubf_publish(void) {
     uint32_t i, n;
     if (!g_dmubw_on || g_mmidx_lock == nullptr)
         return;
-    IOSimpleLockLock(g_mmidx_lock);
+    const IOInterruptState mmIs = IOSimpleLockLockDisableInterrupt(g_mmidx_lock);
     rb_dmubf_pack(&g_dmubf, g_dmubf_code, pk);
     rb_dmubf_pack_last(&g_dmubf, lastw);                 /* 3bnd-w */
     n = g_dmubf.n;
@@ -11696,7 +11716,7 @@ static void rbgpu_dmubf_publish(void) {
         for (i = 0u; i < n * RB_DMUBF_REC_DW; i++)
             recs[i] = flat[i];
     }
-    IOSimpleLockUnlock(g_mmidx_lock);
+    IOSimpleLockUnlockEnableInterrupt(g_mmidx_lock, mmIs);
     rbgpu_publish_blob("RBDMUBFCls", pk, sizeof(pk));
     rbgpu_publish_blob("RBDMUBFCmds", recs, sizeof(recs));
     rbgpu_publish_blob("RBDMUBFLast", lastw, sizeof(lastw));   /* 3bnd-w */
@@ -11788,9 +11808,9 @@ uint32_t rbgpu_dmubf_dial_allow(uint32_t mask) {
         if (g_mmidx_lock == nullptr) {
             v = RB_DMUBF_DIAL_NOLOCK;
         } else {
-            IOSimpleLockLock(g_mmidx_lock);
+            const IOInterruptState mmIs = IOSimpleLockLockDisableInterrupt(g_mmidx_lock);
             g_dmubf.mask = out;
-            IOSimpleLockUnlock(g_mmidx_lock);
+            IOSimpleLockUnlockEnableInterrupt(g_mmidx_lock, mmIs);
         }
     }
     rbgpu_diag_set_num("dmubf_dial_v", v);
@@ -12317,8 +12337,8 @@ static rb_pipelog_t g_pl;                          /* zero until armed */
 static uint32_t     g_pl_pub_noted = 0u;           /* refresh-thread only: last note's total */
 
 bool rbgpu_leaf_lock_ok(void);   /* RembrandtGPUPeer.cpp: the leaf lock exists */
-void rbgpu_leaf_lock(void);
-void rbgpu_leaf_unlock(void);
+IOInterruptState rbgpu_leaf_lock(void);   /* interrupts off until the unlock */
+void rbgpu_leaf_unlock(IOInterruptState is);
 
 /* 3bnd-ec: the offer runs under the leaf lock, so two hooks cannot both reserve the last
  * slot. Without the lock (not yet allocated) the call is skipped. */
@@ -12326,9 +12346,9 @@ static void rbgpu_pl_offer(uint32_t kind, uint32_t index, uint32_t ret, int self
                            uint32_t selfidx, int fbOk, uint64_t fbId, int clsOk, const char *cls) {
     if (!rbgpu_leaf_lock_ok())
         return;
-    rbgpu_leaf_lock();
+    const IOInterruptState leafIs = rbgpu_leaf_lock();
     const int staged = rb_pipelog_offer(&g_pl, kind, index, ret, selfOk, selfidx, fbOk, fbId, clsOk, cls);
-    rbgpu_leaf_unlock();
+    rbgpu_leaf_unlock(leafIs);
     if (staged)
         rbgpu_pub_request(RB_PIPELOG_PUB_BIT);   /* the refresh publishes; never here */
 }
@@ -14046,6 +14066,7 @@ static void rbgpu_train_feed(uint32_t op, uint32_t reg, uint32_t enc, uint32_t v
 }
 
 static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
+    if (rbgpu_ih_open(reg)) { return orig_dal_rvr(self, reg); }          /* 3bnd-ft */
     reg = rbgpu_dpg_remap_read(reg);
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
@@ -14059,6 +14080,7 @@ static uint32_t hooked_dal_rvr(void *self, uint32_t reg) {
 }
 
 static uint32_t hooked_dal_hwr_2pj(void *self, uint32_t reg) {
+    if (rbgpu_ih_open(reg)) { return orig_dal_hwr_2pj(self, reg); }      /* 3bnd-ft */
     reg = rbgpu_dpg_remap_read(reg);
     uint32_t subst = 0;
     if (rbgpu_dpg_guard(reg, &subst))
@@ -16073,6 +16095,23 @@ static void rbgpu_vhs_apply(KernelPatcher &patcher, size_t id,
     }
 }
 
+/* 3bnd-ft: Apple's own sleep and wake for its interrupt manager.  Wake runs the
+ * whole ring setup again (0xc128966 flag 0x1000000 -> 0xc138a9f), which is what
+ * lets the ring be brought up on a running system. */
+static void (*g_ih_sleep)(void *);
+static void (*g_ih_wake)(void *);
+__attribute__((noinline))
+static void rbgpu_ih_solve_3bndft(KernelPatcher &patcher, size_t id,
+                                  mach_vm_address_t address, size_t size) {
+    g_ih_sleep = reinterpret_cast<void (*)(void *)>(patcher.solveSymbol(
+        id, "__ZN34AMDRadeonX6000_AmdInterruptManager15sleepInterruptsEv", address, size));
+    if (!g_ih_sleep) { patcher.clearError(); }
+    g_ih_wake = reinterpret_cast<void (*)(void *)>(patcher.solveSymbol(
+        id, "__ZN34AMDRadeonX6000_AmdInterruptManager14wakeInterruptsEv", address, size));
+    if (!g_ih_wake) { patcher.clearError(); }
+    rbgpu_diag_set_num("ih_solved", (g_ih_sleep ? 1u : 0u) + (g_ih_wake ? 1u : 0u));
+}
+
 /* 3dpg: seed dpg_* diag keys and route readValidateReg32 out of processX6000FB's
  * stack frame (-Wframe-larger-than=1024). */
 __attribute__((noinline))
@@ -16827,9 +16866,9 @@ static uint32_t rbgpu_vram_dump_body(uint64_t arg, uint64_t *off_o, uint32_t *le
         const uint32_t ndw = rb_vramdump_chunk_dw(len, done);
         if (ndw == 0u)
             break;
-        IOSimpleLockLock(g_mmidx_lock);
+        const IOInterruptState mmIs = IOSimpleLockLockDisableInterrupt(g_mmidx_lock);
         rd = rb_dmubwsub_vram_read(&g_hw, off + done, &g_vram_buf[done / 4u], ndw);
-        IOSimpleLockUnlock(g_mmidx_lock);
+        IOSimpleLockUnlockEnableInterrupt(g_mmidx_lock, mmIs);
         if (rd != RB_DMUBWSUB_VR_OK)
             return RB_VRAMDUMP_RD_BASE + rd;
         done += ndw * 4u;
@@ -17681,10 +17720,10 @@ static void mlog_note(uint32_t kind, uint32_t fb, uint32_t flags, uint32_t ret,
     /* 3bnd-ec: offered under the leaf lock (see rbgpu_pl_offer). */
     if (!rbgpu_leaf_lock_ok())
         return;
-    rbgpu_leaf_lock();
+    const IOInterruptState leafIs = rbgpu_leaf_lock();
     const int staged = rb_modelog_offer(&g_mlog, kind, fb, flags, ret, rbgpu_uptime_ms32(),
                                         arg_lo, arg_hi, out, raw, info);
-    rbgpu_leaf_unlock();
+    rbgpu_leaf_unlock(leafIs);
     if (staged)
         rbgpu_pub_request(RBGPU_PUB_MODELOG);   /* 3bnd-af: never publish from a hook */
 }
@@ -17972,9 +18011,9 @@ static uint8_t hooked_rng(const void *timing, const void *range, uint32_t n) {
         g_rng_lifted++;
     if (!rbgpu_leaf_lock_ok())
         return out;
-    rbgpu_leaf_lock();
+    const IOInterruptState leafIs = rbgpu_leaf_lock();
     (void)rb_rangelog_offer(&g_rng, orig ? 1u : 0u, n, rbgpu_uptime_ms32(), tr, rr);
-    rbgpu_leaf_unlock();
+    rbgpu_leaf_unlock(leafIs);
     rbgpu_pub_request(RB_RANGELOG_PUB_BIT);   /* 3bnd-af: never publish from a hook */
     return out;
 }
@@ -18201,6 +18240,7 @@ void RGPU::processX6000FB(KernelPatcher &patcher, size_t id,
     rbgpu_diag_set_str("dpr_first_dead_ctx2", "");
 
     rbgpu_dpg_apply(patcher, id, address, size);
+    rbgpu_ih_solve_3bndft(patcher, id, address, size);
 
     KernelPatcher::RouteRequest ga(
         "__ZN29AMDRadeonX6000_AmdGpuWrangler24vendor_doDeviceAttributeEjPmmS0_S0_P25IOExternalMethodArguments",
@@ -24129,6 +24169,64 @@ static void rbgpu_irq_find_fb_3bndfq(void) {
         break;
     }
     it->release();
+}
+
+/* 3bnd-ft: the RBGPUIhRing dial (rb_ihpass.h).  0 off, 1 dry, 2 on, 3 report.
+ * Returns 0, or why it did nothing (also in ih_rc). */
+#define RB_IH_FB_MANAGER 0x8a58u   /* AmdRadeonFramebuffer: registerForInterruptType */
+static uint32_t rbgpu_ih_rd(uint32_t dw) {
+    return orig_dal_rvr(g_dmub_self, rb_dmub_arg(dw, g_dal_enc));
+}
+static uint32_t rbgpu_ih_dial_body(uint32_t v) {
+    if (v > 3u) { return 1; }
+    if (!g_ih_sleep || !g_ih_wake || !orig_dal_w2_2ph) { return 2; }
+    if (!rbgpu_dmub_self_live()) { return 3; }
+    if (v != 3u) {
+        rbgpu_irq_find_fb_3bndfq();
+        if (!g_rb_irq_fb) { return 4; }
+        OSObject *mgr = *reinterpret_cast<OSObject **>(
+            static_cast<uint8_t *>(g_rb_irq_fb) + RB_IH_FB_MANAGER);
+        if (reinterpret_cast<uintptr_t>(mgr) < 0xffffff8000000000ull) { return 5; }
+        const OSMetaClass *mc = mgr->getMetaClass();
+        const char *cls = mc ? mc->getClassName() : nullptr;
+        if (!cls || strncmp(cls, "AMDRadeonX6000_AmdInterruptManager",
+                            strlen("AMDRadeonX6000_AmdInterruptManager")) != 0) { return 6; }
+        if (v != RB_IH_MODE_OFF) {
+            const uint32_t was = rbgpu_ih_rd(RB_IH_CHICKEN);
+            rbgpu_diag_set_num("ih_chk0", was);
+            if (was == 0xffffffffu) { return 7; }
+            orig_dal_w2_2ph(g_dmub_self, rb_dmub_arg(RB_IH_CHICKEN, g_dal_enc),
+                            was | RB_IH_CHICKEN_GPA);
+            const uint32_t now = rbgpu_ih_rd(RB_IH_CHICKEN);
+            rbgpu_diag_set_num("ih_chk1", now);
+            g_ih.gpa_ok = (now & RB_IH_CHICKEN_GPA) ? 1u : 0u;
+            if (!g_ih.gpa_ok) { return 8; }
+            g_ih.mode = v;
+        }
+        /* Off: the ring's own shutdown must still reach the chip, so the gate
+         * closes after the sleep; the wake then leaves it as a stock boot does. */
+        g_ih_sleep(mgr);
+        if (v == RB_IH_MODE_OFF) { g_ih.mode = v; }
+        g_ih_wake(mgr);
+    }
+    rbgpu_diag_set_num("ih_mode",  g_ih.mode);
+    rbgpu_diag_set_num("ih_pass",  g_ih.passed);
+    rbgpu_diag_set_num("ih_gated", g_ih.gated);
+    rbgpu_diag_set_num("ih_sent",  g_ih.cntl);
+    rbgpu_diag_set_num("ih_cntl",  rbgpu_ih_rd(RB_IH_RB_CNTL));
+    rbgpu_diag_set_num("ih_base",  rbgpu_ih_rd(RB_IH_RB_BASE));
+    rbgpu_diag_set_num("ih_rptr",  rbgpu_ih_rd(RB_IH_RB_RPTR));
+    rbgpu_diag_set_num("ih_wptr",  rbgpu_ih_rd(RB_IH_RB_WPTR));
+    return 0;
+}
+uint32_t rbgpu_ih_dial_3bndft(uint32_t v) {
+    static volatile UInt32 busy = 0;
+    if (!OSCompareAndSwap(0, 1, &busy)) { return 9; }
+    const uint32_t rc = rbgpu_ih_dial_body(v);
+    if (v != 3u) { rbgpu_diag_set_num("ih_rc", rc); }   /* a report keeps the last answer */
+    rbgpu_log("3bnd-ft: IH ring dial %u -> %u (mode %u)", v, rc, g_ih.mode);
+    busy = 0;
+    return rc;
 }
 
 uint32_t rbgpu_irq_try_3bndfp(uint32_t on) {

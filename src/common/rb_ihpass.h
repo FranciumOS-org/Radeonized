@@ -1,0 +1,74 @@
+/* SPDX-License-Identifier: MIT */
+/* 3bnd-ft: which of Apple's interrupt-ring (IH) register writes reach the chip.
+ *
+ * The DAL write policy refuses what it does not list, and the IH ring was never
+ * listed: RBDIG2Drop held 0x1120 (IH_RB_CNTL) eight times, its base, pointers and
+ * write-back address.  The ring stayed off, so no GPU interrupt ever arrived.
+ *
+ * Only ring 0's own registers pass, and only while a dial opens them.  Clock and
+ * memory gating, storm control, rings 1 and 2 and the NBIO words stay refused:
+ * MSI does not need them.  Offsets: OSSSYS seg0 0x10a0 + osssys_5_0_0_offset.h. */
+#ifndef RB_IHPASS_H
+#define RB_IHPASS_H
+
+#include <stdint.h>
+
+#define RB_IH_RB_CNTL       0x1120u
+#define RB_IH_RB_BASE       0x1121u
+#define RB_IH_RB_BASE_HI    0x1122u
+#define RB_IH_RB_RPTR       0x1123u
+#define RB_IH_RB_WPTR       0x1124u
+#define RB_IH_DOORBELL_RPTR 0x1127u
+#define RB_IH_CNTL          0x1160u
+/* 0x18d on OSSSYS 5.2.1 (navi10_ih.c, mmIH_CHICKEN_Sienna_Cichlid), not 0x18c.
+ * Apple expects firmware to have set GPA_ENABLE; nothing sets it on an APU. */
+#define RB_IH_CHICKEN       0x122du
+#define RB_IH_CHICKEN_GPA   0x10u
+
+#define RB_IH_CNTL_ENABLE   0x00000001u
+#define RB_IH_CNTL_INTR     0x00020000u
+#define RB_IH_CNTL_SPACE(v) (((v) >> 28) & 7u)
+#define RB_IH_SPACE_BUS     1u      /* Apple's ring is system memory */
+
+#define RB_IH_MODE_OFF      0u
+#define RB_IH_MODE_DRY      1u      /* ring on, interrupt off: look before it fires */
+#define RB_IH_MODE_FULL     2u
+
+typedef struct {
+    volatile uint32_t mode;
+    uint32_t gpa_ok;        /* RB_IH_CHICKEN read back with GPA_ENABLE set */
+    uint32_t base;          /* last IH_RB_BASE that passed */
+    uint32_t passed;
+    uint32_t gated;         /* enables refused by the checks below */
+    uint32_t cntl;          /* last IH_RB_CNTL as sent */
+} rb_ihpass_t;
+
+static inline int rb_ih_core(uint32_t dw)
+{
+    return (dw >= RB_IH_RB_CNTL && dw <= RB_IH_DOORBELL_RPTR) || dw == RB_IH_CNTL;
+}
+
+/* 1 = send *out, 0 = not ours, the normal policy decides.  The ring is turned on
+ * only with a base this session wrote, in bus-address space, with the chip
+ * accepting bus addresses: otherwise the GPU would write somewhere unintended. */
+static inline int rb_ih_write(rb_ihpass_t *s, uint32_t dw, uint32_t val, uint32_t *out)
+{
+    const uint32_t mode = s->mode;
+    if (mode == RB_IH_MODE_OFF || !rb_ih_core(dw)) { return 0; }
+    if (dw == RB_IH_RB_BASE) { s->base = val; }
+    if (dw == RB_IH_RB_CNTL) {
+        if ((val & RB_IH_CNTL_ENABLE) &&
+            (!s->gpa_ok || s->base == 0u ||
+             RB_IH_CNTL_SPACE(val) != RB_IH_SPACE_BUS)) {
+            val &= ~(RB_IH_CNTL_ENABLE | RB_IH_CNTL_INTR);
+            s->gated++;
+        }
+        if (mode != RB_IH_MODE_FULL) { val &= ~RB_IH_CNTL_INTR; }
+        s->cntl = val;
+    }
+    s->passed++;
+    *out = val;
+    return 1;
+}
+
+#endif /* RB_IHPASS_H */

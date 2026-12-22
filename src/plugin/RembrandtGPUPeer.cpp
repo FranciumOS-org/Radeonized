@@ -175,6 +175,7 @@ extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
 extern uint32_t rbgpu_extflip_dial(uint32_t v);   /* 3bnd-dm */
 extern uint32_t rbgpu_extflip_pace_dial(uint32_t v); /* 3bnd-fm */
 extern uint32_t rbgpu_irq_try_3bndfp(uint32_t on);   /* 3bnd-fp */
+extern uint32_t rbgpu_ih_dial_3bndft(uint32_t v);    /* 3bnd-ft */
 extern uint32_t rbgpu_follow_dial(uint32_t v);    /* 3bnd-dr: RBGPUFollow */
 extern uint32_t rbgpu_follow_sel_dial(uint32_t v); /* 3bnd-ep: RBGPUFollowSel */
 extern uint32_t rbgpu_follow_fmt_dial(uint32_t v); /* 3bnd-ep: RBGPUFollowFmt */
@@ -274,8 +275,14 @@ static IOSimpleLock *g_pendLock = nullptr;      /* leaf lock: never held across 
  * check. They take this leaf lock for the offer only (never across a publish). When the
  * lock is not allocated the offer is skipped, which records nothing and corrupts nothing. */
 bool rbgpu_leaf_lock_ok(void) { return g_pendLock != nullptr; }
-void rbgpu_leaf_lock(void) { if (g_pendLock) IOSimpleLockLock(g_pendLock); }
-void rbgpu_leaf_unlock(void) { if (g_pendLock) IOSimpleLockUnlock(g_pendLock); }
+/* 3bnd-ft: with the IH ring on, DAL hooks also run in the interrupt handler, so a
+ * holder must not be interruptible: the handler would spin on its own CPU. */
+IOInterruptState rbgpu_leaf_lock(void) {
+    return g_pendLock ? IOSimpleLockLockDisableInterrupt(g_pendLock) : 0;
+}
+void rbgpu_leaf_unlock(IOInterruptState is) {
+    if (g_pendLock) IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
+}
 static rb_pend_t     g_pendQ;                   /* guarded by g_pendLock */
 static PendOp        g_pend[RBGPU_PEND_N];      /* guarded by g_pendLock */
 static rb_numtab_t   g_numTab;                  /* guarded by g_pendLock */
@@ -446,14 +453,14 @@ void rbgpu_pend_init(void) {
         }
     }
     if (g_pendLock) {
-        IOSimpleLockLock(g_pendLock);
+        const IOInterruptState is = IOSimpleLockLockDisableInterrupt(g_pendLock);
         if (g_pendQ.cap == 0u) {
             rb_pend_init(&g_pendQ, RBGPU_PEND_N);
         }
         if (g_numTab.cap == 0u) {                    /* 3bnd-ak */
             rb_numtab_init(&g_numTab, g_numSlots, RBGPU_NUMTAB_N);
         }
-        IOSimpleLockUnlock(g_pendLock);
+        IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
     }
 }
 
@@ -479,7 +486,7 @@ static void rbgpu_pend_num(const char *key, uint64_t val, bool inc) {
     if (!g_pendLock) {
         return;
     }
-    IOSimpleLockLock(g_pendLock);
+    const IOInterruptState is = IOSimpleLockLockDisableInterrupt(g_pendLock);
     if (!inc && g_rbgpu_ptr_redact && rb_kptr_num(val)) {   /* 3bnd-dz */
         val = 0;
     }
@@ -488,7 +495,7 @@ static void rbgpu_pend_num(const char *key, uint64_t val, bool inc) {
     } else {
         rb_numtab_put(&g_numTab, key ? key : "", val);
     }
-    IOSimpleLockUnlock(g_pendLock);
+    IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
 }
 
 // `cut` is the caller's own truncation flag (a vsnprintf that ran out of room).
@@ -498,7 +505,7 @@ static void rbgpu_pend_text(uint8_t kind, const char *key, const char *text, boo
     }
     const char *src = text ? text : "";
     const uint64_t when = mach_absolute_time();
-    IOSimpleLockLock(g_pendLock);
+    const IOInterruptState is = IOSimpleLockLockDisableInterrupt(g_pendLock);
     /* 3bnd-al: a string still queued under this key takes the new value in place.
      * The DAL ring republishes eight strings every 256th register op, which
      * filled the queue between two drains (pend_drop_own). */
@@ -524,7 +531,7 @@ static void rbgpu_pend_text(uint8_t kind, const char *key, const char *text, boo
             rb_pend_note_trunc(&g_pendQ);
         }
     }
-    IOSimpleLockUnlock(g_pendLock);
+    IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
 }
 
 static void rbgpu_pend_logv(uint8_t kind, const char *tag, const char *fmt, va_list va) {
@@ -532,7 +539,7 @@ static void rbgpu_pend_logv(uint8_t kind, const char *tag, const char *fmt, va_l
         return;
     }
     const uint64_t when = mach_absolute_time();
-    IOSimpleLockLock(g_pendLock);
+    const IOInterruptState is = IOSimpleLockLockDisableInterrupt(g_pendLock);
     if (PendOp *op = rbgpu_pend_claim_locked(kind)) {
         op->kind = kind;
         rbgpu_pend_put_key(op, tag);
@@ -545,7 +552,7 @@ static void rbgpu_pend_logv(uint8_t kind, const char *tag, const char *fmt, va_l
         }
         if (g_rbgpu_ptr_redact) { rb_kptr_text_scrub(op->text); }   /* 3bnd-dz */
     }
-    IOSimpleLockUnlock(g_pendLock);
+    IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
 }
 
 void rbgpu_log(const char *fmt, ...) {
@@ -644,9 +651,9 @@ static void rbgpu_pend_drain(void) {
      * taken under the spin lock and applied outside it. */
     for (uint32_t cursor = 0;;) {
         rb_numslot_t num;
-        IOSimpleLockLock(g_pendLock);
+        const IOInterruptState is = IOSimpleLockLockDisableInterrupt(g_pendLock);
         const int32_t ns = rb_numtab_take(&g_numTab, &cursor, &num);
-        IOSimpleLockUnlock(g_pendLock);
+        IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
         if (ns < 0) {
             break;
         }
@@ -660,24 +667,24 @@ static void rbgpu_pend_drain(void) {
     PendOp cur;
     for (;;) {
         int32_t slot = -1;
-        IOSimpleLockLock(g_pendLock);
+        const IOInterruptState is = IOSimpleLockLockDisableInterrupt(g_pendLock);
         slot = rb_pend_pop(&g_pendQ);
         if (slot >= 0) {
             cur = g_pend[slot];
         }
-        IOSimpleLockUnlock(g_pendLock);
+        IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
         if (slot < 0) {
             break;
         }
         rbgpu_pend_apply_locked(&cur);
     }
 
-    IOSimpleLockLock(g_pendLock);
+    const IOInterruptState is = IOSimpleLockLockDisableInterrupt(g_pendLock);
     const uint32_t dropped = g_pendQ.dropped;
     const uint32_t trunc   = g_pendQ.trunc;
     const uint32_t ownDrop = g_pendOwnDrop;         /* 3bnd-ak */
     const uint32_t numDrop = g_numTab.dropped;
-    IOSimpleLockUnlock(g_pendLock);
+    IOSimpleLockUnlockEnableInterrupt(g_pendLock, is);
     if (dropped) {
         rbgpu_diag_set_num_locked("pend_drop", dropped);
     }
@@ -4819,6 +4826,13 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
             }
         }
         if (rbgpu_irq_try_3bndfp(dirq->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-ft: Apple's interrupt ring. 0 off, 1 dry (ring on, interrupt off), 2 on. */
+    OSNumber *dih = OSDynamicCast(OSNumber, dict->getObject("RBGPUIhRing"));
+    if (dih) {
+        handled++;
+        if (rbgpu_ih_dial_3bndft(dih->unsigned32BitValue()) != 0u)
             rc = kIOReturnBadArgument;
     }
     /* 3bnd-dr: -rbgpufollow runtime dial. 0 stops the HUBP1 follow, 1 re-arms it (when routed). */
