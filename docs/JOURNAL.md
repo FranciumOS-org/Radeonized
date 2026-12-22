@@ -79177,3 +79177,11 @@ get_wptr (c139344, and c13644f for the other ring version) reads ring+0x48 when
 ring+0xe4 bit 1, else register 0x1124. `ihwatch.sh reg` (dial 5) NOPs that jne in both
 (rb_ih_wb_sites, ih_wbn 2, ih_reg 1) for the trial; `off` restores the bytes. Open
 risk: if the ring entries are as late as WPTR, events are read before they arrive.
+
+#### It works: interrupts arrive (2026-12-22, b=790, plugin 9EA4A57C)
+`ihwatch.sh reg`: full 2 s, cut 2 (time), no storm, no freeze. ih_irqs 430 (~215/s),
+peak 27 per 100 ms, ih_wbn 2, ih_reg 1. Every traced write: RPTR = the WPTR register
+(run 384: both 0x3040), so one entry per interrupt. So Apple's write-back copy was the
+whole storm. gapload did NOT improve (34.4 / 38.4 ms, gap p90 1.78, baseline
+28-31): completions still noticed by the poll. Next: which clients are in the ring
+and whether the timestamp callback runs (`ihwatch.sh reg` now runs dtrace too).

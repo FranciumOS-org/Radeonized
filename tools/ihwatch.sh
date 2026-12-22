@@ -1,6 +1,6 @@
 #!/bin/sh
 # 3bnd-ft: sudo sh tools/ihwatch.sh dry|trial|norearm|reg - turns the interrupt ring on, makes
-# GPU work and turns it off.  dry: interrupt off, dtrace shows the ring entries.
+# GPU work and turns it off.  dry: interrupt off.  dry and reg: dtrace counts the ring entries and calls.
 # trial: interrupt on, the plugin cuts it off within 2 s; its counters and NVRAM
 # rbgpu-ih say what happened.  norearm: the trial without RPTR_REARM.
 # reg: the trial with Apple's handler reading WPTR from the chip.
@@ -10,7 +10,7 @@ case $mode in dry|trial|norearm|reg) ;; *) echo "usage: ihwatch.sh dry|trial|nor
 out=build/ihwatch-$mode.txt
 trace=build/ihwatch-$mode.dtrace
 rm -f "$out" "$trace"
-if [ $mode = dry ]; then
+if [ $mode = dry ] || [ $mode = reg ]; then
     # Not dtrace -c: it splits the command on spaces, so a quoted sh -c never runs.
     dtrace -s tools/ihwatch.d -o "$trace" &
     d=$!
@@ -23,7 +23,7 @@ if [ $mode = dry ]; then
 fi
 sync
 {
-    build/out/irqtry on >/dev/null
+    build/out/irqtry on
     build/out/ihring "$mode"
     env -u DYLD_INSERT_LIBRARIES build/gapload
     env -u DYLD_INSERT_LIBRARIES build/gapload
@@ -33,7 +33,7 @@ sync
     build/out/ihring off
 } 2>&1 | tee "$out"
 sync
-if [ $mode = dry ]; then
+if [ $mode = dry ] || [ $mode = reg ]; then
     sleep 2
     kill -TERM $d; wait $d
     echo "-- dtrace" | tee -a "$out"
