@@ -78973,3 +78973,11 @@ RBRangeLog, live on plugin E12DF041: `validateTimingRange` gets range max pclk 1
 - Boot on 93A9FA61 with `-rbgpudalhbr2`: MSI at 1920x1080 100 Hz (user picked it; system_profiler reads 100.00 Hz, `dlp_rate` 20). This confirms 3bnd-fk's inference that HBR x2 was the refusal.
 - Both tokens added to `rb_board_on_tokens` (32). The two `-rbgpu1080` sites read `rbgpu_arg` now, not `checkKernelArgument`.
 - 1080p range lift cap 600 MHz; the DAL's stream validation still refuses what the link cannot carry. Above 228 MHz is not measured (the MSI stops at 100 Hz).
+
+## 3bnd-fm (2026-12-21): the external was capped at 50 fps by our own 20 ms tick
+
+- Measured on the live 100 Hz desktop with a CAMetalLayer pacing tool (session scratchpad `bench/pace.m`): MSI 48 fps shown, interval p50 20.6 ms, submit->screen p50 ~80 ms. Internal the same run: ~125 fps of 144, 12-15 % of frames one vblank late.
+- Peer counters agree: `ext_done` 3947 = `ext_pres_deq` 3947, `ext_ready` 0: every external completion came from the presenter pump, one per `RB_EXTFLIP_TICK_MS` tick at most. The tick was chosen when the MSI ran 720p50 (3bnd-dm).
+- GPU itself is not the limit: an integer compute loop reaches ~400 G-iterations/s (4 ALU ops each, result checked on the CPU), close to 12 CU x 64 x 2.2 GHz. FMA loops read 9 TFLOPS, above the chip's peak, so the compiler folded them: discard.
+- Change: the presenter dequeue now waits for OTG1's frame counter to move and HUBP1 flip-pending to clear (`rb_extflip_vbl`, polled at 1 ms while active, 8 ms idle; 100 ms fail-safe). Dial `RBGPUExtPace` (0 old timer, 1 scanout, default), boot-arg `-rbgpunoextvbl`. Counters `ext_pace ext_paced ext_vbltmo ext_unread`.
+- Not measured yet: the new path on hardware.

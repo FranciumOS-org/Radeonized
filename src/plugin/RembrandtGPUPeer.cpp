@@ -173,6 +173,7 @@ extern uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low);
 extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
 extern uint32_t rbgpu_extflip_dial(uint32_t v);   /* 3bnd-dm */
+extern uint32_t rbgpu_extflip_pace_dial(uint32_t v); /* 3bnd-fm */
 extern uint32_t rbgpu_follow_dial(uint32_t v);    /* 3bnd-dr: RBGPUFollow */
 extern uint32_t rbgpu_follow_sel_dial(uint32_t v); /* 3bnd-ep: RBGPUFollowSel */
 extern uint32_t rbgpu_follow_fmt_dial(uint32_t v); /* 3bnd-ep: RBGPUFollowFmt */
@@ -4788,6 +4789,13 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (dext) {
         handled++;
         if (rbgpu_extflip_dial(dext->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-fm: external flip pacing. 0 the old 20 ms timer, 1 scanout (default). */
+    OSNumber *dpace = OSDynamicCast(OSNumber, dict->getObject("RBGPUExtPace"));
+    if (dpace) {
+        handled++;
+        if (rbgpu_extflip_pace_dial(dpace->unsigned32BitValue()) != 0u)
             rc = kIOReturnBadArgument;
     }
     /* 3bnd-dr: -rbgpufollow runtime dial. 0 stops the HUBP1 follow, 1 re-arms it (when routed). */

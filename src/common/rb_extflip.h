@@ -239,6 +239,74 @@ static inline void rb_extflip_pres_done(struct rb_extflip_st *s, uint32_t locked
     s->pres_pend = 0u;
 }
 
+/* 3bnd-fm: pace the presenter dequeue from the external's own scanout instead of the 20 ms
+ * tick (which capped the external at 50 flips/s whatever its mode; 48 fps measured at 100 Hz).
+ * A dequeue is allowed once OTG1's frame counter has moved since the flip was first seen
+ * outstanding and HUBP1 no longer reports it pending. The thread_call period is only the
+ * polling cadence. A counter that does not move completes after RB_EXTFLIP_VBL_MAX_MS
+ * (counted); registers that cannot be read, or the dial off, keep the old 20 ms behaviour.
+ * The counter reads 0 while the DAL gathers registers for DMUB, so 0 is "no information". */
+#define RB_EXTFLIP_OTG1_FC_DW      0x508cu   /* OTG1_OTG_STATUS_FRAME_COUNT (0x34c0 + 0x1bcc) */
+#define RB_EXTFLIP_HUBP1_FLIP_DW   0x3bb7u   /* HUBPREQ1_DCSURF_FLIP_CONTROL (0x34c0 + 0x6f7) */
+#define RB_EXTFLIP_FLIP_PENDING    0x100u    /* SURFACE_FLIP_PENDING                          */
+#define RB_EXTFLIP_VBL_FAST_MS     1u        /* poll: a flip is outstanding or recently was   */
+#define RB_EXTFLIP_VBL_IDLE_MS     8u
+#define RB_EXTFLIP_VBL_ACTIVE_MS   200u
+#define RB_EXTFLIP_VBL_MAX_MS      100u
+
+struct rb_extflip_vbl {
+    uint32_t on;        /* dial: 1 vblank pacing, 0 the old timer                */
+    uint32_t wait;      /* 1 while fc0/t0 describe the outstanding flip          */
+    uint32_t fc0;       /* frame count when it was first seen (0 until readable) */
+    uint32_t t0_ms;
+    uint32_t last_ms;   /* last time anything was outstanding                    */
+    uint32_t active;    /* last_ms is meaningful                                 */
+    uint32_t rd_ok;     /* last register read worked                             */
+    uint32_t paced;     /* dequeues released by a new frame                      */
+    uint32_t timeout;   /* released by RB_EXTFLIP_VBL_MAX_MS                     */
+    uint32_t unread;    /* released because the registers were unreadable        */
+};
+
+static inline void rb_extflip_vbl_init(struct rb_extflip_vbl *v, uint32_t on) {
+    v->on = on ? 1u : 0u;
+    v->wait = 0u; v->fc0 = 0u; v->t0_ms = 0u; v->last_ms = 0u; v->active = 0u;
+    v->rd_ok = 0u; v->paced = 0u; v->timeout = 0u; v->unread = 0u;
+}
+
+/* 1 when the outstanding flip may be dequeued now. Call every tick, out_nz 0 included.
+ * The wait is kept until rb_extflip_vbl_done, so a busy presenter lock retries at once. */
+static inline uint32_t rb_extflip_vbl_gate(struct rb_extflip_vbl *v, uint32_t out_nz,
+                                           uint32_t rd_ok, uint32_t fc, uint32_t flip,
+                                           uint32_t now_ms) {
+    v->rd_ok = rd_ok ? 1u : 0u;
+    if (!out_nz) { v->wait = 0u; return 0u; }
+    v->last_ms = now_ms;
+    v->active = 1u;
+    if (!v->on) return 1u;
+    if (!rd_ok) { v->unread = rb_extflip_sat(v->unread); return 1u; }
+    if (!v->wait) { v->wait = 1u; v->fc0 = fc; v->t0_ms = now_ms; return 0u; }
+    if (v->fc0 == 0u) v->fc0 = fc;
+    if (fc != 0u && fc != v->fc0 && !(flip & RB_EXTFLIP_FLIP_PENDING)) {
+        v->paced = rb_extflip_sat(v->paced);
+        return 1u;
+    }
+    if (now_ms - v->t0_ms >= RB_EXTFLIP_VBL_MAX_MS) {
+        v->timeout = rb_extflip_sat(v->timeout);
+        return 1u;
+    }
+    return 0u;
+}
+
+static inline void rb_extflip_vbl_done(struct rb_extflip_vbl *v) { v->wait = 0u; }
+
+/* The thread_call period. */
+static inline uint32_t rb_extflip_vbl_period(const struct rb_extflip_vbl *v, uint32_t now_ms) {
+    if (!v->on || !v->rd_ok) return RB_EXTFLIP_TICK_MS;
+    if (v->wait || (v->active && now_ms - v->last_ms < RB_EXTFLIP_VBL_ACTIVE_MS))
+        return RB_EXTFLIP_VBL_FAST_MS;
+    return RB_EXTFLIP_VBL_IDLE_MS;
+}
+
 /* The completion answer. orig is the original's bool (0 or 1). fbix is pipe+0x284.
  * is_cur: the transaction is the pipe's current one (pipe+0x248 == txn). idOk and id
  * come from the txn ID read. Returns the answer the hook must return. Hook-safe: no

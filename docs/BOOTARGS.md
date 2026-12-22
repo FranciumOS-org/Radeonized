@@ -57,6 +57,7 @@ user's decision.
 - `-rbgpudallinkset` (3dls, needs `-rbgpudal`): runtime dial, `sudo build/out/linkset list` then `set <link> <lanes 1|2|4> <rate 0x6|0xa|0x14>` or `clear <link>`; no eDP refusal yet, so `list` first (`src/common/rb_dplinkset.h`, 3bnd-ai).
 - `-rbgpudallinkpref` (3dlp, needs `-rbgpudal`): DP / DP MST link preference 2 lanes, rate 0x0a at boot; routes the setter (0xc0c7fd0) and the preferred-or-cap getter (0xc0c8134). eDP and LVDS never touched (`src/common/rb_dlpref.h`, 3bnd-an).
 - `-rbgpudalhbr2` (3bnd-fk, needs `-rbgpudallinkpref`, on by default on this board): the preference asks for HBR2 (0x14) instead of HBR (0x0a). Needed for 1080p above 60 Hz. Board default since 3bnd-fl; disarm with `-rbgpunodalhbr2` if the external stays dark.
+- `-rbgpunoextvbl` — 3bnd-fm: start with the external flips on the old 20 ms timer (capped at 50 fps) instead of OTG1 scanout pacing. Live dial `RBGPUExtPace` (0/1).
 - `-rbgpudigfe` (3bnd-ae, needs `-rbgpudaldig2` and `rbgpudalenc=`): at the DP2 trigger writes, SYMCLKC 0x162 to Linux 0x221 and DIG2_DIG_BE_CNTL 0x5770 bit 10 (`src/common/rb_digfe.h`); readouts `digfe_*`.
 - `-rbgpunomodelog` (3bnd-bg, default ON under `-rbgpudal`): disarms the RBModeLog recorder (validateDetailedTiming / addTimingInfo / validateTimingForSafeMode log; `tools/re/modelog_decode.py`).
 - `-rbgpumodeallow` (3bi, needs `-rbgpudal`): routes notifyModeValidation and returns 0 for 0xe00002e6 only (`src/common/rb_modeallow.h`); counters `modeallow_*`.

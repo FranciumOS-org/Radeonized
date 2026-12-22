@@ -12599,6 +12599,16 @@ static volatile uintptr_t     g_ext_pipe = 0;              /* last non-panel pip
 static void                  (*g_ext_sigvbl)(void *, void *) = nullptr; /* signalTransactionInterrupt, solved in IAF2 apply */
 static uint32_t               g_ext_sig_ok = 0u;                  /* 3bnd-fe: 1 when g_ext_sigvbl solved */
 static thread_call_t          g_ext_call = nullptr;
+static rb_extflip_vbl         g_ext_vbl;                   /* 3bnd-fm: scanout pacing */
+static uint32_t               g_ext_vbl_dial = 1u;         /* 3bnd-fm: RBGPUExtPace   */
+static uint32_t               g_ext_b_ms = 0u;             /* last RB_EXTFLIP_TICK_MS step */
+static uint32_t rbgpu_p1_rd(uint32_t dw);
+static uint32_t rbgpu_ext_now_ms(void) {
+    uint64_t t = 0, ns = 0;
+    clock_get_uptime(&t);
+    absolutetime_to_nanoseconds(t, &ns);
+    return static_cast<uint32_t>(ns / 1000000ull);
+}
 typedef void (*t_extfree)(void *self);
 static t_extfree              orig_pipe_free_ext = nullptr;
 
@@ -12703,7 +12713,8 @@ static void rbgpu_extflip_start_timer(void) {
     if (!g_ext_call)
         return;
     uint64_t deadline = 0;
-    clock_interval_to_deadline(RB_EXTFLIP_TICK_MS, kMillisecondScale, &deadline);
+    clock_interval_to_deadline(rb_extflip_vbl_period(&g_ext_vbl, rbgpu_ext_now_ms()),
+                               kMillisecondScale, &deadline);
     thread_call_enter_delayed(g_ext_call, deadline);
 }
 
@@ -12739,7 +12750,18 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
             }
         }
     }
-    const uint32_t do_deq = rb_extflip_pres_tick(&g_ext, pres_valid, out_nz);
+    /* 3bnd-fm: the presenter step waits for the external's next frame. */
+    const uint32_t now_ms = rbgpu_ext_now_ms();
+    g_ext_vbl.on = g_ext_vbl_dial;
+    uint32_t fc = 0u, flip = 0u, rd_ok = 0u;
+    if (rbgpu_dmub_self_live() && g_dal_enc != 0 && orig_dal_rvr) {
+        fc = rbgpu_p1_rd(RB_EXTFLIP_OTG1_FC_DW);
+        flip = rbgpu_p1_rd(RB_EXTFLIP_HUBP1_FLIP_DW);
+        rd_ok = 1u;
+    }
+    uint32_t do_deq = rb_extflip_pres_tick(&g_ext, pres_valid, out_nz);
+    if (!rb_extflip_vbl_gate(&g_ext_vbl, out_nz, rd_ok, fc, flip, now_ms))
+        do_deq = 0u;
     uint32_t did_deq = 0u;
     if (do_deq && target_pres != 0u && g_ext_pres[target_idx] == target_pres &&
         *reinterpret_cast<const uint64_t *>(target_pres) == g_ext_pres_vptr) {
@@ -12754,6 +12776,8 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
             g_ext_pres_unlock(reinterpret_cast<void *>(target_pres));
         }
         rb_extflip_pres_done(&g_ext, locked ? 1u : 0u, did_deq);
+        if (locked)
+            rb_extflip_vbl_done(&g_ext_vbl);
     }
 
     /* Step B: existing DisplayPipe pacing tick. */
@@ -12766,7 +12790,13 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
             reinterpret_cast<const uint8_t *>(p) + RB_TXLOG_OFF_PIPE_CUR);
         cur_active = (cur != 0u) ? 1u : 0u;
     }
-    const uint32_t call = rb_extflip_tick(&g_ext, p_ok, cur_active);
+    /* 3bnd-fm: the re-signal and watchdog step keeps its 20 ms unit at any poll period. */
+    uint32_t call = 0u, stepped = 0u;
+    if (now_ms - g_ext_b_ms >= RB_EXTFLIP_TICK_MS - 1u) {
+        g_ext_b_ms = now_ms;
+        stepped = 1u;
+        call = rb_extflip_tick(&g_ext, p_ok, cur_active);
+    }
     if ((call || did_deq) && p_ok)
         g_ext_sigvbl(reinterpret_cast<void *>(p), nullptr);
     if (!g_ext.armed) {
@@ -12774,7 +12804,7 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
         for (uint32_t i = 0u; i < RB_EXTFLIP_PRES_SLOTS; i++)
             g_ext_pres[i] = 0u;
     }
-    if ((g_ext.tick & 63u) == 0u || g_ext.note_due)
+    if ((stepped && (g_ext.tick & 63u) == 0u) || g_ext.note_due)
         rbgpu_pub_request(RB_EXTFLIP_PUB_BIT);
     if (g_ext.armed)
         rbgpu_extflip_start_timer();
@@ -12817,6 +12847,15 @@ uint32_t rbgpu_extflip_dial(uint32_t v) {
     return r;
 }
 
+/* setProperties dial (RBGPUExtPace): 0 the old 20 ms timer, 1 scanout pacing. */
+uint32_t rbgpu_extflip_pace_dial(uint32_t v) {
+    if (v > 1u)
+        return 1u;
+    g_ext_vbl_dial = v;
+    rbgpu_diag_set_num("ext_pace", v);
+    return 0u;
+}
+
 /* The refresh thread: counters, and the note the watchdog asked for. */
 static void rbgpu_extflip_publish(void) {
     char note[200];
@@ -12839,6 +12878,10 @@ static void rbgpu_extflip_publish(void) {
     rbgpu_diag_set_num("ext_pres_deq",    g_ext.pres_deq);
     rbgpu_diag_set_num("ext_pres_busy",   g_ext.pres_busy);
     rbgpu_diag_set_num("ext_pres_zero",   g_ext.pres_zero);
+    rbgpu_diag_set_num("ext_pace",        g_ext_vbl_dial);
+    rbgpu_diag_set_num("ext_paced",       g_ext_vbl.paced);
+    rbgpu_diag_set_num("ext_vbltmo",      g_ext_vbl.timeout);
+    rbgpu_diag_set_num("ext_unread",      g_ext_vbl.unread);
     if (g_ext.note_due) {
         snprintf(note, sizeof(note),
                  "k=x w=%u t=%u r=%u h=%u d=%u v=%u s=%u c=%u",
@@ -13120,6 +13163,8 @@ static void rbgpu_txlog_apply(KernelPatcher &patcher, size_t id,
             g_ext.routed = 1u;
             g_ext.why = RB_EXTFLIP_OK;
             g_ext.armed = 1u;
+            g_ext_vbl_dial = checkKernelArgument("-rbgpunoextvbl") ? 0u : 1u;
+            rb_extflip_vbl_init(&g_ext_vbl, g_ext_vbl_dial);
             g_ext_call = thread_call_allocate(rbgpu_extflip_action, nullptr);
             if (!g_ext_call) {
                 g_ext.armed = 0u;

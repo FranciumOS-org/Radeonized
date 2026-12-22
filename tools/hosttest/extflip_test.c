@@ -289,6 +289,35 @@ static void case_pres_flow(void) {
        "dial 0: clears pres_pend");
 }
 
+/* 3bnd-fm: scanout pacing gate. */
+static void vbl_pace_tests(void)
+{
+    struct rb_extflip_vbl v;
+    rb_extflip_vbl_init(&v, 1u);
+    ck(rb_extflip_vbl_period(&v, 0u) == RB_EXTFLIP_TICK_MS, "pace: before any read the period is the old one");
+    ck(rb_extflip_vbl_gate(&v, 0u, 1u, 100u, 0u, 1000u) == 0u, "pace: nothing outstanding");
+    ck(rb_extflip_vbl_period(&v, 1000u) == RB_EXTFLIP_VBL_IDLE_MS, "pace: idle period");
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 100u, 0u, 1001u) == 0u, "pace: first sight waits");
+    ck(rb_extflip_vbl_period(&v, 1001u) == RB_EXTFLIP_VBL_FAST_MS, "pace: fast while waiting");
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 100u, 0u, 1009u) == 0u, "pace: same frame waits");
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 101u, RB_EXTFLIP_FLIP_PENDING, 1010u) == 0u, "pace: pending flip waits");
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 0u, 0u, 1011u) == 0u, "pace: counter 0 is no information");
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 101u, 0u, 1012u) == 1u && v.paced == 1u, "pace: new frame releases");
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 101u, 0u, 1013u) == 1u, "pace: stays released until done");
+    rb_extflip_vbl_done(&v);
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 101u, 0u, 1014u) == 0u, "pace: after done the next flip waits");
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 101u, 0u, 1014u + RB_EXTFLIP_VBL_MAX_MS) == 1u && v.timeout == 1u,
+       "pace: stopped counter times out");
+    rb_extflip_vbl_done(&v);
+    ck(rb_extflip_vbl_gate(&v, 0u, 1u, 101u, 0u, 2000u) == 0u &&
+       rb_extflip_vbl_period(&v, 2000u) == RB_EXTFLIP_VBL_IDLE_MS, "pace: back to idle");
+    ck(rb_extflip_vbl_gate(&v, 1u, 0u, 0u, 0u, 2001u) == 1u && v.unread == 1u &&
+       rb_extflip_vbl_period(&v, 2001u) == RB_EXTFLIP_TICK_MS, "pace: unreadable keeps the old behaviour");
+    v.on = 0u;
+    ck(rb_extflip_vbl_gate(&v, 1u, 1u, 101u, 0u, 2002u) == 1u &&
+       rb_extflip_vbl_period(&v, 2002u) == RB_EXTFLIP_TICK_MS, "pace: dial off keeps the old behaviour");
+}
+
 int extflip_tests(void) {
     const int before = fails;
     case_arm();
@@ -307,6 +336,7 @@ int extflip_tests(void) {
     case_watchdog();
     case_watchdog_clears_on_completion();
     case_dial();
+    vbl_pace_tests();
     if (fails == before) printf("extflip: ok\n");
     return fails - before;
 }
