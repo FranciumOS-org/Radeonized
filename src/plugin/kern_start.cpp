@@ -16245,6 +16245,14 @@ static void rbgpu_vhs_apply(KernelPatcher &patcher, size_t id,
 /* 3bnd-ft: Apple's own sleep and wake for its interrupt manager.  Wake runs the
  * whole ring setup again (0xc128966 flag 0x1000000 -> 0xc138a9f), which is what
  * lets the ring be brought up on a running system. */
+/* 3bnd-fz: the manager whose startInterrupts has returned. */
+static void *volatile g_ih_started = nullptr;
+static uint64_t (*orig_ih_start)(void *, void *);
+static uint64_t hooked_ih_start(void *self, void *loop) {
+    const uint64_t r = orig_ih_start(self, loop);
+    g_ih_started = self;
+    return r;
+}
 static void (*g_ih_sleep)(void *);
 static void (*g_ih_wake)(void *);
 __attribute__((noinline))
@@ -16269,6 +16277,13 @@ static void rbgpu_ih_solve_3bndft(KernelPatcher &patcher, size_t id,
     const bool routed = patcher.routeMultiple(id, &h, 1, address, size);
     if (!routed) { patcher.clearError(); }
     rbgpu_diag_set_num("ih_hrouted", routed ? 1u : 0u);
+
+    KernelPatcher::RouteRequest s(
+        "__ZN34AMDRadeonX6000_AmdInterruptManager15startInterruptsEP10IOWorkLoop",
+        hooked_ih_start, orig_ih_start);
+    const bool srouted = patcher.routeMultiple(id, &s, 1, address, size);
+    if (!srouted) { patcher.clearError(); }
+    rbgpu_diag_set_num("ih_srouted", srouted ? 1u : 0u);   /* 0: interrupts stay polled */
 
     size_t at[RB_IH_WB_N] = {};
     uint8_t *const base = reinterpret_cast<uint8_t *>(address);
@@ -24457,6 +24472,10 @@ static void rbgpu_ih_report(void) {
                               (g_ih_other[i].cnt & 0x7fffffffu));
     }
 }
+static bool rbgpu_ih_mgr_ready(const void *mgr) {
+    return mgr && rb_ih_mgr_ready(mgr == g_ih_started,
+                                  static_cast<const uint8_t *>(mgr)[RB_IH_MGR_FLAGS]);
+}
 static uint32_t rbgpu_ih_dial_body(uint32_t v) {
     if (v > RB_IH_MODE_ON) { return 1; }
     if (!g_ih_sleep || !g_ih_wake || !orig_dal_w2_2ph) { return 2; }
@@ -24471,6 +24490,7 @@ static uint32_t rbgpu_ih_dial_body(uint32_t v) {
         const char *cls = mc ? mc->getClassName() : nullptr;
         if (!cls || strncmp(cls, "AMDRadeonX6000_AmdInterruptManager",
                             strlen("AMDRadeonX6000_AmdInterruptManager")) != 0) { return 6; }
+        if (!rbgpu_ih_mgr_ready(mgr)) { return 12; }          /* 3bnd-fz */
         if (v != RB_IH_MODE_OFF) {
             const uint32_t was = rbgpu_ih_rd(RB_IH_CHICKEN);
             rbgpu_diag_set_num("ih_chk0", was);
@@ -24538,7 +24558,8 @@ static void rbgpu_ih_boot_tick(thread_call_param_t, thread_call_param_t) {
     const bool ready = rbgpu_dmub_self_live() && g_ih_sleep && g_ih_wake &&
                        orig_ih_handler && g_ih_curthr && g_ih_wbn == RB_IH_WB_N &&
                        orig_irq_reg_3bndfq && g_rb_irq_fn[1][0] &&
-                       g_rb_2xg_sched && rbgpu_2xg_sane(g_rb_2xg_sched);
+                       g_rb_2xg_sched && rbgpu_2xg_sane(g_rb_2xg_sched) &&
+                       rbgpu_ih_mgr_ready(g_ih_started);      /* 3bnd-fz */
     const uint32_t step = rb_ih_boot_step(g_ih.mode, g_ih_dialled != 0, ready,
                                           g_ih_bfails, g_ih_bticks++);
     if (step == RB_IH_BOOT_WAIT) { rbgpu_ih_boot_next(); return; }

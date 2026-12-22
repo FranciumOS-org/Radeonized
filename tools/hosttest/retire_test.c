@@ -136,6 +136,9 @@ static int ihpass_tests(void)
         IWANT(rb_ih_boot_step(RB_IH_MODE_OFF, 0, 1, RB_IH_BOOT_FAILS, 0u) == RB_IH_BOOT_STOP &&
               rb_ih_boot_step(RB_IH_MODE_OFF, 0, 0, 0u, RB_IH_BOOT_TICKS) == RB_IH_BOOT_STOP,
               "boot: gives up after three refusals or ten minutes");
+        IWANT(rb_ih_mgr_ready(1, 0x3u) && !rb_ih_mgr_ready(0, 0x3u) &&
+              !rb_ih_mgr_ready(1, 0x2u) && !rb_ih_mgr_ready(1, 0u),
+              "boot: nothing before Apple's interrupts are started and enabled");
         s.mode = RB_IH_MODE_ON;
         IWANT(rb_ih_trial(s.mode) && rb_ih_write(&s, RB_IH_RB_RPTR, 4u, &i) == 1, "left on passes the ring");
     }

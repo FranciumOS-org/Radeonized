@@ -78,6 +78,16 @@ static inline uint32_t rb_ih_boot_step(uint32_t mode, int dialled, int ready,
     return ready ? RB_IH_BOOT_ARM : RB_IH_BOOT_WAIT;
 }
 
+/* 3bnd-fz: sleep and wake are safe only after Apple's startInterrupts has
+ * returned and the manager says enabled (flags byte bit 0, set by setEnabled
+ * once the ring is up).  Calling sleepInterrupts earlier panicked a boot: the
+ * ring's sub-object was still null. */
+#define RB_IH_MGR_FLAGS     0x78u
+static inline int rb_ih_mgr_ready(int started, uint8_t flags)
+{
+    return started && (flags & 1u) != 0u;
+}
+
 static inline int rb_ih_trial(uint32_t mode)
 {
     return mode == RB_IH_MODE_FULL || mode == RB_IH_MODE_NOREARM ||
