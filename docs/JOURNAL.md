@@ -79387,3 +79387,22 @@ hosttest passes; neutralising the sample test fails it.
 
 Not shown: that Steam's icons and splash are this path, or that the 3bnd-u
 `gldClearFramebufferData` hang was (likely: same driver, MSAA clear).
+
+## 3bnd-gi (2026-12-22): Steam's splash - a re-executed process never got the Metal patch (fix built, not booted)
+
+The splash is steam_osx (vgui on SDL3's Metal renderer), not the web helper.
+Its own window captured from inside it (inserted dylib, no permission needed):
+the 700x100 staging texture reads clean through getBytes and scrambled through
+a GPU blit - CPU and GPU disagree about the layout. The same calls, textures and
+SDL3 are exact in our processes. The chooser's first byte: 0xe9 in ours, 0x55
+(stock) in steam_osx.
+
+`rbgpu_mtlk_try_late` and `rbgpu_glc_try` remembered processes by pid. execve
+keeps the pid and maps the drivers unpatched again. Reproduced with a program
+that opens the device, execs itself and reads the byte: e9, then 55, twice.
+Fix (`src/common/rb_proccache.h`): the identity is (pid, vm_map), in both.
+Counter `mtlk2_reexec`. hosttest passes; ignoring the map fails it.
+
+Also seen: the exec-time Metal path patches nothing (`mtlk_patched=0`,
+`mtlk_failed` 5375), so every Metal process depends on this late path.
+Not shown until a boot: that the splash and a re-exec come out patched.

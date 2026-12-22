@@ -72,6 +72,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dpstream.h" /* 3bnd-dt: -rbgpupipe1, the DIG2 stream restart (pipe1_up.sh step 5) */
 #include "rb_surfrec.h"  /* 3bnd-dh: -rbgpupipe1, RBSurfRec (new_resource record) */    /* 3bnd-dh: -rbgpupipe1, pipe-1 bring-up and surface follow (pure logic) */
 #include "rb_flipraw.h"  /* 3bnd-cb: -rbgpuflipprobe, raw record of the pipe flip (RBFlipRaw) */
+#include "rb_proccache.h" /* 3bnd-gi: a re-exec keeps the pid and drops the patch */
 #include "rb_linear.h"   /* 3bnd-ge: what the linear force must leave tiled */
 #include "rb_surfinfo.h" /* 3bnd-es: -rbgpuflipprobe, the plane update to the DAL core (RBSurfInfo) */
 #include "rb_h1addr.h"   /* 3bnd-es: DAL writes that touch the HUBP1 surface address block */
@@ -7688,6 +7689,9 @@ static uint64_t g_mtlk2Failed   = 0;
 static uint64_t g_mtlk2Moved    = 0;   // read OK, bytes were neither
 static uint64_t g_mtlk2Read     = 0;   // last place() verdict, 0xFFFF = no read
 static int      g_mtlk2Pids[96] = {};
+static uint64_t g_mtlk2Maps[96] = {};  // 3bnd-gi: the image each pid was patched in
+static uint64_t g_mtlk2LastMap  = 0;
+static uint64_t g_mtlk2Reexec   = 0;
 static int      g_mtlk2NPids    = 0;
 static int      g_mtlk2LastPid  = -1;
 static uint64_t g_mtlk2UCCalls  = 0;   // 2xu: newUserClient entries
@@ -8344,33 +8348,41 @@ static void rbgpu_mtlk_try_late(void) {
     if (pid <= 0) {
         return;
     }
-    // Cheap same-pid short circuit first: this hook fires per surface, so the
-    // overwhelmingly common case is the pid we just handled (rule 16 - do not
-    // put a linear scan on a hot path when one compare answers it).
-    if (pid == g_mtlk2LastPid) {
-        return;
-    }
-    for (int i = 0; i < g_mtlk2NPids; i++) {
-        if (g_mtlk2Pids[i] == pid) {
-            g_mtlk2LastPid = pid;
-            return;
-        }
-    }
-    // The table is small and a desktop outlives it. When it fills, stop
-    // recording rather than evicting: a forgotten pid would be re-patched on
-    // every surface, and place() would answer "already placed" (isRepl) every
-    // time - correct, but a read and a memcmp per surface forever.
-    int slot2 = -1;
-    if (rbgpu_pid_slot_take(&g_mtlk2NPids, (int)arrsize(g_mtlk2Pids), &slot2)) {
-        g_mtlk2Pids[slot2] = pid;   /* 3bnd-dz: slot claimed atomically */
-    }
-    g_mtlk2LastPid = pid;
-
+    // Cheap short circuit first: this hook fires per surface, so the
+    // overwhelmingly common case is the process we just handled (rule 16 - do
+    // not put a linear scan on a hot path when one compare answers it).
+    //
+    // 3bnd-gi: a process is its pid AND its address space. Keyed by pid alone,
+    // a program that re-executed itself was never patched again (Steam's
+    // launcher: its splash drew scrambled).
     vm_map_t map = g_mtlkCurrentMap();
     if (map == nullptr) {
         rbgpu_diag_set_num("mtlk2_map", 0);
         return;
     }
+    const uint64_t tag = reinterpret_cast<uint64_t>(map);
+    if (pid == g_mtlk2LastPid && tag == g_mtlk2LastMap) {
+        return;
+    }
+    int slot2 = -1;
+    const int seen = rb_proc_lookup(g_mtlk2Pids, g_mtlk2Maps, g_mtlk2NPids, pid, tag, &slot2);
+    if (seen == RB_PROC_REEXEC) {
+        g_mtlk2Maps[slot2] = tag;
+        rbgpu_diag_set_num("mtlk2_reexec", ++g_mtlk2Reexec);
+    } else if (seen == RB_PROC_NEW &&
+               rbgpu_pid_slot_take(&g_mtlk2NPids, (int)arrsize(g_mtlk2Pids), &slot2)) {
+        // The table is small and a desktop outlives it. When it fills, stop
+        // recording rather than evicting: place() answers "already placed"
+        // every time - correct, at a read and a memcmp per surface.
+        g_mtlk2Maps[slot2] = tag;
+        g_mtlk2Pids[slot2] = pid;   /* 3bnd-dz: slot claimed atomically */
+    }
+    g_mtlk2LastMap = tag;
+    g_mtlk2LastPid = pid;
+    if (seen == RB_PROC_SEEN) {
+        return;
+    }
+
     g_mtlk2Calls++;
 
     rbgpu_mtlk_row_init();
@@ -8485,6 +8497,7 @@ static uint64_t g_glcPatched = 0;   // cave AND detour verified
 static uint64_t g_glcFailed  = 0;
 static uint64_t g_glcMoved   = 0;   // read OK, bytes neither find nor repl
 static int      g_glcPids[96] = {};
+static uint64_t g_glcMaps[96] = {};  // 3bnd-gi: the image the tries were counted in
 static uint8_t  g_glcTries[96] = {};
 static int      g_glcNPids   = 0;
 
@@ -8598,23 +8611,27 @@ static void rbgpu_glc_try(void)
     // first accelerator user client, so one look is not an answer. Four
     // attempts per pid bounds the dyld walk for the overwhelming majority of
     // processes, which are Metal clients that will never load this image.
-    int slot = -1;
-    for (int i = 0; i < g_glcNPids; i++) {
-        if (g_glcPids[i] == pid) { slot = i; break; }
-    }
-    if (slot >= 0) {
-        if (g_glcTries[slot] >= 4) { return; }
-        g_glcTries[slot]++;
-    } else if (rbgpu_pid_slot_take(&g_glcNPids, (int)arrsize(g_glcPids), &slot)) {
-        g_glcPids[slot] = pid;      /* 3bnd-dz: slot claimed atomically */
-        g_glcTries[slot] = 1;
-    }
-
     vm_map_t map = g_mtlkCurrentMap();
     if (map == nullptr) {
         rbgpu_diag_set_num("glc_map", 0);
         return;
     }
+    // 3bnd-gi: a new image under the same pid starts its tries again.
+    const uint64_t tag = reinterpret_cast<uint64_t>(map);
+    int slot = -1;
+    const int seen = rb_proc_lookup(g_glcPids, g_glcMaps, g_glcNPids, pid, tag, &slot);
+    if (seen == RB_PROC_SEEN) {
+        if (g_glcTries[slot] >= 4) { return; }
+        g_glcTries[slot]++;
+    } else if (seen == RB_PROC_REEXEC) {
+        g_glcMaps[slot] = tag;
+        g_glcTries[slot] = 1;
+    } else if (rbgpu_pid_slot_take(&g_glcNPids, (int)arrsize(g_glcPids), &slot)) {
+        g_glcMaps[slot] = tag;
+        g_glcPids[slot] = pid;      /* 3bnd-dz: slot claimed atomically */
+        g_glcTries[slot] = 1;
+    }
+
     g_glcCalls++;
     rbgpu_diag_set_num("glc_calls", g_glcCalls);
 
