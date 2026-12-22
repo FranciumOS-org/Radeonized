@@ -29,8 +29,8 @@
  *
  * 3bnd-ej, THE LIFT. On this board validateTimingRange returns 0 for every 1920x1080 offer
  * (boot 759: the range's max pixel clock is 100 MHz x n, n == 1, and 1080p at 148.5, 198.5 and
- * 228 MHz is offered). rb_rangelog_lift turns that 0 into 1 for a 1080p timing with pclk <= 230 MHz
- * (3bnd-fj: 84.9 Hz at 198.5 MHz and 99.65 Hz at 228 MHz) and nothing else. The record keeps the original 0, so the evidence still says what the
+ * 228 MHz is offered). rb_rangelog_lift turns that 0 into 1 for a 1080p timing with pclk <= 600 MHz
+ * (3bnd-fl: the DAL's own stream validation then refuses what the link cannot carry) and nothing else. The record keeps the original 0, so the evidence still says what the
  * function returned.
  *
  * KEY. A record is one distinct offer: (active H, active V, pclk, ret, n). The first offer of a
@@ -91,7 +91,7 @@ static inline uint64_t rb_rangelog_pclk(const uint32_t *timing) {
 }
 
 /* 3bnd-ej: the lift. Largest pixel clock lifted (inclusive), in Hz. */
-#define RB_RANGELOG_LIFT_PCLK_MAX  230000000ull
+#define RB_RANGELOG_LIFT_PCLK_MAX  600000000ull
 
 /* Returns the value the hook hands back. orig is validateTimingRange's result as it returned.
  * Lifted (1) only when orig is 0, the timing is 1920x1080 and its pclk is <= the cap. Every other

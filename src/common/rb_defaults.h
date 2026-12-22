@@ -364,7 +364,7 @@ static inline int rb_board_match(uint32_t ven, uint32_t dev,
  * it allocates g_mmidx_lock, which -rbgpudmubwin allocates for itself),
  * -rbgputxlog (recording only; also what armed the pipe recorder), and
  * -rbgpuphyregs (extra PHY reads, with a stated freeze risk). Each stays
- * opt-in and keeps its meaning. -rbgpudalpass, -rbgpu1080 stay off too. */
+ * opt-in and keeps its meaning. -rbgpudalpass stays off too. */
 static const char *const rb_board_on_tokens[] = {
     /* the display chain as this board runs it */
     "-rbgpuhevc", "-rbgpufbedid", "-rbgpufbaux",
@@ -379,6 +379,8 @@ static const char *const rb_board_on_tokens[] = {
     "-rbgpudalfields", "-rbgpudalnovsc", "-rbgpudalpg",
     /* pipe 1 and Apple's display-pipe flip path (3bnd-fi: agdcext + extflip on, follower off) */
     "-rbgpupipe1", "-rbgpuagdcext", "-rbgpuextflip",
+    /* 3bnd-fl: 1080p on the external, up to 100 Hz (boot with 93A9FA61 ran 100 Hz) */
+    "-rbgpu1080", "-rbgpudalhbr2",
 };
 #define RB_BOARD_ON_COUNT \
     (sizeof(rb_board_on_tokens) / sizeof(rb_board_on_tokens[0]))

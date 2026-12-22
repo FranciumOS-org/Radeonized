@@ -54,7 +54,7 @@ int board_tests(void)
     }
 
     /* the table: the working set, minus the diagnostics, pinned by count */
-    CHECK(RB_BOARD_ON_COUNT == 30,
+    CHECK(RB_BOARD_ON_COUNT == 32,
           "the board table holds the 30 working-set tokens (3bnd-fi)");
     CHECK(rb_board_default_on("-rbgpuagdcext") && rb_board_default_on("-rbgpuextflip") &&
           !rb_board_default_on("-rbgpufollow"),
@@ -62,10 +62,11 @@ int board_tests(void)
     CHECK(!rb_board_default_on("-rbgpudalpoke") && !rb_board_default_on("-rbgputxlog") &&
           !rb_board_default_on("-rbgpuphyregs"),
           "the diagnostics -rbgpudalpoke, -rbgputxlog, -rbgpuphyregs stay opt-in");
-    CHECK(!rb_board_default_on("-rbgpu1080") && !rb_board_default_on("-rbgpudalpass") &&
+    CHECK(rb_board_default_on("-rbgpu1080") && rb_board_default_on("-rbgpudalhbr2") &&
+          !rb_board_default_on("-rbgpudalpass") &&
           !rb_board_default_on("-rbgpufbsleep") && !rb_board_default_on("-rbgpudalbind") &&
           !rb_board_default_on("-rbgpudalsolo"),
-          "-rbgpu1080, -rbgpudalpass, -rbgpufbsleep, -rbgpudalbind, -rbgpudalsolo stay off");
+          "-rbgpu1080 and -rbgpudalhbr2 on; -rbgpudalpass, -rbgpufbsleep, -rbgpudalbind, -rbgpudalsolo stay off");
     CHECK(!rb_board_default_on("-rbgpuretirevbl"),
           "a universal default is not a board default (no double listing)");
     {

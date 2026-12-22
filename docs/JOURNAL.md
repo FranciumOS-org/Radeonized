@@ -78967,3 +78967,9 @@ RBRangeLog, live on plugin E12DF041: `validateTimingRange` gets range max pclk 1
 - `dlp_rate` 0x0a is HBR (2.7 Gbps), not HBR2. Entries 3bnd-dv and 3bnd-fj say "HBR2, 8.64 Gbps": WRONG. HBR x2 payload is 4.32 Gbps; 1080p60 24 bpp is 3.56, 84.9 Hz is 4.76, 99.65 Hz is 5.47. INFERRED as the cause (the failing sub-check was not observed).
 - The sink reports max HBR2 x2 (DPCD 0x001 = 0x14) and Linux passed an HBR2 x2 training (3bnd-aw).
 - `-rbgpudalhbr2` changes only the link preference (setter and getter) to 0x14. The fail-safe cap stays HBR. Not measured: training at HBR2 under macOS.
+
+## 3bnd-fl (2026-12-21): 100 Hz works; -rbgpu1080 and -rbgpudalhbr2 are board defaults
+
+- Boot on 93A9FA61 with `-rbgpudalhbr2`: MSI at 1920x1080 100 Hz (user picked it; system_profiler reads 100.00 Hz, `dlp_rate` 20). This confirms 3bnd-fk's inference that HBR x2 was the refusal.
+- Both tokens added to `rb_board_on_tokens` (32). The two `-rbgpu1080` sites read `rbgpu_arg` now, not `checkKernelArgument`.
+- 1080p range lift cap 600 MHz; the DAL's stream validation still refuses what the link cannot carry. Above 228 MHz is not measured (the MSI stops at 100 Hz).

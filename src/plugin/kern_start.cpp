@@ -17854,7 +17854,7 @@ static void rbgpu_sws_apply(KernelPatcher &patcher, size_t id,
                             mach_vm_address_t address, size_t size) {
     static const char *const kSWS =
         "__ZNK35AMDRadeonX6000_AmdRadeonFramebuffer22isSoftwareScalerTimingERK28AmdDetailedTimingInformation";
-    g_sws_armed = (g_dal_on && checkKernelArgument("-rbgpu1080") &&
+    g_sws_armed = (g_dal_on && rbgpu_arg("-rbgpu1080") &&
                    rbgpu_arg("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
     g_cfg1080 = g_sws_armed;   /* 3bnd-dy: the pipe-1 1080p stage reads this */
     rbgpu_diag_set_num("sws_armed",  g_sws_armed);
@@ -17953,7 +17953,7 @@ static void rbgpu_rng_apply(KernelPatcher &patcher, size_t id,
     static const char *const kRNG =
         "__ZN18AmdTimingUtilities19validateTimingRangeEPK28AmdDetailedTimingInformationPK22IODisplayTimingRangeV2j";
     /* Same gate as rbgpu_sws_apply (3bnd-dx), evaluated here so the order of the two does not matter. */
-    g_rng_armed = (g_dal_on && checkKernelArgument("-rbgpu1080") &&
+    g_rng_armed = (g_dal_on && rbgpu_arg("-rbgpu1080") &&
                    rbgpu_arg("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
     g_rng_routed = 0u;
     rbgpu_diag_set_num("rng_armed",  g_rng_armed);

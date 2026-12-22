@@ -129,7 +129,7 @@ meaningful. Read evidence already in hand before designing the next experiment.
 Per-arg reference: `docs/BOOTARGS.md` (grep the arg). Default behaviour needs none of ours (`rb_defaults.h`).
 Rescue: `sudo nvram rbgpu-arm=0` · `-rbgpuno<feature>` · `-rbgpustock` · `-rbgpuoff` · sentinel (automatic; clears after 180 s healthy). Recovery and installer boot stock. Keep `wdt=-1`. Edit boot-args only with `efi.sh bootarg add|remove`.
 
-This board only (ASUS FA507NU, iGPU 1002:1681 subsys 1043:14c3; SMBIOS is spoofed): the external-display set is default (`rb_board_on_tokens` in `rb_defaults.h`); `-rbgpunoboard` is the master disarm. Opt-in everywhere: diagnostics (`-rbgpudalpoke`, `-rbgputxlog`, `-rbgpuphyregs`), `-rbgpu1080`, `-rbgpufbsleep`, `-rbgpudbgptr` (releases RBSurfRes). `-rbgpudalpass` is OFF and the user's decision. `-rbgpufollow` / `-rbgpupipe1`: pipe-1 follower, dials `build/out/followdial`.
+This board only (ASUS FA507NU, iGPU 1002:1681 subsys 1043:14c3; SMBIOS is spoofed): the external-display set is default (`rb_board_on_tokens` in `rb_defaults.h`); `-rbgpunoboard` is the master disarm. Opt-in everywhere: diagnostics (`-rbgpudalpoke`, `-rbgputxlog`, `-rbgpuphyregs`), `-rbgpufbsleep`, `-rbgpudbgptr` (releases RBSurfRes). `-rbgpudalpass` is OFF and the user's decision. `-rbgpufollow` / `-rbgpupipe1`: pipe-1 follower, dials `build/out/followdial`.
 Dangerous: `-rbgpuagdcearly` (wedges), `-rbgpufbmatch` (kills accelerator), `-rbgpumcreg` (hang; user's decision).
 Runtime dials: grep `setProperties` / `rbgpu*=`. Diag counters: `ioreg -rl -c RembrandtGPUPeer` `RBGPUDiag` (decimal; NVRAM copy is hex and truncated). STOP_FW is refused by `rb_dmub.h`; unblocking needs user approval.
 
@@ -143,5 +143,5 @@ match category (3ext).
 
 ## Open
 
-External display first picture (3bnd-bv) is a mirror of pipe 0's surface; next: MSI desktop found at 0xF4_+low dword but tiled, likely DCC (3bnd-bx); make it linear or uncompressed, bake the pipe-1 fixes into the plugin, then colors, 1080p (follower picks a wrong 1080p buffer, journal 3bnd-eo/ep), 100 Hz, hotplug; random wedge (unretired GFX work); Dock icon black-line
+External display first picture (3bnd-bv) is a mirror of pipe 0's surface; next: MSI desktop found at 0xF4_+low dword but tiled, likely DCC (3bnd-bx); make it linear or uncompressed, bake the pipe-1 fixes into the plugin, then colors, 1080p (follower picks a wrong 1080p buffer, journal 3bnd-eo/ep), hotplug; random wedge (unretired GFX work); Dock icon black-line
 flicker (screenshot pending); Ventura/Sonoma unmeasured.
