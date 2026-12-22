@@ -346,6 +346,14 @@ static inline uint32_t rb_daw_dig2_verdict(uint32_t dest, int allow, int moved,
  * Navi21 address that happens to equal an allowed 3.1.2 one cannot slip
  * through. Every non-pass outcome is DROP here, as the pass_all==0 path always
  * was. `dw` is the source dword. */
+/* 3bnd-gu: bits of the `pass_dig2` flags beyond "route open" (any non-zero).
+ * HPD: the external port's hot-plug interrupt control. Apple's driver enables
+ * it through this register; dropped, plug and unplug are never reported. Only
+ * HPD2 (this board's USB-C); HPD0, the panel's, stays refused. */
+#define RB_DAW_DIG2_ROUTE  1u
+#define RB_DAW_DIG2_HPD    2u
+#define RB_DAW_HPD2_INT    0x53e5u
+
 /* 3bnd-t: the same route with the pipe arm. `pass_pipe` adds the display pipe
  * allowlist (rb_pipe_allow_tbl) to the DIG2 one. The caller only sets it with
  * the DIG2 route open. Walls and the Navi21 BLOCK order are unchanged. */
@@ -372,7 +380,8 @@ static inline uint32_t rb_daw_dig2_route_ext(uint32_t arg, uint32_t enc, uint32_
         dest = dw;
     }
     allow = rb_dig2_allowed(dest) ||
-            (pass_pipe != 0u && rb_pipe_allowed(dest)) ? 1 : 0;
+            ((pass_pipe & 1u) != 0u && rb_pipe_allowed(dest)) ||
+            ((pass_pipe & RB_DAW_DIG2_HPD) != 0u && dest == RB_DAW_HPD2_INT) ? 1 : 0;
     return rb_daw_dig2_verdict(dest, allow, moved, wall_reason);
 }
 
@@ -460,7 +469,8 @@ static inline uint32_t rb_daw_decide_ext(uint32_t arg, uint32_t enc,
         if (pass_aux2 != 0u && rb_daw_is_aux2(dw))
             return RB_DAW_DEC_PASS;
         if (pass_dig2 != 0u)
-            return rb_daw_dig2_route_ext(arg, enc, dw, remap, pipe, out, wall_reason);
+            return rb_daw_dig2_route_ext(arg, enc, dw, remap, pipe | (pass_dig2 & RB_DAW_DIG2_HPD),
+                                         out, wall_reason);
         return RB_DAW_DEC_DROP;
     }
 

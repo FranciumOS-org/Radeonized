@@ -104,3 +104,7 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
   write-combining on AMD installs whose "Fix PAT" CPU patch makes it uncached,
   without editing config.plist. diag `pat_state` 1 applied, 2 config already
   fixed, 3 no such patch, 4 symbol, 5 write refused, 6 off/other OS.
+
+- `-rbgpuhpd` (3bnd-gu; a default, off: `-rbgpunohpd`): passes Apple's writes to
+  HPD2's interrupt control, so plugging and unplugging the external monitor is
+  reported while running. Without it they are dropped (`RBDIG2Drop`, 0x53e5).

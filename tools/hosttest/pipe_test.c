@@ -301,6 +301,24 @@ static void case_waits(void) {
        "wait: the old entry point is unchanged (pipe off)");
 }
 
+/* 3bnd-gu: only HPD2's interrupt control, and only with the HPD bit. */
+static void hpd_tests(void) {
+    uint32_t out = 0, wr = 0;
+    const uint32_t off = rb_daw_decide_ext(0x53e5u, RB_DCN_ENC_DWORD, 0u, 1u, 1u, RB_DAW_DIG2_ROUTE, 1u, 0u, &out, &wr);
+    const uint32_t on = rb_daw_decide_ext(0x53e5u, RB_DCN_ENC_DWORD, 0u, 1u, 1u,
+                                          RB_DAW_DIG2_ROUTE | RB_DAW_DIG2_HPD, 1u, 0u, &out, &wr);
+    ck(off == RB_DAW_DEC_DROP, "HPD2 interrupt control is dropped without the HPD bit");
+    ck(on == RB_DAW_DEC_PASS && out == 0x53e5u, "and passes with it");
+    for (uint32_t dw = 0x53d0u; dw < 0x5400u; dw++) {
+        if (dw == RB_DAW_HPD2_INT) continue;
+        const uint32_t a = rb_daw_decide_ext(dw, RB_DCN_ENC_DWORD, 0u, 1u, 1u, RB_DAW_DIG2_ROUTE, 1u, 0u, &out, &wr);
+        const uint32_t b = rb_daw_decide_ext(dw, RB_DCN_ENC_DWORD, 0u, 1u, 1u,
+                                             RB_DAW_DIG2_ROUTE | RB_DAW_DIG2_HPD, 1u, 0u, &out, &wr);
+        if (a != b) { ck(0, "the HPD bit opens no other register (HPD0 is the panel's)"); return; }
+    }
+    ck(1, "the HPD bit opens no other register (HPD0 is the panel's)");
+}
+
 int pipe_tests(void) {
     int before = fails;
     case_table();
@@ -311,6 +329,7 @@ int pipe_tests(void) {
     case_otg_wall();
     case_waits();
     case_dc_ip_request();
+    hpd_tests();
     printf("pipe: %s (%d failures)\n", fails == before ? "ok" : "FAILED", fails - before);
     return fails - before;
 }

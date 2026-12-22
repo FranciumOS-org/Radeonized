@@ -79577,3 +79577,16 @@ of `_mtrr_update_all_cpus`) and runs XNU's `pat_init` on all CPUs through
 and is also what XNU runs on wake and AP start. Darwin 25 only, and only with
 `-rbgpuibwb`. **To test:** `efi.sh patwc off`, reboot, expect `pat_state` 1,
 `pat_before` 7, `pat_after` 1, `wcspeed` ~40000 MB/s, and again after sleep.
+
+## 3bnd-gu (2026-12-22): hot-plug - the interrupt enable was dropped (built, not booted)
+
+`RBDIG2Drop` on this boot: `HPD2_DC_HPD_INT_CONTROL` (0x53e5) refused 26 times,
+value 0x10000 = INT_EN; on no allow list. So the chip never raised the event and
+Apple's chain (`AmdHotplugInterrupt::handle` -> `handleHotPlug` ->
+`AmdLink::detectLink` -> connect-change) never ran. Now passed, HPD2 only, at
+both decision sites (the bit travels in `pass_dig2`). **To test:** unplug and
+replug while running. Risks not measured: interrupt storm (ack shares the
+register, so it passes too); unplug with the follower running.
+
+Port detection, designed, not built: VBIOS lists DP on PHY B-E (ours C/HPD2);
+stage 0 reports a pick, refusing unless one monitor is sensed.

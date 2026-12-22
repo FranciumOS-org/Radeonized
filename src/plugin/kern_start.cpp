@@ -10241,6 +10241,10 @@ static bool     g_dal_dmub    = false;     // -rbgpudaldmub
 // from the explicit allowlist in rb_dig2_allow.h. Everything else is unchanged.
 // Needs rbgpudalenc= (units). Writes the external port only; no sentinel hold.
 static bool     g_dal_dig2    = false;     // -rbgpudaldig2
+static bool     g_dal_hpd     = false;     // -rbgpuhpd (3bnd-gu)
+static inline uint32_t rbgpu_dig2_flags(void) {
+    return !g_dal_dig2 ? 0u : (g_dal_hpd ? 3u : 1u);
+}
 static rb_dig2_t g_dig2       = {};        // readouts (RBDIG2Pass, RBDIG2Drop)
 // 3bnd-t: -rbgpudalpipe. Extends the DIG2/DP2 route with the display pipe 1..3
 // allowlist (rb_pipe_allow.h). Needs -rbgpudaldig2 (the same route) and rbgpudalenc=.
@@ -10494,7 +10498,7 @@ static uint32_t hooked_dal_regwait(void *ctx, uint32_t reg, uint32_t shift,
                                          g_dal_pass ? 1u : 0u,
                                          g_dal_aux2 ? 1u : 0u,
                                          g_dal_dmub ? 1u : 0u,
-                                         g_dal_dig2 ? 1u : 0u,               /* 3bnd-r */
+                                         rbgpu_dig2_flags(),                  /* 3bnd-r */
                                          g_dal_pipe ? 1u : 0u,               /* 3bnd-t */
                                          g_dal_remap ? 1u : 0u, &dw);
     const int allow = g_nwt_on ? allowDecision : 1;
@@ -10607,7 +10611,7 @@ static bool rbgpu_dal_allow_enc(uint32_t reg, uint32_t enc, uint32_t val, uint32
     const uint32_t passAux2 = g_dal_aux2 ? 1u : 0u;
     const uint32_t remap    = g_dal_remap ? 1u : 0u;
     const uint32_t passDmub = g_dal_dmub ? 1u : 0u;
-    const uint32_t passDig2 = g_dal_dig2 ? 1u : 0u;                       /* 3bnd-r */
+    const uint32_t passDig2 = rbgpu_dig2_flags();                         /* 3bnd-r */
     const uint32_t passPipe = g_dal_pipe ? 1u : 0u;                       /* 3bnd-t */
     rbgpu_aux2_rec_op(RB_AUX2_OP_WRITE, reg, enc, val);                   /* 3bnd-t */
     const uint32_t dec = rb_daw_decide_ext(reg, enc, passAll, passAux2, passDmub,
@@ -11473,7 +11477,7 @@ static int rbgpu_ih_other(uint32_t reg, uint32_t *use) {
     uint32_t wall = RB_DAW_WALL_NONE;
     *use = reg;
     const uint32_t dec = rb_daw_decide_ext(reg, g_dal_enc, g_dal_pass ? 1u : 0u,
-        g_dal_aux2 ? 1u : 0u, g_dal_dmub ? 1u : 0u, g_dal_dig2 ? 1u : 0u,
+        g_dal_aux2 ? 1u : 0u, g_dal_dmub ? 1u : 0u, rbgpu_dig2_flags(),
         g_dal_pipe ? 1u : 0u, g_dal_remap ? 1u : 0u, use, &wall);
     const int pass = dec == RB_DAW_DEC_PASS || dec == RB_DAW_DEC_REDIRECT;
     const uint32_t dw = rbgpu_ih_dw(reg);
@@ -19810,6 +19814,7 @@ void RGPU::init() {
     g_dal_aux2 = g_dal_on && rbgpu_arg("-rbgpudalaux2");
     g_dal_dmub = g_dal_on && rbgpu_arg("-rbgpudaldmub");   /* 3bnd-d */
     g_dal_dig2 = g_dal_on && rbgpu_arg("-rbgpudaldig2");   /* 3bnd-r */
+    g_dal_hpd = rbgpu_arg("-rbgpuhpd");                    /* 3bnd-gu */
     const bool pipeWanted = rbgpu_arg("-rbgpudalpipe");    /* 3bnd-t */
     g_dal_pipe = rb_pipe_arm_ok(g_dal_dig2 ? 1u : 0u, pipeWanted ? 1u : 0u, g_dal_enc) != 0u;  /* 3bnd-t */
     rbgpu_log("3bnd-d: DMCUB write pass-through %s (named DMCUB_* only; "
