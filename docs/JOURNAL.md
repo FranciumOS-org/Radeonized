@@ -79195,3 +79195,10 @@ Plugin B5EA8940 lets only that one bit through while an ih dial is open
 (TIME_STAMP_INT_ENABLE 0x04000000, SDMA TRAP_ENABLE bit 0), everything else as
 the chip has it. Trial now 5 s; ihwatch turns irqtry on after the ring opens and
 off before it closes. Not yet run.
+
+#### Completion interrupts drive the GPU queue (2026-12-22, b=791, plugin B5EA8940)
+`ihwatch.sh reg` (one boot, two gapload runs): 64 jobs all done 1.5 / 5.3 ms (poll
+baseline 28-31), gap p90 0.024 / 0.029 ms (was 1.77). Ring entries: CP EOP (client
+0x14 src 0xb5) 3067, SDMA trap (client 8 src 0xe0) 2640; ring timestamp callback
+4316. 4427 interrupts in 5 s, peak 643 per 100 ms (storm cut 2000). Cut by time;
+CP and SDMA enables back to stock afterwards. Frame rate not yet measured.
