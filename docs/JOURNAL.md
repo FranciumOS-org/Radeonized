@@ -78981,3 +78981,10 @@ RBRangeLog, live on plugin E12DF041: `validateTimingRange` gets range max pclk 1
 - GPU itself is not the limit: an integer compute loop reaches ~400 G-iterations/s (4 ALU ops each, result checked on the CPU), close to 12 CU x 64 x 2.2 GHz. FMA loops read 9 TFLOPS, above the chip's peak, so the compiler folded them: discard.
 - Change: the presenter dequeue now waits for OTG1's frame counter to move and HUBP1 flip-pending to clear (`rb_extflip_vbl`, polled at 1 ms while active, 8 ms idle; 100 ms fail-safe). Dial `RBGPUExtPace` (0 old timer, 1 scanout, default), boot-arg `-rbgpunoextvbl`. Counters `ext_pace ext_paced ext_vbltmo ext_unread`.
 - Not measured yet: the new path on hardware.
+
+## 3bnd-fn (2026-12-21): scanout pacing measured: external 48 -> 99 fps
+
+- Boot on plugin 59218309, `tools/framepace.m`, both displays animating: MSI 99.1 fps of 100, late 1/497, submit->screen p50 35 ms (was 48.2 fps, 100 % late, 77-80 ms). `ext_paced` = `ext_pres_deq`, `ext_vbltmo` 0, `ext_unread` 0. Six further 4 s runs: 98.0-99.2 fps.
+- Internal: 125-141 fps, 2-15 % late over the same six runs (3bnd-fm's build read 12-15 % over two runs; not enough to call a change). Next target.
+- One 5 s run about 2 min after boot fell to ~29 fps on BOTH displays (p99 110-140 ms) with WindowServer at 141 % CPU. Not reproduced; cause not established (login-time load is a guess).
+- `followdial pace on|off` is the live A/B (needs root).

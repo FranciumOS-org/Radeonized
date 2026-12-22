@@ -12,6 +12,9 @@
  *   followdial flip on|off  RBGPUFollowFlip (3bnd-ev): on (default) writes the HUBP1 format word with
  *                           the vertical flip (0x608 BGRA, 0x60a l10r); off writes 0x8 / 0xa.
  *
+ *   followdial pace on|off  RBGPUExtPace (3bnd-fm): on (default) paces external flips from scanout,
+ *                           off is the old 20 ms timer (50 fps cap). Readout ext_pace.
+ *
  * The sel and fmt dials act on the next refresh (one pipe-1 pass); fo_sel_now, fo_fmt_dial,
  * fo_sel_lo / fo_sel_hi (decimal segment address), fo_sel_oob, fo_cand_n_l10r and fo_cand_n_bgra
  * show the result. The DAL's own HUBP1 address (dal_p1_lo, dal_p1_hi, dal_p1_valid) is read once.
@@ -36,7 +39,8 @@ static void printState(io_service_t peer)
         @"p1_stage", @"p1_why", @"p1_hact", @"p1_vact",
         @"fo_sel_now", @"fo_fmt_dial", @"fo_cand_n_l10r", @"fo_cand_n_bgra", @"fo_sel_lo",
         @"fo_sel_hi", @"fo_sel_oob", @"dal_p1_lo", @"dal_p1_hi", @"dal_p1_valid",
-        @"fo_flip", @"fo_fmt_hubp", @"fo_fmt_dpp"
+        @"fo_flip", @"fo_fmt_hubp", @"fo_fmt_dpp",
+        @"ext_pace", @"ext_paced", @"ext_vbltmo", @"ext_unread"
     };
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
         id v = diag[keys[i]];
@@ -48,7 +52,7 @@ int main(int argc, char **argv)
 {
     @autoreleasepool {
         if (argc != 2 && argc != 3) {
-            fprintf(stderr, "usage: followdial state | off | on | sel <n> | fmt auto|l10r|bgra | flip on|off\n");
+            fprintf(stderr, "usage: followdial state | off | on | sel <n> | fmt auto|l10r|bgra | flip on|off | pace on|off\n");
             return 2;
         }
         NSString *verb = [NSString stringWithUTF8String:argv[1]];
@@ -60,6 +64,11 @@ int main(int argc, char **argv)
             set = @{ @"RBGPUFollow": @(1) };
         else if ([verb isEqualToString:@"state"] && argc == 2)
             set = nil;
+        else if ([verb isEqualToString:@"pace"] && argc == 3 &&
+                 (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
+            set = @{ @"RBGPUExtPace": @((uint32_t)(!strcmp(argv[2], "on"))) };
+            label = [NSString stringWithFormat:@"pace %s", argv[2]];
+        }
         else if ([verb isEqualToString:@"sel"] && argc == 3) {
             char *end = NULL;
             unsigned long n = strtoul(argv[2], &end, 10);
