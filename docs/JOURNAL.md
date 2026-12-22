@@ -79082,5 +79082,5 @@ reaches macOS. gapload 27.9-40.4 ms, unchanged.
 
 Next (3bnd-fs, plugin 0F0B954B): read the IH ring (OSSSYS seg0 0x10A0,
 Linux `navi10_ih.c` / `osssys_5_0_0_offset.h`) and the PCI MSI capability:
-`sudo sh tools/ihsnap.sh`. RB_CNTL bit 0 = ring on, bit 17 = interrupts on;
+`sudo sh tools/ihsnap.sh`. RB_CNTL bit 0 = ring on, bit 17 = interrupts on (bit positions not yet checked against sh_mask);
 WPTR moving with no MSI = delivery; WPTR 0 = the ring is never written.
