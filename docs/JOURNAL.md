@@ -79367,4 +79367,4 @@ investigated. MSAA colour not looked at. Steam not retried.
 Steam too: started 04:29:48 with no `-cef-*` flags (the 3bnd-u workaround is
 not persisted). Its GPU report has gpu_compositing, rasterization and webgl
 enabled on ANGLE over OpenGL 4.1 ATI-7.1.8; no gpuRestart, no Steam Helper
-crash, no kernel stream errors in the first minutes. Short run, n=1.
+crash, no kernel stream errors in the first minute (checked 04:30), n=1.
