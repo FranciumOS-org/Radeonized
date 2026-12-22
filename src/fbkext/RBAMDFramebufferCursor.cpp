@@ -2,8 +2,9 @@
 /* 3bnd-gj: the internal panel's hardware cursor (DCN pipe 0). Register values and
  * order are in src/common/rb_cursor.h; this is the mechanism.
  *
- * -rbgpufbcursor offers the capability to IOGraphics. Nothing is written to the
- * chip until RBFBCursor=1 is set at runtime (tools/fbcursor.m), and =0 stops it.
+ * -rbgpufbcursor offers the capability to IOGraphics and turns it on;
+ * RBFBCursor=0 at runtime (tools/fbcursor.m) stops it, =1 restarts it. Until the
+ * video memory is known to be reserved, images are refused (software cursor).
  *
  * setCursorImage/setCursorState run under IOGraphics' shared-memory semaphore:
  * memory and register stores only, no allocation, log or setProperty. */
@@ -58,7 +59,8 @@ void RBAMDFramebuffer::curSetup(void)
     curRefKHz = 48000u;
     curPixKHz = 342000u;       /* 2106 x 1129 at 143.83 Hz */
     curOffered = true;
-    LOG("3bnd-gj: hardware cursor offered; off until RBFBCursor=1");
+    curOn = true;              /* 3bnd-gq: proven; RBFBCursor=0 turns it off */
+    LOG("3bnd-gj: hardware cursor offered and on; RBFBCursor=0 turns it off");
 }
 
 void RBAMDFramebuffer::curHwOff(void)

@@ -1386,7 +1386,7 @@ private:
 
     /* 3bnd-gj: the hardware cursor (RBAMDFramebufferCursor.cpp). */
     bool               curOffered;
-    bool               curOn;          /* RBFBCursor dial, default off */
+    bool               curOn;          /* RBFBCursor dial, on when offered */
     bool               curReserved;    /* the plugin holds our video memory */
     bool               curImageOk;
     bool               curLive;        /* enabled on the chip by us */

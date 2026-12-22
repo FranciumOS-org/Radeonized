@@ -79532,3 +79532,10 @@ The first build (DC8C2518) called `commitCursorUpdates` instead, which re-sends
 the image (`curhi_fixed` rose with every move): its "no better" says nothing.
 Member offsets 0x8a00/0x8a28 are checked in the function's bytes first
 (`curnow_route` 1). Live switch, off at boot: `sudo build/out/fbcursor now on`.
+
+## 3bnd-gq (2026-12-22): external pointer smooth; both cursor switches default on
+
+User, `fbcursor now on` with 4B7C2337: "yes its 100 FPS" (curnow_commits > 7000).
+So gp's cause holds. Now default: the plugin's `now` once routed, and the panel
+cursor's dial whenever `-rbgpufbcursor` offers it (images refused, so software
+cursor, until the reservation is confirmed). Built, not booted with defaults.

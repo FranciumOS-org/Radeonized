@@ -85,9 +85,12 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
   (GL window depth/MSAA buffers fail to present); here as the disarm.
 
 - `-rbgpufbcursor` (3bnd-gj, framebuffer): report a hardware cursor for the
-  internal panel. Nothing is written until `sudo build/out/fbcursor on`
-  (`off` stops it; `tools/fbcursor.m`). Off by default; remove with
+  internal panel, on from boot (3bnd-gq). `sudo build/out/fbcursor off|on`
+  switches it live (`tools/fbcursor.m`); remove with
   `sudo tools/efi.sh bootarg remove -rbgpufbcursor`.
 
 - `-rbgpunocurhi` (3bnd-gn): leave the DAL's cursor address-high word as
   written (0x1, not video memory here: the external pointer is a white square).
+
+- `-rbgpunocurnow` (3bnd-gp/gq): apply the external pointer only on the display's
+  refresh interrupt, as Apple does (it stutters here). Live: `fbcursor now on|off`.

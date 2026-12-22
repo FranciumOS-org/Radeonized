@@ -11237,7 +11237,8 @@ static rb_p1blank_t g_p1b;
 static bool g_p1b_on = false;               /* set at processX6000FB */
 static bool g_curhi_on = false;             /* 3bnd-gn, same place; off: -rbgpunocurhi */
 static uint32_t g_curhi_fixed = 0;
-/* 3bnd-gp: the external pointer, applied as it moves. Off until dialled. */
+/* 3bnd-gp: the external pointer, applied as it moves. On once routed (3bnd-gq);
+ * off: -rbgpunocurnow, or RBGPUCurNow=0 live. */
 static bool g_curnow_on = false;
 static int32_t (*orig_afbSetCursorState)(void *, int32_t, int32_t, bool);
 static int32_t (*g_afbCurCommit)(void *);
@@ -11282,6 +11283,8 @@ static __attribute__((noinline)) void rbgpu_curnow_apply(KernelPatcher &patcher,
             why = 4;
         }
     }
+    g_curnow_on = why == 1 && !checkKernelArgument("-rbgpunocurnow");
+    rbgpu_diag_set_num("curnow_on", g_curnow_on ? 1 : 0);
     rbgpu_diag_set_num("curnow_route", why);
 }
 bool rbgpu_curnow_dial(uint32_t v) {                 /* RBGPUCurNow */
