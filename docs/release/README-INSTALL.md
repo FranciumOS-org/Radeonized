@@ -5,8 +5,8 @@ external display on another laptop.
 
 | Bundle | UUID | Goes to |
 |---|---|---|
-| `RembrandtGPU.kext` | `9142143B-1370-3E70-B664-766D1BBD4BA8` | OpenCore `EFI/OC/Kexts`, right after `Lilu.kext` |
-| `RBAMDFramebuffer.kext` | `EF2B7AEA-BA3B-3C87-B61B-7621020B729D` | `/Library/Extensions`, then rebuild the auxiliary kext collection |
+| `RembrandtGPU.kext` | `7F23B18B-2019-355A-B14C-38C8199B4F56` | OpenCore `EFI/OC/Kexts`, right after `Lilu.kext` |
+| `RBAMDFramebuffer.kext` | `0AD6DE4E-FD26-316B-832D-59664C46C27C` | `/Library/Extensions`, then rebuild the auxiliary kext collection |
 
 Replace **both**. Keep a way to boot without them.
 

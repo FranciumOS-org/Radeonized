@@ -63,13 +63,13 @@ with the firmware set to iGPU-only (Eco) mode. Everything is recorded in
 `app/` is **Radeonize**, a macOS app that does the whole install. See
 `app/README.md`.
 
-It checks the Mac is a Rembrandt machine on a supported macOS, downloads the
-latest release and verifies its checksum before unpacking, lists the EFI
-partitions and marks the one holding OpenCore, reads this machine's own VBIOS
-out of its ACPI tables and puts it in the plugin, then installs both kexts by
-their two different mechanisms — the plugin into `EFI/OC/Kexts/` with
+It checks the Mac is a Rembrandt machine on a supported macOS, takes the release
+built into it (or downloads the latest one) and verifies its checksum, lists the
+EFI partitions and marks the one holding OpenCore, then installs both kexts by
+their two different mechanisms: the plugin into `EFI/OC/Kexts/` with
 `config.plist` edited to load it after Lilu, and the framebuffer into
-`/Library/Extensions/` with the auxiliary kernel collection rebuilt.
+`/Library/Extensions/` with the auxiliary kernel collection rebuilt. The driver
+reads this machine's own VBIOS from its ACPI tables at boot.
 
 Every change is backed up first, into
 `/Library/Application Support/Radeonize/backups/`, and can be restored from
