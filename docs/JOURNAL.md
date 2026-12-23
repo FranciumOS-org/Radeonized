@@ -79739,3 +79739,10 @@ counting) with HPD2 INT_STATUS stuck at 0x113: HPD and RX interrupts latched,
 unserviced - the same shape as 3bnd-hh's guess. Acking by poke cleared it
 (0x012) but Apple did nothing; `pmset displaysleepnow` + wake retrained and the
 picture returned. **Open:** service a latched HPD2 that nobody acks.
+
+## v2.0 released (2026-12-22)
+
+Plugin 7F23B18B, fb 0AD6DE4E, booted with no `-rbgpu*` args: armed, port 2,
+144 + 100 Hz, `pat_state` 1, new NVRAM note scrubbed (`anchor=<kptr>`), no panic
+or gpuRestart. **Not exercised before publishing:** logout (the teardown waits) -
+WindowServer had run since boot.
