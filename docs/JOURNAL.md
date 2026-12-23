@@ -79696,3 +79696,8 @@ The new client still crashed: 0x202ee2e belongs to another library. MKL's
 module's). Control by calling `cpu_detect` (0x57db20) on copies: original dies,
 patched returns 5. Lesson: verify by behaviour before reporting a patch as done.
 **Not yet tried in a call.**
+
+## 3bnd-hf (2026-12-22): Discord calls and screen share work
+
+User-observed, after 3bnd-he. So screen capture and software encode work on
+this machine; only FaceTime's encoder fails (3bnd-hc).
