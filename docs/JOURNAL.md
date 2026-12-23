@@ -79680,3 +79680,11 @@ VTEncoderXPCService) fails every frame, `-8969` (1746) and `-8972` (251),
 `dataBufferPtr = 0x0`, `SetUpBeforeEncoding failed`. Same as 3ftp (boot 633), so
 not from today's changes; HEVC is negotiated away. Why Apple's realtime encoder
 fails is still unknown; a working VCN encoder would bypass it. After v2.0.
+
+## 3bnd-hd (2026-12-22): Discord fell back to Electron; its Krisp needs the same patch
+
+Phoenix client: three crashes (3bnd-ha) made it fall back (`fell_back_after` 3)
+to the Electron client, whose `discord_krisp.node` carries its own MKL.
+Patched `_mkl_serv_intel_cpu_true`; control by `dlopen` +
+`mkl_serv_cpu_detect()`: **0 before, 5 after**. `build/out/discord_amd.py` does
+both files. **Not yet tried in a call.**
