@@ -75,6 +75,11 @@ void absolutetime_to_nanoseconds(uint64_t,uint64_t *);
 uint64_t mach_absolute_time(void);
 void thread_call_enter_delayed(thread_call_t,uint64_t);
 void thread_call_cancel(thread_call_t);
+/* v2.0 review: the delivery count unregisterInterrupt() waits on. */
+typedef int32_t SInt32;
+static inline void OSIncrementAtomic(volatile SInt32 *p) { __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST); }
+static inline void OSDecrementAtomic(volatile SInt32 *p) { __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
+static inline void IOSleep(unsigned) {}
 bool thread_call_enter(thread_call_t);
 #define LOG(...) ((void)0)
 
@@ -119,6 +124,7 @@ public:
     uint64_t modeSwitches=0, modeApplies=0;
     unsigned getDisplayModeCount() const { return modeArmed?2u:1u; }
     Interrupt interrupts[kMaxInterrupts]{};
+    volatile SInt32 vblInFlight = 0;
     thread_call_t vblCall=nullptr;
     thread_call_t vblKickCall=nullptr;
     bool vblRunning=false;

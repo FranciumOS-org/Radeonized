@@ -20,51 +20,32 @@
 
 ## What works
 
-Measured on a Ryzen 7 7735HS laptop running macOS Tahoe 26.7, with the
-firmware set to iGPU-only (Eco) mode. Everything is recorded in
-`docs/JOURNAL.md`.
+Measured on one machine, an ASUS FA507NU (Ryzen 7 7735HS) on macOS Tahoe 26.7,
+with the firmware set to iGPU-only (Eco) mode. Everything is recorded in
+`docs/JOURNAL.md`; what changed in the latest release is in
+[`docs/RELEASE-v2.0.md`](docs/RELEASE-v2.0.md).
 
-- **Full Metal acceleration.** The GPU appears in System Profiler as
-  `AMD Radeon 680M`, Metal 3, 4 GB. Metal output is bit-exact against the
-  reference, and Geekbench Metal lands around 22k once VRAM is raised past the
-  512 MB default.
-- **The built-in panel.** `RBAMDFramebuffer` owns the laptop's screen, with
-  brightness control and a refresh ladder derived from the panel's own
-  timings — roughly 91–140 fps on the desktop depending on refresh state.
-- **Apple's compositor runs on the GPU**, the same way it would on a supported
-  Mac, rather than through a software path.
-- **OpenGL apps render correctly.** OpenGL draws through a *second* driver
-  image with its own tiling logic that the Metal path never touches — the
-  reason Java/JavaFX apps and Steam's built-in browser used to show eaten
-  glyphs and scrambled images. The fix for that image is on by default.
-- **USB runs on real interrupts** rather than polling.
-- **It gets out of the way when it should.** Recovery and the macOS installer
-  come up completely stock, so they stay usable as a way back, and a boot that
-  fails to survive 60 seconds makes the next one stock automatically.
+- **Metal 3 acceleration**, with Apple's compositor on the GPU. Geekbench 7
+  Metal about 25k with 3 GB of video memory.
+- **The built-in panel**, with brightness, a hardware pointer and the refresh
+  rate read from the panel.
+- **An external display over USB-C** (FA507NU only): its own desktop, up to
+  100 Hz at 1080p. Other laptops can try it with `-rbgpuextdisp`; untested.
+- **OpenGL apps**, including Minecraft and Steam.
+- **It gets out of the way.** Recovery and the installer come up stock, and a
+  boot that does not survive 60 seconds makes the next one stock.
 
-## Work in progress
+## What does not work yet
 
-- **External displays over USB-C DisplayPort: not working yet.** DP alt mode
-  is granted, the sink answers over AUX, the pixel clock runs — and the PHY
-  feeding the port is held in reset, which nothing on the driver side
-  releases. AMD's own Linux driver has no PHY bringup for this generation; the
-  display firmware owns it, and the one firmware command that targets that
-  state returns no reply. Recorded in full in `docs/JOURNAL.md`. On
-  laptops where HDMI is wired to the discrete GPU, HDMI and panel brightness
-  are also mutually exclusive.
-- **WebGL with antialiasing.** `getContext('webgl')` defaults to
-  `antialias: true`, and multisampled *colour* surfaces fail to allocate, so
-  some browser pages render white. Multisampled depth and stencil are fine,
-  and everything single-sampled is fine.
-- **Small monochrome UI glyphs can speckle** in some apps — Steam's status
-  badges are the known case, while its text and artwork are correct. Traced as
-  far as "not the OpenGL path"; the current candidate is a Metal surface class.
-- **Occasional stalls.** Work is sometimes submitted that never retires,
-  showing up as a few seconds of lag. Not reproducible on demand yet.
-- **macOS versions.** Only Sequoia and Tahoe are claimed in
-  `src/common/rb_osver.h`. Ventura and up will load, and are unmeasured.
-- **Device IDs.** Everything has been measured on `1002:1681`. `1002:164d` is
-  the same silicon and is matched, but no machine carrying it has booted this.
+- **Sleep.** There is no real sleep; the laptop panel stays lit and frozen.
+- **The video engine**, so video encode and decode use the processor. FaceTime
+  screen sharing sends a black picture.
+- **HDMI audio**, DRM video in Safari and scaled HiDPI tiers.
+- **Unplugging the external display** is occasionally not noticed until a
+  restart.
+- **macOS versions.** Sequoia and Tahoe are claimed; the speed and restart
+  fixes act on Tahoe only.
+- **Device IDs.** Measured on `1002:1681`; `1002:164d` is matched but unbooted.
 
 ## What it needs
 
@@ -91,7 +72,7 @@ their two different mechanisms — the plugin into `EFI/OC/Kexts/` with
 `/Library/Extensions/` with the auxiliary kernel collection rebuilt.
 
 Every change is backed up first, into
-`~/Library/Application Support/Radeonize/backups/`, and can be restored from
+`/Library/Application Support/Radeonize/backups/`, and can be restored from
 there. Each write is verified before the app reports success, and rolls back
 if verification fails. Root is used only by one small helper script, through
 the standard administrator prompt.

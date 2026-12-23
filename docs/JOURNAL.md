@@ -79720,3 +79720,14 @@ later. macOS removed and re-added the MSI. **Hypothesis, unmeasured:** a bad
 boot leaves INT_STATUS latched (monitor senses after Apple's last enable write,
 3bnd-gy), so no further edge. **To test:** on a failing boot read 0x53e4, then
 ack it by poke and replug.
+
+## v2.0 security review (2026-12-22)
+
+Subagent review (Opus): no unprivileged path to the dials. **Fixed:** installer
+root helper (user-writable backups and staging, log link, temp path, tag);
+kernel pointers in NVRAM notes and split diag keys; flip-pacing tick and vblank
+delivery now waited out at teardown; two hook counters read once. **Open:**
+release signing (needs an offline key), immutable GitHub releases, `/admin` in
+`app/worker` should verify the Access token, smallest SIP mask, world-readable
+`RBGPULog`/`RBSurfSizes`, `display` pointer in `RBAMDBacklightParams.cpp`.
+**Not booted or installer-run yet.**

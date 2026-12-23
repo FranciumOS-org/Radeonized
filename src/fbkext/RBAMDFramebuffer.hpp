@@ -217,6 +217,7 @@ private:
     IOPCIDevice *pci;
     IODeviceMemory *aperture;
     Interrupt interrupts[kMaxInterrupts];
+    volatile SInt32 vblInFlight;   /* v2.0 review: deliveries running now */
     thread_call_t vblCall;
     struct RbCallGate *vblGate;     /* 3bnd-dz: thread-call argument for vblCall/vblKickCall */
     bool vblRunning;

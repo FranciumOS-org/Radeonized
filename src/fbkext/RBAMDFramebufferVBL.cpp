@@ -3,6 +3,7 @@
 #ifdef RBGPU_FB_VBL_HOSTTEST
 #include "fb_vbl_shim.hpp"
 #else
+#include <libkern/OSAtomic.h>
 #include "RBAMDFramebuffer.hpp"
 #include <IOKit/IOLib.h>
 #include <IOKit/pci/IOPCIDevice.h>   /* 3pci: config reads on the provider */
@@ -1173,6 +1174,7 @@ void RBAMDFramebuffer::publishFrameTime(void)
 
 void RBAMDFramebuffer::kickVBL(void)
 {
+    OSIncrementAtomic(&vblInFlight);
     for (unsigned i = 0; i < kMaxInterrupts; i++) {
         if (interrupts[i].used && interrupts[i].enabled &&
             interrupts[i].target != this &&
@@ -1182,6 +1184,7 @@ void RBAMDFramebuffer::kickVBL(void)
             interrupts[i].proc(interrupts[i].target, interrupts[i].ref);
         }
     }
+    OSDecrementAtomic(&vblInFlight);
 }
 
 void RBAMDFramebuffer::vblKicked(thread_call_param_t self, thread_call_param_t)
@@ -1251,6 +1254,7 @@ void RBAMDFramebuffer::deliverVBL(void)
     vblRetOffer();
 
     unsigned delivered = 0;
+    OSIncrementAtomic(&vblInFlight);                 /* through hubpPoll() */
     for (unsigned i = 0; i < kMaxInterrupts; i++) {
         if (interrupts[i].used && interrupts[i].enabled &&
             interrupts[i].type == kIOFBVBLInterruptType && interrupts[i].proc) {
@@ -1263,6 +1267,7 @@ void RBAMDFramebuffer::deliverVBL(void)
      * the handlers see a consistent tick, and before the telemetry so the
      * published counters describe this fire. */
     hubpPoll();
+    OSDecrementAtomic(&vblInFlight);
     vblFires++;
     if (vblFires == 1) {
         LOG("first vblank delivered to %u handler(s)", delivered);
@@ -1392,6 +1397,17 @@ IOReturn RBAMDFramebuffer::unregisterInterrupt(void *interruptRef)
 {
     for (unsigned i = 0; i < kMaxInterrupts; i++) {
         if (interruptRef == &interrupts[i] && interrupts[i].used) {
+            /* v2.0 review: stop new deliveries, forget the pipe's flip
+             * pointer if this was the pipe's handler, then wait out one
+             * already running. Bounded: a handler may unregister itself. */
+            interrupts[i].enabled = false;
+            if (interrupts[i].target != this) {
+                amtrFlipSnapped = false;
+                amtrFlipPtr = 0;
+            }
+            __sync_synchronize();
+            for (unsigned w = 0; w < 100 && vblInFlight != 0; w++)
+                IOSleep(1);
             bzero(&interrupts[i], sizeof(interrupts[i]));
             if (!anyVBLEnabled() && vblCall) {
                 thread_call_cancel(vblCall);

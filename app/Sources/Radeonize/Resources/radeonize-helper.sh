@@ -3,10 +3,16 @@
 #
 # The app calls it through one administrator prompt per step:
 #
-#   efi-install  DEVICE STAGE BACKUP OWNER           add RembrandtGPU.kext to the EFI after Lilu
-#   efi-restore  DEVICE BACKUP OWNER                 put the saved EFI state back
-#   fb-install   KEXT BACKUP OWNER UUID              install RBAMDFramebuffer.kext into the aux collection
-#   fb-restore   BACKUP OWNER                        put the saved aux collection (and kext) back
+#   efi-install  DEVICE ZIP SHA256 NAME OWNER        add RembrandtGPU.kext to the EFI after Lilu
+#   efi-restore  DEVICE NAME OWNER                   put the saved EFI state back
+#   fb-install   ZIP SHA256 NAME OWNER UUID          install RBAMDFramebuffer.kext into the aux collection
+#   fb-restore   NAME OWNER                          put the saved aux collection (and kext) back
+#
+# NOTHING ROOT INSTALLS COMES FROM A FOLDER THE USER CAN WRITE. The release zip
+# is copied into a root-only work folder and checked against the SHA-256 the app
+# passes on the command line, then unpacked there. Backups are root-owned, under
+# BROOT, and named (never pathed) by the app. The app carries this script inside
+# its own binary and passes it to sh, so no file on disk is run.
 #
 # Uses only tools in the base system. No Xcode or Command Line Tools: the app
 # reads the framebuffer's UUID itself and passes it in, and config.plist is
@@ -14,15 +20,22 @@
 #
 # Progress: the app sets RADEONIZE_PROGRESS to a log file it reads while this
 # script runs. "@ K/N LABEL" starts step K of N; any other line is a log line.
-# Writing to that file never stops a step.
+# It is the user's file, so it is written AS the user: a link planted there
+# gains nothing. Writing to it never stops a step.
 #
 # Each step saves what it is about to replace, writes, and verifies before it
 # returns. The logic follows tools/efi.sh and tools/fbinstall.sh in the
 # Radeonized repo; keep the two in step when either changes.
 set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 022
+cd /
 
+OWNER=""
 say() {
-    [ -n "${RADEONIZE_PROGRESS:-}" ] && printf '%s\n' "$*" >> "$RADEONIZE_PROGRESS" 2>/dev/null
+    [ -n "${RADEONIZE_PROGRESS:-}" ] && [ -n "$OWNER" ] && [ "$OWNER" != root ] || return 0
+    printf '%s\n' "$*" | sudo -n -u "$OWNER" tee -a "$RADEONIZE_PROGRESS" >/dev/null 2>&1 || true
     return 0
 }
 step() { say "@ $1/$2 $3"; }
@@ -34,19 +47,62 @@ die() { warn "$*"; exit 1; }
 BOOT=/System/Library/KernelCollections/BootKernelExtensions.kc
 SYS=/System/Library/KernelCollections/SystemKernelExtensions.kc
 LIVE=/Library/KernelCollections/AuxiliaryKernelExtensions.kc
-SCRATCH=/private/var/tmp/radeonize-aux.kc
+BROOT="/Library/Application Support/Radeonize/backups"
 FBEXT=/Library/Extensions/RBAMDFramebuffer.kext
 
 MP=""
 DEV=""
 MOUNTED_BY_US=""
 
+WORK=""
+FB_CHANGED=""
 cleanup() {
+    status=$?
+    if [ -n "$FB_CHANGED" ] && [ "$status" != 0 ]; then
+        warn "stopped part way; putting the previous framebuffer state back"
+        fb_rollback "$FB_CHANGED" || true
+    fi
+    [ -n "$WORK" ] && rm -rf "$WORK"
     if [ -n "$MOUNTED_BY_US" ]; then
         diskutil unmount "$DEV" >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT
+
+# A root-only work folder with an unpredictable name.
+make_work() {
+    WORK="$(mktemp -d /private/var/tmp/radeonize.XXXXXXXX)" || die "could not make a work folder"
+    SCRATCH="$WORK/aux.kc"
+}
+
+# fetch_release ZIP SHA256: copy, check the COPY, unpack it into $WORK/unpacked.
+fetch_release() {
+    echo "$2" | grep -qE '^[0-9a-f]{64}$' || die "not a SHA-256: $2"
+    [ -f "$1" ] && [ ! -L "$1" ] || die "no release zip at $1"
+    cp "$1" "$WORK/release.zip"
+    got="$(shasum -a 256 "$WORK/release.zip" | cut -d' ' -f1)"
+    [ "$got" = "$2" ] || die "the release zip changed since it was checked; nothing was installed"
+    ditto -x -k "$WORK/release.zip" "$WORK/unpacked" || die "could not unpack the release"
+}
+find_kext() {
+    k="$(find "$WORK/unpacked" -type d -name "$1" | head -n 1)"
+    [ -n "$k" ] || die "the release does not contain $1"
+    echo "$k"
+}
+
+# backup_dir NAME new|old: the root-owned folder for one backup.
+backup_dir() {
+    echo "$1" | grep -qE '^[0-9]{8}-[0-9]{6}-(efi|framebuffer)$' || die "not a backup name: $1"
+    mkdir -p "$BROOT"
+    [ "$(stat -f %u "$BROOT")" = 0 ] && [ ! -L "$BROOT" ] || die "$BROOT is not a root-owned folder"
+    d="$BROOT/$1"
+    if [ "$2" = new ]; then
+        mkdir "$d" || die "backup $1 already exists"
+    else
+        [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -f %u "$d")" = 0 ] || die "no saved state called $1"
+    fi
+    echo "$d"
+}
 
 # --- EFI ------------------------------------------------------------------
 
@@ -134,11 +190,13 @@ restore_efi_files() {
 }
 
 efi_install() {
-    dev="$1"; stage="$2"; backup="$3"; owner="$4"
-    kext="$stage/RembrandtGPU.kext"
+    dev="$1"; zip="$2"; sha="$3"; name="$4"
 
     step 1 8 "Checking the RembrandtGPU.kext from the release"
-    [ -f "$kext/Contents/MacOS/RembrandtGPU" ] || die "no RembrandtGPU.kext binary in $stage"
+    make_work
+    fetch_release "$zip" "$sha"
+    kext="$(find_kext RembrandtGPU.kext)"
+    [ -f "$kext/Contents/MacOS/RembrandtGPU" ] || die "no RembrandtGPU.kext binary in the release"
     plutil -lint "$kext/Contents/Info.plist" >/dev/null || die "Info.plist in $kext does not lint"
 
     step 2 8 "Mounting the EFI partition $dev"
@@ -152,9 +210,10 @@ efi_install() {
     say "  config.plist has a Kernel -> Add list"
 
     step 4 8 "Saving the current EFI state"
-    mkdir -p "$backup"
+    backup="$(backup_dir "$name" new)"
     echo "$dev" > "$backup/efi-device"
-    cp "$oc/config.plist" "$backup/config.plist"
+    # config.plist carries the machine's serial numbers: root only.
+    (umask 077; cp "$oc/config.plist" "$backup/config.plist")
     if [ -d "$oc/Kexts/RembrandtGPU.kext" ]; then
         cp -R "$oc/Kexts/RembrandtGPU.kext" "$backup/RembrandtGPU.kext"
         echo yes > "$backup/had-kext"
@@ -190,12 +249,12 @@ efi_install() {
 
     step 8 8 "Writing to disk"
     sync
-    chown -R "$owner" "$backup"
     echo "installed RembrandtGPU.kext on $dev"
 }
 
 efi_restore() {
-    dev="$1"; backup="$2"; owner="$3"
+    dev="$1"
+    backup="$(backup_dir "$2" old)"
 
     step 1 4 "Checking the saved EFI state in $backup"
     [ -f "$backup/config.plist" ] || die "no config.plist in $backup"
@@ -236,17 +295,20 @@ fb_rollback() {
 
 fb_fail() {
     warn "$1"
+    FB_CHANGED=""
     fb_rollback "$2"
-    rm -f "$SCRATCH"
     die "framebuffer install stopped; the previous state is back in place"
 }
 
 fb_install() {
-    src="$1"; backup="$2"; owner="$3"; uuid="$4"
-    bin="$src/Contents/MacOS/RBAMDFramebuffer"
+    zip="$1"; sha="$2"; name="$3"; uuid="$4"
 
     step 1 8 "Checking the kernel collections and the UUID"
-    [ -f "$bin" ] || die "no RBAMDFramebuffer binary in $src"
+    make_work
+    fetch_release "$zip" "$sha"
+    src="$(find_kext RBAMDFramebuffer.kext)"
+    bin="$src/Contents/MacOS/RBAMDFramebuffer"
+    [ -f "$bin" ] || die "no RBAMDFramebuffer binary in the release"
     [ -f "$BOOT" ] && [ -f "$SYS" ] || die "kernel collections not found"
     echo "$uuid" | grep -qE '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' \
         || die "not a UUID: $uuid"
@@ -254,7 +316,7 @@ fb_install() {
 
     step 2 8 "Saving the current framebuffer state"
     # Save the live collection (if there is one) and any kext already in /Library/Extensions.
-    mkdir -p "$backup"
+    backup="$(backup_dir "$name" new)"
     if [ -f "$LIVE" ]; then
         cp "$LIVE" "$backup/AuxiliaryKernelExtensions.kc"
         echo yes > "$backup/had-aux"
@@ -270,6 +332,7 @@ fb_install() {
     say "  saved to $backup"
 
     step 3 8 "Copying RBAMDFramebuffer.kext into /Library/Extensions"
+    FB_CHANGED="$backup"
     rm -rf "$FBEXT"
     cp -R "$src" "$FBEXT" || fb_fail "could not copy the kext into /Library/Extensions" "$backup"
     chown -R root:wheel "$FBEXT"
@@ -301,14 +364,13 @@ fb_install() {
     kmutil inspect -B "$LIVE" --show-kext-uuids 2>/dev/null | grep -qiF "$uuid" \
         || fb_fail "the live collection does not carry $uuid" "$backup"
 
-    rm -f "$SCRATCH"
+    FB_CHANGED=""
     sync
-    chown -R "$owner" "$backup"
     echo "INSTALLED. $LIVE carries $uuid. Reboot before you test."
 }
 
 fb_restore() {
-    backup="$1"; owner="$2"
+    backup="$(backup_dir "$1" old)"
 
     step 1 3 "Putting back the saved aux collection"
     if had_aux "$backup"; then
@@ -345,7 +407,8 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 
 check_owner() {
-    id "$1" >/dev/null 2>&1 || die "no such user: $1"
+    echo "$1" | grep -qE '^[A-Za-z0-9_][A-Za-z0-9._-]*$' && id "$1" >/dev/null 2>&1 || die "no such user: $1"
+    OWNER="$1"
 }
 check_path() {
     case "$1" in /*) ;; *) die "expected an absolute path, got: $1" ;; esac
@@ -353,21 +416,21 @@ check_path() {
 
 case "$cmd" in
     efi-install)
-        [ $# -eq 4 ] || die "usage: efi-install DEVICE STAGE BACKUP OWNER"
-        check_path "$2"; check_path "$3"; check_owner "$4"
-        efi_install "$@" ;;
+        [ $# -eq 5 ] || die "usage: efi-install DEVICE ZIP SHA256 NAME OWNER"
+        check_owner "$5"; check_path "$2"
+        efi_install "$1" "$2" "$3" "$4" ;;
     efi-restore)
-        [ $# -eq 3 ] || die "usage: efi-restore DEVICE BACKUP OWNER"
-        check_path "$2"; check_owner "$3"
-        efi_restore "$@" ;;
+        [ $# -eq 3 ] || die "usage: efi-restore DEVICE NAME OWNER"
+        check_owner "$3"
+        efi_restore "$1" "$2" ;;
     fb-install)
-        [ $# -eq 4 ] || die "usage: fb-install KEXT BACKUP OWNER UUID"
-        check_path "$1"; check_path "$2"; check_owner "$3"
-        fb_install "$@" ;;
+        [ $# -eq 5 ] || die "usage: fb-install ZIP SHA256 NAME OWNER UUID"
+        check_owner "$4"; check_path "$1"
+        fb_install "$1" "$2" "$3" "$5" ;;
     fb-restore)
-        [ $# -eq 2 ] || die "usage: fb-restore BACKUP OWNER"
-        check_path "$1"; check_owner "$2"
-        fb_restore "$@" ;;
+        [ $# -eq 2 ] || die "usage: fb-restore NAME OWNER"
+        check_owner "$2"
+        fb_restore "$1" ;;
     *)
         die "unknown command '$cmd'" ;;
 esac

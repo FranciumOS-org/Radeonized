@@ -9914,9 +9914,9 @@ static IOReturn hooked_ndrv_regirq_2oz(void *fb, uint32_t type, t_rbFBIntProc pr
             rbgpu_diag_set_num("fb_vbl_ot_n", g_vbli_other.n);
             const uintptr_t pv = reinterpret_cast<uintptr_t>(proc);
             rbgpu_diag_set_num("fb_vbl_ot", 1);
-            rbgpu_diag_set_num("fb_vbl_ot_lo",
+            rbgpu_diag_set_addr("fb_vbl_ot_lo",
                                static_cast<uint32_t>(pv & 0xffffffffu));
-            rbgpu_diag_set_num("fb_vbl_ot_hi",
+            rbgpu_diag_set_addr("fb_vbl_ot_hi",
                                static_cast<uint32_t>(pv >> 32));
             rbgpu_diag_set_num("fb_vbl_ot_origret",
                                static_cast<uint32_t>(ret));
@@ -9954,11 +9954,11 @@ static IOReturn hooked_ndrv_regirq_2oz(void *fb, uint32_t type, t_rbFBIntProc pr
         // identity is known from the other side: the proc here must equal
         // `fb_vbl_sym_lo`/`_hi`, our own solved IOFramebuffer::handleVBL.
         const uintptr_t hv = reinterpret_cast<uintptr_t>(proc);
-        rbgpu_diag_set_num("fb_vbl_hv_lo", static_cast<uint32_t>(hv & 0xffffffffu));
-        rbgpu_diag_set_num("fb_vbl_hv_hi", static_cast<uint32_t>(hv >> 32));
+        rbgpu_diag_set_addr("fb_vbl_hv_lo", static_cast<uint32_t>(hv & 0xffffffffu));
+        rbgpu_diag_set_addr("fb_vbl_hv_hi", static_cast<uint32_t>(hv >> 32));
         const uintptr_t sym = reinterpret_cast<uintptr_t>(g_vblp_handleVBL);
-        rbgpu_diag_set_num("fb_vbl_sym_lo", static_cast<uint32_t>(sym & 0xffffffffu));
-        rbgpu_diag_set_num("fb_vbl_sym_hi", static_cast<uint32_t>(sym >> 32));
+        rbgpu_diag_set_addr("fb_vbl_sym_lo", static_cast<uint32_t>(sym & 0xffffffffu));
+        rbgpu_diag_set_addr("fb_vbl_sym_hi", static_cast<uint32_t>(sym >> 32));
     }
     return kIOReturnSuccess;
 }
@@ -13095,12 +13095,23 @@ static IOReturn hooked_pres_handle(void *self, void *txn) {
     return ret;
 }
 
+/* v2.0 review: the pacing tick calls into the pipe and the presenters it has
+ * captured. A free clears its slot and then waits for a tick already running.
+ * Bounded, so a free made from the tick itself cannot hang. */
+static volatile SInt32 g_ext_tick_busy = 0;
+static void rbgpu_ext_wait_tick(void) {
+    __sync_synchronize();
+    for (uint32_t i = 0u; i < 100u && g_ext_tick_busy != 0; i++)
+        IOSleep(1);
+}
+
 static void hooked_pres_free(void *self) {
     const uintptr_t pp = reinterpret_cast<uintptr_t>(self);
     for (uint32_t i = 0u; i < RB_EXTFLIP_PRES_SLOTS; i++) {
         if (g_ext_pres[i] == pp)
             g_ext_pres[i] = 0u;
     }
+    rbgpu_ext_wait_tick();
     if (orig_pres_free)
         orig_pres_free(self);
 }
@@ -13123,6 +13134,7 @@ static bool rbgpu_ext_decide(void *self, void *txn, bool orig_ret, uint32_t fbix
 static void hooked_pipe_free_ext(void *self) {
     if (g_ext_pipe == reinterpret_cast<uintptr_t>(self))
         g_ext_pipe = 0;
+    rbgpu_ext_wait_tick();
     if (orig_pipe_free_ext)
         orig_pipe_free_ext(self);
 }
@@ -13163,6 +13175,7 @@ static void rbgpu_extflip_start_timer(void) {
  * is re-checked and the tick stops when the watchdog disarms. */
 static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1) {
     (void)p0; (void)p1;
+    OSIncrementAtomic(&g_ext_tick_busy);             /* before any slot is read */
     /* 3bnd-fh Step A: drive external AmdFbPresenter completion under lock(0)
      * BEFORE inspecting pipe+0x248, so native dequeueTransations clears 0xd8
      * and wakes AMDAccelDisplayPipe::processTransactionInterrupt first. */
@@ -13245,6 +13258,7 @@ static void rbgpu_extflip_action(thread_call_param_t p0, thread_call_param_t p1)
     }
     if ((stepped && (g_ext.tick & 63u) == 0u) || g_ext.note_due)
         rbgpu_pub_request(RB_EXTFLIP_PUB_BIT);
+    OSDecrementAtomic(&g_ext_tick_busy);
     if (g_ext.armed)
         rbgpu_extflip_start_timer();
 }

@@ -89,8 +89,8 @@ final class AppModel: ObservableObject {
         let backup = BackupStore.newFolder(.efi)
         await perform("Radeonizing the EFI on \(volume.id)", slug: "efi-install") {
             let out = try await Privileged.run([
-                "efi-install", volume.id, release.efiKext.deletingLastPathComponent().path,
-                backup.path, self.owner,
+                "efi-install", volume.id, release.zip.path, release.sha256,
+                backup.lastPathComponent, self.owner,
             ], progress: self.progress)
             return out + "\nReboot, then check the plugin with Diagnostics."
         }
@@ -105,7 +105,7 @@ final class AppModel: ObservableObject {
             let binary = release.framebufferKext.appendingPathComponent("Contents/MacOS/RBAMDFramebuffer")
             let uuid = try MachOUUID.read(from: binary)
             return try await Privileged.run([
-                "fb-install", release.framebufferKext.path, backup.path, self.owner, uuid,
+                "fb-install", release.zip.path, release.sha256, backup.lastPathComponent, self.owner, uuid,
             ], progress: self.progress)
         }
     }
@@ -120,11 +120,11 @@ final class AppModel: ObservableObject {
                 return
             }
             await perform("Restoring the EFI from \(item.date)", slug: "efi-restore") {
-                try await Privileged.run(["efi-restore", device, item.url.path, self.owner], progress: self.progress)
+                try await Privileged.run(["efi-restore", device, item.url.lastPathComponent, self.owner], progress: self.progress)
             }
         case .framebuffer:
             await perform("Restoring the framebuffer from \(item.date)", slug: "fb-restore") {
-                try await Privileged.run(["fb-restore", item.url.path, self.owner], progress: self.progress)
+                try await Privileged.run(["fb-restore", item.url.lastPathComponent, self.owner], progress: self.progress)
             }
         }
     }

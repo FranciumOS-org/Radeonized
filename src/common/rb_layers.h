@@ -137,14 +137,15 @@ static inline uint32_t rb_layers_drop(struct rb_ly_ent *r, uint32_t n, uint64_t 
 static inline void rb_layers_sz_note(struct rb_ly_stat *st, uint64_t w, uint64_t h) {
     uint32_t i;
     if (w > 0xffffffffu || h > 0xffffffffu) { st->sz_over++; return; }
-    for (i = 0u; i < st->sz_n; i++) {
+    const uint32_t cnt = *(volatile uint32_t *)&st->sz_n;   /* read once: callers race */
+    for (i = 0u; i < cnt && i < RB_LY_SZ_N; i++) {
         if (st->sz[i].w == (uint32_t)w && st->sz[i].h == (uint32_t)h) { st->sz[i].count++; return; }
     }
-    if (st->sz_n >= RB_LY_SZ_N) { st->sz_over++; return; }
-    st->sz[st->sz_n].w = (uint32_t)w;
-    st->sz[st->sz_n].h = (uint32_t)h;
-    st->sz[st->sz_n].count = 1u;
-    st->sz_n++;
+    if (cnt >= RB_LY_SZ_N) { st->sz_over++; return; }
+    st->sz[cnt].w = (uint32_t)w;
+    st->sz[cnt].h = (uint32_t)h;
+    st->sz[cnt].count = 1u;
+    st->sz_n = cnt + 1u;
 }
 
 /* Stage one IOSurface resource call (the hook). A held entry at this pointer is updated in place

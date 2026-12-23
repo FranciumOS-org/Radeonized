@@ -52,23 +52,24 @@ static inline uint32_t rb_ss_reject(uint32_t resbad, uint32_t shape) {
 static inline uint32_t rb_ss_note(uint32_t tab[][RB_SS_DW], uint32_t *n, uint32_t *over,
                                   uint32_t w, uint32_t h, uint32_t bpr, uint32_t fmt) {
     uint32_t i;
-    for (i = 0u; i < *n && i < RB_SS_N; i++) {
+    const uint32_t cnt = *(volatile uint32_t *)n;   /* read once: callers race */
+    for (i = 0u; i < cnt && i < RB_SS_N; i++) {
         if (tab[i][0] == w && tab[i][1] == h && tab[i][2] == bpr && tab[i][3] == fmt) {
             tab[i][4]++;
             return i;
         }
     }
-    if (*n >= RB_SS_N) {
+    if (cnt >= RB_SS_N) {
         (*over)++;
         return RB_SS_N;
     }
-    tab[*n][0] = w;
-    tab[*n][1] = h;
-    tab[*n][2] = bpr;
-    tab[*n][3] = fmt;
-    tab[*n][4] = 1u;
-    (*n)++;
-    return *n - 1u;
+    tab[cnt][0] = w;
+    tab[cnt][1] = h;
+    tab[cnt][2] = bpr;
+    tab[cnt][3] = fmt;
+    tab[cnt][4] = 1u;
+    *n = cnt + 1u;
+    return cnt;
 }
 
 /* The RBSurfSizes blob: magic, distinct rows, overflow count, then RB_SS_N rows of 5 dwords

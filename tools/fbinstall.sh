@@ -33,7 +33,10 @@ bin="$src/Contents/MacOS/RBAMDFramebuffer"
 boot=/System/Library/KernelCollections/BootKernelExtensions.kc
 sys=/System/Library/KernelCollections/SystemKernelExtensions.kc
 live=/Library/KernelCollections/AuxiliaryKernelExtensions.kc
-scratch=/private/var/tmp/aux-fbinstall.kc
+# A folder of our own: a fixed name in /private/var/tmp can be planted first.
+work="$(mktemp -d /private/var/tmp/radeonize.XXXXXXXX)"
+trap 'rm -rf "$work"' EXIT
+scratch="$work/aux.kc"
 
 [ -d "$src" ] || { echo "no kext at $src - run: make fbkext" >&2; exit 1; }
 [ -f "$boot" ] && [ -f "$sys" ] || { echo "missing $boot or $sys" >&2; exit 1; }

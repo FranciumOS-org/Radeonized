@@ -759,6 +759,9 @@ void RBAMDFramebuffer::hubpPoll(void)
     /* volatile: Apple updates this behind our back, which is the entire
      * point - the compiler must not hoist the load out of the vblank. */
     const volatile uint64_t *flip = (const volatile uint64_t *)amtrFlipPtr;
+    if (!flip) {
+        return;                      /* cleared as the pipe unregisters */
+    }
     const uint64_t mc = flip[1];        /* +0x08 LOW, +0x0c HIGH (2wg) */
 
     pollReads++;

@@ -2850,6 +2850,8 @@ void rbgpu_nvram_note(const char *var, const char *text) {
     uint32_t seq = rbgpu_boot_seq(options);
     char stamped[352];
     snprintf(stamped, sizeof(stamped), "b=%u %s", seq, text);
+    /* v2.0 review: every user can read NVRAM, so scrub as the registry does. */
+    if (g_rbgpu_ptr_redact) { rb_kptr_text_scrub(stamped); }
     if (auto str = OSString::withCString(stamped)) {
         options->setProperty(var, str);
         str->release();

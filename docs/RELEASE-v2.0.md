@@ -10,7 +10,7 @@ around it in v0.1.1.
   edit. On the reference machine, Minecraft went from 32 to 72 FPS looking down
   and from 5 to 35 FPS facing a distant mountain.
 - **External display over USB-C** (ASUS FA507NU only): its own desktop, up to
-  100 Hz at 1080p, hot-plug both ways.
+  100 Hz at 1080p, plug and unplug while running.
 - **Hardware mouse cursor** on the laptop panel and the external display.
 - **OpenGL works**, including Minecraft and Steam with GPU rendering.
 
@@ -27,20 +27,31 @@ around it in v0.1.1.
 
 ## Security hardening
 
-Three review passes over the driver:
+Four review passes over the driver and the installer:
 
 - The runtime tuning controls now require administrator rights.
-- Kernel addresses and raw kernel memory are no longer readable by every user
-  through the I/O Registry.
-- Out-of-bounds reads, integer overflows and race conditions fixed.
+- Kernel addresses are no longer readable by every user through the I/O
+  Registry or NVRAM.
+- Out-of-bounds reads, integer overflows and race conditions fixed, including
+  two that could crash the machine when a display was torn down.
 - Dropped private kernel imports that could have stopped the driver loading.
+- **Installer:** nothing it installs as root comes from a folder you can write
+  to, and backups are now kept in `/Library/Application Support/Radeonize`.
+  Backups made by an older installer are no longer offered; they stay in
+  `~/Library/Application Support/Radeonize`.
+- **Installer:** the `Install EFI` crash of issue #6 is addressed (not yet
+  confirmed by the person who reported it).
 
-Known and unchanged: to fix rendering bugs, the driver patches Apple's graphics
+Known and unchanged: downloads are checked against a checksum from the same
+GitHub release, so they are only as trustworthy as this repository; and to fix
+rendering bugs, the driver patches Apple's graphics
 libraries in the memory of apps as they run, which weakens code signing for
 those apps.
 
 ## Not working yet
 
+- **Unplugging the external display** is usually noticed, but on some boots it
+  is not until you restart.
 - **FaceTime screen sharing.** The other side sees a black picture. Screen
   sharing in other apps may work.
 - **Hardware video encode and decode.** The GPU's video engine is not running,

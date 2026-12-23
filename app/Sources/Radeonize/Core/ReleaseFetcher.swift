@@ -7,6 +7,8 @@ struct ReleaseBundle: Hashable {
     let folder: URL
     let efiKext: URL          // RembrandtGPU.kext -> EFI/OC/Kexts
     let framebufferKext: URL  // RBAMDFramebuffer.kext -> /Library/Extensions
+    let zip: URL              // what root unpacks again for itself
+    let sha256: String        // the checksum it must still match
 }
 
 /// A release built into this copy of the app (`make-app.sh --bundle-release`). The build
@@ -91,7 +93,7 @@ enum ReleaseFetcher {
         }
 
         report(.step(3, total, "Unpacking the two kexts"))
-        return try unpack(zipPath, folder: cache, tag: built.tag)
+        return try unpack(zipPath, folder: cache, tag: built.tag, sha256: sha)
     }
 
     /// Hidden launch argument `--selftest-offline`: runs `offlineBundle` with no window, prints
@@ -186,12 +188,12 @@ enum ReleaseFetcher {
         let zipPath = folder.appendingPathComponent("release.zip")
         try? FileManager.default.removeItem(at: zipPath)
         try FileManager.default.moveItem(at: downloaded, to: zipPath)
-        return try unpack(zipPath, folder: folder, tag: release.tag_name)
+        return try unpack(zipPath, folder: folder, tag: release.tag_name, sha256: expected)
     }
 
     /// Unpacks a release zip into `folder/unpacked` and finds the two kexts. Shared by the
     /// online and the built-in path, so both unpack the same way.
-    private static func unpack(_ zipPath: URL, folder: URL, tag: String) throws -> ReleaseBundle {
+    private static func unpack(_ zipPath: URL, folder: URL, tag: String, sha256: String) throws -> ReleaseBundle {
         let unpacked = folder.appendingPathComponent("unpacked", isDirectory: true)
         try? FileManager.default.removeItem(at: unpacked)
         let unzip = Shell.run("/usr/bin/ditto", ["-x", "-k", zipPath.path, unpacked.path])
@@ -203,10 +205,15 @@ enum ReleaseFetcher {
               let fb = findBundle(named: "RBAMDFramebuffer.kext", in: unpacked) else {
             throw RadeonizeError.message("The release does not contain both RembrandtGPU.kext and RBAMDFramebuffer.kext.")
         }
-        return ReleaseBundle(tag: tag, folder: unpacked, efiKext: efi, framebufferKext: fb)
+        return ReleaseBundle(tag: tag, folder: unpacked, efiKext: efi, framebufferKext: fb,
+                             zip: zipPath, sha256: sha256)
     }
 
     private static func cacheFolder(for tag: String) throws -> URL {
+        // The tag names a folder, and the online path takes it from GitHub.
+        guard tag.range(of: "^v[0-9]+(\\.[0-9]+)*([-.][0-9A-Za-z]+)*$", options: .regularExpression) != nil else {
+            throw RadeonizeError.message("The release tag \(tag) is not a version number.")
+        }
         let base = AppPaths.support.appendingPathComponent("releases/\(tag)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
