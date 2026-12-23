@@ -79701,3 +79701,12 @@ patched returns 5. Lesson: verify by behaviour before reporting a patch as done.
 
 User-observed, after 3bnd-he. So screen capture and software encode work on
 this machine; only FaceTime's encoder fails (3bnd-hc).
+
+## 3bnd-hg (2026-12-22): unplug is not seen on the public build
+
+Boot of 9142143B / fb EF2B7AEA, no `-rbgpu*` args. Unplugged, macOS keeps the MSI
+listed. Our framebuffer sees it (`RBFBHpdSink` 1, `RBFBHpdChanges` 5) and
+0x53e5 is not in `RBDIG2Drop`, `hpd_acks` 15; dtrace during plug/unplug: only
+`AmdHpdRxInterrupt` (3), no `AmdHotplugInterrupt`. So 3bnd-gw's confirmation was
+one boot (5312EE5C), not a fix. **Next:** boot with `-rbgpudalpoke` and read
+0x53e4-0x53e6 live around an unplug. v2.0 notes claim hot-plug: hold them.
