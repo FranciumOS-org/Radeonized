@@ -52,6 +52,8 @@ those apps.
 
 - **Unplugging the external display** is usually noticed, but on some boots it
   is not until you restart.
+- **Waking from display sleep** can occasionally leave the external monitor
+  dark. Sleep and wake the displays again (or replug it).
 - **FaceTime screen sharing.** The other side sees a black picture. Screen
   sharing in other apps may work.
 - **Hardware video encode and decode.** The GPU's video engine is not running,

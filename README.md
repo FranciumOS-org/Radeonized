@@ -41,8 +41,8 @@ with the firmware set to iGPU-only (Eco) mode. Everything is recorded in
 - **The video engine**, so video encode and decode use the processor. FaceTime
   screen sharing sends a black picture.
 - **HDMI audio**, DRM video in Safari and scaled HiDPI tiers.
-- **Unplugging the external display** is occasionally not noticed until a
-  restart.
+- **The external display** is occasionally not noticed when unplugged, or stays
+  dark after display sleep (sleep and wake again, or replug).
 - **macOS versions.** Sequoia and Tahoe are claimed; the speed and restart
   fixes act on Tahoe only.
 - **Device IDs.** Measured on `1002:1681`; `1002:164d` is matched but unbooted.

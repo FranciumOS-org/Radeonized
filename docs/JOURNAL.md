@@ -79731,3 +79731,11 @@ release signing (needs an offline key), immutable GitHub releases, `/admin` in
 `app/worker` should verify the Access token, smallest SIP mask, world-readable
 `RBGPULog`/`RBSurfSizes`, `display` pointer in `RBAMDBacklightParams.cpp`.
 **Not booted or installer-run yet.**
+
+## 3bnd-hi (2026-12-22): external dark after display sleep, one occurrence
+
+Old release build (9142143B). Source side looked healthy (stream on, OTG1
+counting) with HPD2 INT_STATUS stuck at 0x113: HPD and RX interrupts latched,
+unserviced - the same shape as 3bnd-hh's guess. Acking by poke cleared it
+(0x012) but Apple did nothing; `pmset displaysleepnow` + wake retrained and the
+picture returned. **Open:** service a latched HPD2 that nobody acks.
