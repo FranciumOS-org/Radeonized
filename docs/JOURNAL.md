@@ -79688,3 +79688,11 @@ to the Electron client, whose `discord_krisp.node` carries its own MKL.
 Patched `_mkl_serv_intel_cpu_true`; control by `dlopen` +
 `mkl_serv_cpu_detect()`: **0 before, 5 after**. `build/out/discord_amd.py` does
 both files. **Not yet tried in a call.**
+
+## 3bnd-he (2026-12-22): 3bnd-hb patched the wrong function
+
+The new client still crashed: 0x202ee2e belongs to another library. MKL's
+`mkl_serv_intel_cpu_true` there is at **0x57d510** (same C shape as the Electron
+module's). Control by calling `cpu_detect` (0x57db20) on copies: original dies,
+patched returns 5. Lesson: verify by behaviour before reporting a patch as done.
+**Not yet tried in a call.**
