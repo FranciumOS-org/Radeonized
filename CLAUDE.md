@@ -2,8 +2,8 @@
 
 **Reference card. Keep it short. Findings go in `docs/JOURNAL.md`** (grep by tag,
 never read whole; newest entries = current state). Also `docs/PLAN.md`,
-`docs/RULES.md`. The long version of this card: `git show 065a558:CLAUDE.md`.
-Older deleted docs: `git show d8fc2b7^:docs/EXTERNAL-DISPLAY.md` (etc).
+`docs/RULES.md`. The long version of this card: `git show e1f15750:CLAUDE.md`.
+Older deleted docs: `git show d8fc2b70^:docs/EXTERNAL-DISPLAY.md` (etc).
 
 Goal: acceleration for Radeon 680M (Rembrandt, `1002:1681`, GC 10.3.3,
 DCN 3.1.2) on macOS. ASUS TUF A15 FA507NU, Ryzen 7 7735HS, macOS 26.7.3
