@@ -79710,3 +79710,13 @@ listed. Our framebuffer sees it (`RBFBHpdSink` 1, `RBFBHpdChanges` 5) and
 `AmdHpdRxInterrupt` (3), no `AmdHotplugInterrupt`. So 3bnd-gw's confirmation was
 one boot (5312EE5C), not a fix. **Next:** boot with `-rbgpudalpoke` and read
 0x53e4-0x53e6 live around an unplug. v2.0 notes claim hot-plug: hold them.
+
+## 3bnd-hh (2026-12-22): hot-plug works on the next boot - it is per boot
+
+Same build plus `-rbgpudalpoke`, which only gates the poke and VRAM dials, so it
+did not fix anything. `tools/hpdwatch.sh`: unplug latches 0x53e4 bit0, Apple
+acks ~5 s later and flips 0x53e5 polarity; replug latches again, acked ~10 s
+later. macOS removed and re-added the MSI. **Hypothesis, unmeasured:** a bad
+boot leaves INT_STATUS latched (monitor senses after Apple's last enable write,
+3bnd-gy), so no further edge. **To test:** on a failing boot read 0x53e4, then
+ack it by poke and replug.
