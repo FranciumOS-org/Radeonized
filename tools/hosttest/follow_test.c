@@ -68,6 +68,10 @@ static void case_ring_full(void) {
 }
 
 static void case_shape(void) {
+    /* 3bnd-ht: 2560x1440 at its own size only; a smaller want refuses it */
+    ck(rb_fo_shape(RB_FO_PIXFMT, 10240u, 2560u, 1440u, 2560u, 1440u) == RB_FO_OK, "shape: l10r 2560x1440 passes");
+    ck(rb_fo_shape(RB_FO_PIXFMT_BGRA, 10240u, 2560u, 1440u, 2560u, 1440u) == RB_FO_OK, "shape: BGRA 1440p passes");
+    ck(rb_fo_shape(RB_FO_PIXFMT, 10240u, 2560u, 1440u, 1920u, 1080u) == RB_FO_W_SIZE, "shape: 1440p refused on a 1080p want");
     ck(rb_fo_shape(RB_FO_PIXFMT, 5120u, 1280u, 720u, 1280u, 720u) == RB_FO_OK, "shape: l10r 1280x720 pitch 5120 passes");
     ck(rb_fo_shape(0x42475241u, 5120u, 1280u, 720u, 1280u, 720u) == RB_FO_W_FMT, "shape: ARGB8 is refused (format)");
     ck(rb_fo_shape(RB_FO_PIXFMT, 7680u, 1920u, 1080u, 1280u, 720u) == RB_FO_W_SIZE, "shape: laptop size refused");

@@ -79878,3 +79878,14 @@ surfaces, and the `validateTimingRange` / mode-allow lifts extended.
 Link on this adapter: 2 lanes HBR2, 8.64 Gbps, about 360 MHz pixel clock at
 24 bpp: 1440p60 or 75 fit, 90 is marginal. No 1440p monitor here; the tester
 has one. Opt-in (`-rbgpu1440`) when built.
+
+## 3bnd-ht (2026-12-24): 1440p behind -rbgpu1440 (built, NOT loaded)
+
+Per 3bnd-hs. `rb_pipe1_big_ok`: 1080p or 1440p, each under its own switch
+(1440 also needs the 1080p set). Geometry and blanks follow OTG1; DET1 = 3 and
+REQ_SIZE_CONFIG kept (**inferred**, never run at 1440). RBSurfRes, follower
+shape, software-scaler verdict and the validateTimingRange lift accept
+2560x1440; the lift caps it at 420 MHz (100 Hz reduced blanking). Diag
+`cfg_1440`, `sr_seen_1440`; watch `p1_uflow`. No 1440p sink here. The five
+affected test files pass; full hosttest not yet run. Compiled to
+`build/out-1440`; `build/out` (the VCN test plugin) untouched.

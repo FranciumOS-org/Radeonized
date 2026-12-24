@@ -95,13 +95,14 @@ static inline uint32_t rb_fo_fmt_val(uint32_t fmt) {
 static inline uint32_t rb_fo_shape(uint32_t fmt, uint32_t bpr, uint32_t w, uint32_t h,
                                    uint32_t want_w, uint32_t want_h) {
     const int is720  = (w == RB_PIPE1_MEAS_W && h == RB_PIPE1_MEAS_H);
-    const int is1080 = (w == RB_PIPE1_BIG_W && h == RB_PIPE1_BIG_H);
-    const int want1080 = (want_w == RB_PIPE1_BIG_W && want_h == RB_PIPE1_BIG_H);
-    if (fmt != RB_FO_PIXFMT && !(fmt == RB_FO_PIXFMT_BGRA && is1080 && want1080)) return RB_FO_W_FMT;
+    /* 3bnd-ht: "big" is 1080p or 1440p. A 1440p want exists only under -rbgpu1440. */
+    const int is_big = (int)rb_pipe1_big_ok(w, h, 1u, 1u);
+    const int want_big = (int)rb_pipe1_big_ok(want_w, want_h, 1u, 1u);
+    if (fmt != RB_FO_PIXFMT && !(fmt == RB_FO_PIXFMT_BGRA && is_big && want_big)) return RB_FO_W_FMT;
     /* 3bnd-dy: the candidate must be the OTG1 size (want), and that size must be one of the two
      * supported ones. The pitch is the surface's own bytes per row, checked against the width. */
     if (w != want_w || h != want_h) return RB_FO_W_SIZE;
-    if (!is720 && !is1080) return RB_FO_W_SIZE;
+    if (!is720 && !is_big) return RB_FO_W_SIZE;
     if (bpr != w * RB_PIPE1_BPP) return RB_FO_W_PITCH;
     return RB_FO_OK;
 }
@@ -467,7 +468,7 @@ static inline uint32_t rb_fo_count_distinct(const struct rb_fo_cand *c, uint32_t
  * ranks before a 'BGRA'; otherwise every candidate is in one class and only completion order
  * (seq) ranks. */
 static inline uint32_t rb_fo_class_first(uint32_t dial, uint32_t want_w, uint32_t want_h) {
-    return (dial == RB_FO_FMT_AUTO && want_w == RB_PIPE1_BIG_W && want_h == RB_PIPE1_BIG_H) ? 1u : 0u;
+    return (dial == RB_FO_FMT_AUTO && rb_pipe1_big_ok(want_w, want_h, 1u, 1u)) ? 1u : 0u;
 }
 
 /* 1 when candidate a ranks before candidate b: the better class, then the newer completion.

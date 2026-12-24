@@ -25,13 +25,16 @@
 #define RB_SWS_OFF_VACT   0x50u    /* timing active V                               */
 #define RB_SWS_TGT_W      1920u
 #define RB_SWS_TGT_H      1080u
+#define RB_SWS_QHD_W      2560u   /* 3bnd-ht: under -rbgpu1440 */
+#define RB_SWS_QHD_H      1440u
 
 /* The verdict. Returns the original value unless every condition holds. */
 static inline uint8_t rb_sws_decide(uint8_t orig, uint32_t armed, uint8_t idx,
-                                    uint32_t hact, uint32_t vact) {
+                                    uint32_t hact, uint32_t vact, uint32_t cfg1440) {
     if (!armed) return orig;
     if (idx > RB_SWS_IDX) return orig;
-    if (hact != RB_SWS_TGT_W || vact != RB_SWS_TGT_H) return orig;
+    if (!(hact == RB_SWS_TGT_W && vact == RB_SWS_TGT_H) &&
+        !(cfg1440 && hact == RB_SWS_QHD_W && vact == RB_SWS_QHD_H)) return orig;
     return 0u;
 }
 

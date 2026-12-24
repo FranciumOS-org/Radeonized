@@ -40,6 +40,8 @@
 #define RB_PIPE1_MEAS_H    720u
 #define RB_PIPE1_BIG_W     1920u      /* 3bnd-dy: the 1080p experiment, -rbgpu1080 only */
 #define RB_PIPE1_BIG_H     1080u
+#define RB_PIPE1_QHD_W     2560u      /* 3bnd-ht: -rbgpu1440 only; not booted on any 1440p sink */
+#define RB_PIPE1_QHD_H     1440u
 #define RB_PIPE1_BPP       4u          /* ARGB2101010, linear, 4 bytes */
 #define RB_PIPE1_ALIGN     0x1000u     /* surface base is page aligned */
 /* The end of video memory: the firmware's UMA size, read at run time
@@ -103,6 +105,7 @@ struct rb_pipe1_in {
     uint32_t hubp1_pitch;   /* HUBPREQ1 pitch word; sleep and modeset reset it (3bnd-dh) */
     uint32_t det1;
     uint32_t cfg1080;       /* 3bnd-dy: -rbgpu1080 armed: 1920x1080 is supported */
+    uint32_t cfg1440;       /* 3bnd-ht: -rbgpu1440 armed: 2560x1440 is supported */
 };
 
 struct rb_pipe1_geom {
@@ -172,6 +175,13 @@ static inline uint32_t rb_pipe1_geom(const struct rb_pipe1_in *in, struct rb_pip
     return RB_P1_OK;
 }
 
+/* 1 when a size beyond the measured 720p is armed. */
+static inline uint32_t rb_pipe1_big_ok(uint32_t w, uint32_t h, uint32_t cfg1080, uint32_t cfg1440) {
+    if (cfg1080 && w == RB_PIPE1_BIG_W && h == RB_PIPE1_BIG_H) return 1u;
+    if (cfg1440 && w == RB_PIPE1_QHD_W && h == RB_PIPE1_QHD_H) return 1u;
+    return 0u;
+}
+
 /* The whole gate, in order. g is filled whenever the timing parsed. */
 static inline uint32_t rb_pipe1_preflight(const struct rb_pipe1_in *in, struct rb_pipe1_geom *g,
                                          uint32_t owned) {
@@ -182,9 +192,9 @@ static inline uint32_t rb_pipe1_preflight(const struct rb_pipe1_in *in, struct r
     if (!rb_pipe1_otg_on(in->otg_ctrl)) return RB_P1_W_NOMONITOR;
     why = rb_pipe1_geom(in, g);
     if (why != RB_P1_OK) return why;
-    /* 3bnd-dy: 720p is always supported; 1920x1080 only under -rbgpu1080. Any other size refuses. */
+    /* 720p is always supported; 1920x1080 under -rbgpu1080, 2560x1440 under -rbgpu1440. */
     if (!g->measured) {
-        if (!(in->cfg1080 && g->hact == RB_PIPE1_BIG_W && g->vact == RB_PIPE1_BIG_H)) return RB_P1_W_NOMEASURED;
+        if (!rb_pipe1_big_ok(g->hact, g->vact, in->cfg1080, in->cfg1440)) return RB_P1_W_NOMEASURED;
         g->measured = 1u;
     }
     /* A pipe we brought up (owned) may have been reset by sleep or a modeset: its viewport
@@ -282,7 +292,7 @@ static inline uint32_t rb_pipe1_plan_stage1(const struct rb_pipe1_geom *g,
      * measured constants, which the same derivation reproduces for 720p50 (rb_pipe1_derive_otg). */
     struct rb_pipe1_otgw ot;
     uint32_t dsh = 0x01040604u, dsv = 0x001902e9u, vtg = 0x82e90000u;
-    if (g->hact == RB_PIPE1_BIG_W) {
+    if (g->hact != RB_PIPE1_MEAS_W) {
         rb_pipe1_derive_otg(g->hblank, g->vblank, &ot);
         dsh = ot.dscl_hblank; dsv = ot.dscl_vblank; vtg = ot.vtg_ctrl;
     }

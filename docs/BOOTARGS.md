@@ -66,6 +66,7 @@ user's decision.
 - `-rbgpudisplaypipe` (default ON; 3bnd-dd): the 2ct found_framebuffer hook stages the first four calls as
   `fbadopt_1..4` = ms<<16 | count_before<<4 | ret<<1 | passed (`src/common/rb_fbadopt.h`). Bad-boot question
   (journal 3bnd-dd): are the GPUWrangler `fb0..fb5` tokens -1 at accelerator start, and when do the calls land.
+- `-rbgpu1440` 2560x1440 on the external up to 100 Hz (needs the 1080p set; 3bnd-ht, not booted on a 1440p sink) ·
 - `-rbgpuvcnfw` answer HWLibs' lookup of `ativvaxy_vcn3_1.dat` with AMD's VCN 3.1 image (3bnd-hq, experiment) ·
   `-rbgpuvcnalloc` run Apple's real encode-channel allocation inside the 2cc stub (experiment) ·
 - `-rbgpuhevc` hardware HEVC · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·

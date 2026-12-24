@@ -42,6 +42,7 @@
 #define RB_SURFRES_MAGIC      0x31535253u   /* "SRS1" */
 #define RB_SURFRES_K_720      1u            /* size kind: 1280x720                  */
 #define RB_SURFRES_K_1080     2u            /* size kind: 1920x1080                 */
+#define RB_SURFRES_K_1440     3u            /* size kind: 2560x1440, -rbgpu1440   */
 #define RB_SURFRES_PUB_BIT    12u           /* rbgpu_pub_run mask bit (11 SURFREC) */
 #define RB_SURFRES_N_MATCH    16u           /* size-matched calls kept                 */
 #define RB_SURFRES_N_CHG      8u            /* change records kept                     */
@@ -133,9 +134,10 @@ static inline uint32_t rb_surfres_gate(uint64_t w, uint64_t h, uint32_t want_w, 
 
 /* 3bnd-el: the record gate, independent of the OTG1 size. 1 = 1280x720, 2 = 1920x1080,
  * 0 = any other size (not recorded). */
-static inline uint32_t rb_surfres_size_kind(uint64_t w, uint64_t h) {
+static inline uint32_t rb_surfres_size_kind(uint64_t w, uint64_t h, uint32_t cfg1440) {
     if (w == RB_PIPE1_MEAS_W && h == RB_PIPE1_MEAS_H) return RB_SURFRES_K_720;
     if (w == RB_PIPE1_BIG_W && h == RB_PIPE1_BIG_H) return RB_SURFRES_K_1080;
+    if (cfg1440 && w == RB_PIPE1_QHD_W && h == RB_PIPE1_QHD_H) return RB_SURFRES_K_1440;
     return 0u;
 }
 

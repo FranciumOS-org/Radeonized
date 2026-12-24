@@ -13871,6 +13871,8 @@ static uint64_t g_sr_chg_over = 0u;   /* change records refused (per-slot cap) *
 static uint64_t g_sr_gone = 0u;       /* tracked resources that went away     */
 static uint64_t g_sr_rec = 0u;        /* 3bnd-el: entries recorded (720p or 1080p), ring index */
 static uint64_t g_sr_seen_720 = 0u;   /* 3bnd-el: calls at 1280x720, any OTG1 size   */
+static uint32_t g_cfg1440 = 0u;      /* 3bnd-ht: -rbgpu1440, set with g_cfg1080 */
+static uint64_t g_sr_seen_1440 = 0u;
 static uint64_t g_sr_seen_1080 = 0u;  /* 3bnd-el: calls at 1920x1080, any OTG1 size  */
 static uint32_t g_sr_size[RB_SURFRES_N_SIZE][RB_SURFRES_SIZE_DW];
 
@@ -14037,11 +14039,13 @@ static void rbgpu_surfres_hook(uint64_t res, uint64_t surf, uint32_t plane, uint
     }
     /* 3bnd-el: the record gate is the size alone (720p or 1080p), not the OTG1 size, so the
      * candidates staged below exist before the refresh knows the size. */
-    kind = rb_surfres_size_kind(w, h);
+    kind = rb_surfres_size_kind(w, h, g_cfg1440);
     if (kind == RB_SURFRES_K_720)
         g_sr_seen_720++;
     else if (kind == RB_SURFRES_K_1080)
         g_sr_seen_1080++;
+    else if (kind == RB_SURFRES_K_1440)
+        g_sr_seen_1440++;
     if (kind == 0u)
         return;
 
@@ -14216,6 +14220,7 @@ static void rbgpu_surfres_publish(void) {
     rbgpu_diag_set_num("sr_rec",       g_sr_rec);        /* 3bnd-el: all 720p and 1080p calls recorded */
     rbgpu_diag_set_num("sr_seen_720",  g_sr_seen_720);
     rbgpu_diag_set_num("sr_seen_1080", g_sr_seen_1080);
+    rbgpu_diag_set_num("sr_seen_1440", g_sr_seen_1440);
     /* 3bnd-en: diagnostics only. The first-failure counts, the staged count, the facts of the
      * first and last 1080p call, the last 'l10r' call, and the distinct sizes (no pointers). */
     rbgpu_diag_set_num("fo_rej_resbad", g_fo_rej[RB_SS_REJ_RESBAD]);
@@ -17785,6 +17790,7 @@ void rbgpu_pipe1_refresh(void) {
     in.vtot = 0u; in.vblank = 0u; in.vsync = 0u;
     in.hubp1_vp = 0u; in.hubp1_pitch = 0u; in.det1 = 0u;
     in.cfg1080 = g_cfg1080;
+    in.cfg1440 = g_cfg1440;
     uint32_t hubp1_cntl = 0u;
     if (in.live && in.enc_ok) {
         in.otg_ctrl = rbgpu_p1_rd(RB_P1_OTG_CTRL);
@@ -18465,7 +18471,7 @@ static uint8_t hooked_sws(void *self, void *timing) {
         static_cast<const uint8_t *>(timing) + RB_SWS_OFF_HACT);
     const uint32_t vact = *reinterpret_cast<const uint32_t *>(
         static_cast<const uint8_t *>(timing) + RB_SWS_OFF_VACT);
-    const uint8_t now = rb_sws_decide(orig, g_sws_armed, idx, hact, vact);
+    const uint8_t now = rb_sws_decide(orig, g_sws_armed, idx, hact, vact, g_cfg1440);
     g_sws_calls++;
     if (idx == RB_SWS_IDX) g_sws_idx1++;
     if (hact == RB_SWS_TGT_W && vact == RB_SWS_TGT_H) g_sws_hit++;
@@ -18489,6 +18495,8 @@ static void rbgpu_sws_apply(KernelPatcher &patcher, size_t id,
     g_sws_armed = (g_dal_on && rbgpu_arg("-rbgpu1080") &&
                    rbgpu_arg("-rbgpupipe1") && !rbgpu_stock()) ? 1u : 0u;
     g_cfg1080 = g_sws_armed;   /* 3bnd-dy: the pipe-1 1080p stage reads this */
+    g_cfg1440 = (g_sws_armed && rbgpu_arg("-rbgpu1440")) ? 1u : 0u;   /* 3bnd-ht: opt-in */
+    rbgpu_diag_set_num("cfg_1440", g_cfg1440);
     rbgpu_diag_set_num("sws_armed",  g_sws_armed);
     rbgpu_diag_set_num("sws_routed", 0u);
     if (!g_sws_armed) {
@@ -18553,7 +18561,7 @@ static uint8_t hooked_rng(const void *timing, const void *range, uint32_t n) {
         return orig;
     }
     /* 3bnd-ej: the lift (rb_rangelog_lift, pure). The record below keeps the ORIGINAL result. */
-    const uint8_t out = rb_rangelog_lift(orig, tr);
+    const uint8_t out = rb_rangelog_lift(orig, tr, g_cfg1440);
     if (out != orig)
         g_rng_lifted++;
     if (!rbgpu_leaf_lock_ok())

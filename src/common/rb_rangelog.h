@@ -53,6 +53,11 @@
 #define RB_RANGELOG_BLOB_DW      (RB_RANGELOG_HDR_DW + RB_RANGELOG_CAP * RB_RANGELOG_REC_DW)
 #define RB_RANGELOG_TGT_W        1920u
 #define RB_RANGELOG_TGT_H        1080u
+/* 3bnd-ht: 1440p under -rbgpu1440, up to 100 Hz with reduced blanking (410.7 MHz, CVT-RB).
+ * 120 Hz (about 497 MHz) stays refused. The DAL still refuses what the link cannot carry. */
+#define RB_RANGELOG_QHD_W        2560u
+#define RB_RANGELOG_QHD_H        1440u
+#define RB_RANGELOG_QHD_PCLK_MAX 420000000ull
 #define RB_RANGELOG_PUB_BIT      14u                  /* rbgpu_pub_run mask bit (13 EXTFLIP) */
 
 /* Offsets read from the disassembly (see the header comment). */
@@ -96,14 +101,17 @@ static inline uint64_t rb_rangelog_pclk(const uint32_t *timing) {
 /* Returns the value the hook hands back. orig is validateTimingRange's result as it returned.
  * Lifted (1) only when orig is 0, the timing is 1920x1080 and its pclk is <= the cap. Every other
  * case returns orig unchanged, including a result already 1. timing: the copied prefix. */
-static inline uint8_t rb_rangelog_lift(uint8_t orig, const uint32_t *timing)
+static inline uint8_t rb_rangelog_lift(uint8_t orig, const uint32_t *timing, uint32_t cfg1440)
 {
     if (orig != 0u) return orig;
     if (timing == 0) return orig;
-    if (rb_rangelog_dw(timing, RB_RANGELOG_OFF_HACT) != RB_RANGELOG_TGT_W) return orig;
-    if (rb_rangelog_dw(timing, RB_RANGELOG_OFF_VACT) != RB_RANGELOG_TGT_H) return orig;
-    if (rb_rangelog_pclk(timing) > RB_RANGELOG_LIFT_PCLK_MAX) return orig;
-    return 1u;
+    const uint32_t hact = rb_rangelog_dw(timing, RB_RANGELOG_OFF_HACT);
+    const uint32_t vact = rb_rangelog_dw(timing, RB_RANGELOG_OFF_VACT);
+    if (hact == RB_RANGELOG_TGT_W && vact == RB_RANGELOG_TGT_H)
+        return rb_rangelog_pclk(timing) > RB_RANGELOG_LIFT_PCLK_MAX ? orig : 1u;
+    if (cfg1440 && hact == RB_RANGELOG_QHD_W && vact == RB_RANGELOG_QHD_H)
+        return rb_rangelog_pclk(timing) > RB_RANGELOG_QHD_PCLK_MAX ? orig : 1u;
+    return orig;
 }
 
 /* Stage one offer. timing and range are the raw prefixes (timing: RB_RANGELOG_TIMING_DW

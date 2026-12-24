@@ -19,6 +19,7 @@ static void ck(int cond, const char *what) {
  * vtot 750, blank 30..750, sync 0..5. */
 static void in_1280(struct rb_pipe1_in *in) {
     in->cfg1080 = 0u;
+    in->cfg1440 = 0u;
     in->armed = 1; in->live = 1; in->enc_ok = 1;
     in->otg_ctrl = 0x00011201u;
     in->htot = 1650u;  in->hblank = (1390u << 16) | 110u;  in->hsync = (40u << 16) | 0u;
@@ -354,7 +355,32 @@ static void case_big(void) {
     ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMEASURED, "big gate: 1366x720 refuses when armed");
 }
 
+/* 3bnd-ht: 2560x1440 only under -rbgpu1440; geometry comes from OTG1 (synthetic CVT-RB
+ * style timing: htot 2720, vtot 1481). Not measured on any sink. */
+static void case_qhd(void) {
+    struct rb_pipe1_in in; struct rb_pipe1_geom g;
+    struct rb_pipe1_w w[RB_PIPE1_MAX];
+    uint32_t n, i, saw_vp = 0u, saw_pitch = 0u, saw_dsv = 0u;
+    in_1280(&in);
+    in.htot = 2720u;  in.hblank = (2640u << 16) | 80u;   in.hsync = (32u << 16) | 0u;
+    in.vtot = 1481u;  in.vblank = (1474u << 16) | 34u;   in.vsync = (5u << 16) | 0u;
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMEASURED, "1440: unarmed refuses");
+    in.cfg1080 = 1u;
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_W_NOMEASURED, "1440: -rbgpu1080 alone does not allow it");
+    in.cfg1440 = 1u;
+    ck(rb_pipe1_preflight(&in, &g, 0u) == RB_P1_OK && g.measured == 1u, "1440: armed runs");
+    n = rb_pipe1_plan_stage1(&g, w, RB_PIPE1_MAX);
+    for (i = 0u; i < n; i++) {
+        if (w[i].dw == RB_P1_HUBP1_VP && w[i].val == 0x05a00a00u) saw_vp++;
+        if (w[i].dw == RB_P1_HUBP1_PITCH && w[i].val == 0x9ffu) saw_pitch++;
+        if (w[i].dw == 0x433bu && w[i].val == in.vblank) saw_dsv++;
+    }
+    ck(saw_vp == 1u && saw_pitch == 1u, "1440: viewport 2560x1440 and pitch 2559 from OTG1");
+    ck(saw_dsv == 1u, "1440: DSCL1 V blank is this mode's word, not the 720p constant");
+}
+
 int pipe1_tests(void) {
+    case_qhd();
     int before = fails;
     case_big();
     case_owned();

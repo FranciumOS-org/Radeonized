@@ -138,30 +138,42 @@ int rangelog_tests(void) {
         timing_set(t_1080_198, 1920u, 1080u, 198500000ull);
         timing_set(t_1080_228, 1920u, 1080u, 228000000ull);
 
-        ck(rb_rangelog_lift(0u, t1080) == 1u, "lift: 1080p60 at 148.5 MHz, original 0, becomes 1");
-        ck(rb_rangelog_lift(0u, t_1080_50) == 1u, "lift: 1080p50 at 148.5 MHz, original 0, becomes 1");
-        ck(rb_rangelog_lift(0u, t_1080_cap) == 1u, "lift: 1080p at exactly the cap (inclusive) becomes 1");
-        ck(rb_rangelog_lift(0u, t_1080_over) == 0u, "lift: 1080p at cap + 1 Hz is not lifted");
-        ck(rb_rangelog_lift(0u, t_1080_198) == 1u, "lift: 1080p 84.9 Hz at 198.5 MHz becomes 1");
-        ck(rb_rangelog_lift(0u, t_1080_228) == 1u, "lift: 1080p 99.65 Hz at 228 MHz becomes 1");
+        ck(rb_rangelog_lift(0u, t1080, 0u) == 1u, "lift: 1080p60 at 148.5 MHz, original 0, becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_50, 0u) == 1u, "lift: 1080p50 at 148.5 MHz, original 0, becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_cap, 0u) == 1u, "lift: 1080p at exactly the cap (inclusive) becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_over, 0u) == 0u, "lift: 1080p at cap + 1 Hz is not lifted");
+        ck(rb_rangelog_lift(0u, t_1080_198, 0u) == 1u, "lift: 1080p 84.9 Hz at 198.5 MHz becomes 1");
+        ck(rb_rangelog_lift(0u, t_1080_228, 0u) == 1u, "lift: 1080p 99.65 Hz at 228 MHz becomes 1");
         ck(RB_RANGELOG_LIFT_PCLK_MAX == 600000000ull, "lift: the cap is 600 MHz");
-        ck(rb_rangelog_lift(0u, t720) == 0u, "lift: 720p at 74.25 MHz, original 0, is not lifted");
-        ck(rb_rangelog_lift(0u, t_1200) == 0u, "lift: 1920x1200 at 154 MHz is not lifted (other size)");
-        ck(rb_rangelog_lift(1u, t1080) == 1u, "lift: a result already 1 stays 1");
-        ck(rb_rangelog_lift(1u, t_1080_228) == 1u, "lift: a result already 1 at 228 MHz stays 1, not cleared");
-        ck(rb_rangelog_lift(1u, t720) == 1u, "lift: a result already 1 at 720p stays 1");
-        ck(rb_rangelog_lift(0u, 0) == 0u, "lift: a null timing is not lifted");
+        ck(rb_rangelog_lift(0u, t720, 0u) == 0u, "lift: 720p at 74.25 MHz, original 0, is not lifted");
+        ck(rb_rangelog_lift(0u, t_1200, 0u) == 0u, "lift: 1920x1200 at 154 MHz is not lifted (other size)");
+        ck(rb_rangelog_lift(1u, t1080, 0u) == 1u, "lift: a result already 1 stays 1");
+        ck(rb_rangelog_lift(1u, t_1080_228, 0u) == 1u, "lift: a result already 1 at 228 MHz stays 1, not cleared");
+        ck(rb_rangelog_lift(1u, t720, 0u) == 1u, "lift: a result already 1 at 720p stays 1");
+        ck(rb_rangelog_lift(0u, 0, 0u) == 0u, "lift: a null timing is not lifted");
         {
             /* the decision reads the same fields the record does: H, V and pclk at the same offsets */
             uint32_t tx[RB_RANGELOG_TIMING_DW];
             timing_set(tx, 1920u, 1080u, 148500000ull);
             ck(rb_rangelog_pclk(tx) == 148500000ull, "lift: pclk helper reads the 64-bit value at +0x28");
             tx[RB_RANGELOG_OFF_HACT / 4u] = 1280u;
-            ck(rb_rangelog_lift(0u, tx) == 0u, "lift: H is read from +0x40 (1280 is not lifted)");
+            ck(rb_rangelog_lift(0u, tx, 0u) == 0u, "lift: H is read from +0x40 (1280 is not lifted)");
             tx[RB_RANGELOG_OFF_HACT / 4u] = 1920u;
             tx[RB_RANGELOG_OFF_VACT / 4u] = 720u;
-            ck(rb_rangelog_lift(0u, tx) == 0u, "lift: V is read from +0x50 (720 is not lifted)");
+            ck(rb_rangelog_lift(0u, tx, 0u) == 0u, "lift: V is read from +0x50 (720 is not lifted)");
         }
+    }
+
+    /* 11 (3bnd-ht): 1440p is lifted only under -rbgpu1440 and only up to the 100 Hz cap */
+    {
+        uint32_t q60[RB_RANGELOG_TIMING_DW], q100[RB_RANGELOG_TIMING_DW], q120[RB_RANGELOG_TIMING_DW];
+        timing_set(q60, 2560u, 1440u, 241500000ull);
+        timing_set(q100, 2560u, 1440u, 410700000ull);
+        timing_set(q120, 2560u, 1440u, 497750000ull);
+        ck(rb_rangelog_lift(0u, q60, 0u) == 0u, "1440 lift: off without -rbgpu1440");
+        ck(rb_rangelog_lift(0u, q60, 1u) == 1u && rb_rangelog_lift(0u, q100, 1u) == 1u,
+           "1440 lift: 60 Hz and 100 Hz pass when armed");
+        ck(rb_rangelog_lift(0u, q120, 1u) == 0u, "1440 lift: 120 Hz stays refused");
     }
 
     if (fails == before) { printf("rangelog: ok\n"); }
