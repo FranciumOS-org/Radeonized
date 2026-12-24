@@ -79775,3 +79775,11 @@ instruction count for `setSPINotificationsState` is an artifact (unlabelled text
 after it). **Not covered:** hard-coded object offsets outside these functions,
 and the smufast/nowait patterns. External report: a 660M laptop runs an external
 AOC Q27G42ZE, modes stop at 1080p (cause not looked at).
+
+## 3bnd-hk (2026-12-23): why external modes stop at 1080p (static)
+
+The 660M tester's AOC Q27G42ZE does 1440p through the same USB-C to HDMI adapter
+on Windows. Ours stops at 1080p by construction: the pipe-1 stage and follow know
+only 1280x720 and 1920x1080 (`RB_PIPE1_*`), and the `validateTimingRange` lift
+(3bnd-ej) applies to 1920x1080 only. 1440p needs both generalised, plus a link
+check: HBR2 x2 carries 1440p60, not high refresh. Not started (stability first).
