@@ -79934,3 +79934,16 @@ initializing gpu library" / "AVDGetGPUAccelerators, no plugin" / -12915. HEVC:
 `-rbgpuhevc` is on: hardware H.264 is advertised and not shown to work**, so
 apps may pick it for playback or calls. Next, without restarts: find which
 library AppleGVA loads and why its init fails.
+
+## 3bnd-hy (2026-12-24): AppleGVA's HEVC encoder asks for Intel unless a flag is set
+
+lldb on VTEncoderXPCService (`build/out/vtwhy.sh`; needs sudo). Our card lists
+correctly (count 1, not Intel); `IOGVACodec` "AMD" maps to
+`AMDRadeonVADriver2`. StartSession (0x53ea) tries vendor 1 (AMD) only if byte
+this+0x4cc8 is set, which only the session property "MetalRegistryID" does;
+else vendor 2 (Intel) → "No plugin found" → -12903. The AppleGVA per-board
+table has no `vendor8bit` key on any of 98 boards. Naming our GPU
+(`RequiredEncoderGPURegistryID`, or "MetalRegistryID" in the spec) does not set
+it: `tools/vtenc.m`, both codecs still -12903. Next: force the flag in lldb
+(`build/out/vtforce.sh`) to see whether the AMD path initializes at all. Even
+if it does, ordinary apps will still get Intel until something sets the vendor.
