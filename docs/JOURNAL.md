@@ -79796,3 +79796,9 @@ User's decision after a 660M laptop ran it with `-rbgpuextdisp` (n=1). Off:
 `-rbgpunoextdisp`. The port pick still needs exactly one eDP and one sensed
 external port. **Unmeasured:** machines with no internal panel (mini PCs) now
 get the whole board set, with no port written.
+
+## v2.0.1 released (2026-12-23)
+
+Plugin A4D6DFEF, fb 4380DA62. Booted on the FA507NU: armed, port 2, 144 + 100
+Hz, revision 0x0a named 680M, no new panic or gpuRestart. The default-on path
+for other boards and the 660M name are **not** booted anywhere in this build.
