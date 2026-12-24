@@ -79923,3 +79923,14 @@ on that service, `IOGVACodec` containing "AMD" (or "Gen" = Intel).
 We publish only the second. So the failures so far never reached VCN. Now the
 new-user-client hook sets `IOGVACodec` = "AMD" under `-rbgpuhevc`
 (`gva_codec` 1). Next failure, or a VCN hang, comes after this. Plugin E3593861.
+
+## 3bnd-hx (2026-12-24): with IOGVACodec the request reaches AppleGVA's GPU library
+
+Boot with E3593861, four experiment args: `gva_codec` 1, no freeze, no new
+gpuRestart. vtcaps: **H.264 now listed and decode "YES"** (both from our
+IOGVACodec), encode H.264 and HEVC still -12903. H.264: "GVA error: error
+initializing gpu library" / "AVDGetGPUAccelerators, no plugin" / -12915. HEVC:
+"Encoder failed for all vendors". Matching no longer fails. **Risk while
+`-rbgpuhevc` is on: hardware H.264 is advertised and not shown to work**, so
+apps may pick it for playback or calls. Next, without restarts: find which
+library AppleGVA loads and why its init fails.
