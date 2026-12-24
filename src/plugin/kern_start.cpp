@@ -3288,6 +3288,8 @@ static int hooked_AmdTtlServices_initialize(void *this_ptr) {
     return ret;
 }
 
+static void rbgpu_vcnfw_add(void *ttl, void *fw_dir);   /* 3bnd-hq */
+
 static void hooked_AmdTtlServices_setFirmwareDirectory(void *this_ptr, void *fw_dir) {
     rbgpu_diag_inc("ttl_set_fw_dir_calls");
     rbgpu_diag_set_num("ttl_set_fw_dir_this", reinterpret_cast<uint64_t>(this_ptr));
@@ -3301,6 +3303,7 @@ static void hooked_AmdTtlServices_setFirmwareDirectory(void *this_ptr, void *fw_
     if (orig_amdtll_set_fw_dir) {
         orig_amdtll_set_fw_dir(this_ptr, fw_dir);
     }
+    rbgpu_vcnfw_add(this_ptr, fw_dir);
 
     uint64_t post_570 = this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x570) : 0;
     uint64_t post_958 = this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x958) : 0;
@@ -5652,11 +5655,71 @@ static bool hooked_pm4_initComputeMQD_2cd(void *pm4, uint32_t ring_type) {
 // The VCN 3.1 firmware (ativvaxy_vcn3_1.dat) is missing for 0x1681, so the VCN
 // encode channels fail their allocation. VCN is video encode/decode, not needed
 // for display/Metal bring-up. This lets the rest of the driver initialize.
+static bool (*orig_vcn2enc_alloc_2cc)(void *) = nullptr;
+static uint32_t g_vcnAllocOk = 0, g_vcnAllocNo = 0;
 static bool hooked_vcn2enc_alloc_2cc(void *ch) {
+    // 3bnd-hq: opt-in, run Apple's own allocation and record what it says. The
+    // answer to the caller stays true either way, as before.
+    if (checkKernelArgument("-rbgpuvcnalloc") && orig_vcn2enc_alloc_2cc) {
+        if (orig_vcn2enc_alloc_2cc(ch)) {
+            rbgpu_diag_set_num("vcn_alloc_ok", ++g_vcnAllocOk);
+        } else {
+            rbgpu_diag_set_num("vcn_alloc_no", ++g_vcnAllocNo);
+        }
+        return true;
+    }
     rbgpu_log("2cc: AMDVCN2EncChannel::allocateMemoryResources(%p) stubbed -> true (VCN fw missing)", ch);
     return true;
 }
-static bool (*orig_vcn2enc_alloc_2cc)(void *) = nullptr;
+
+// 3bnd-hq: the VCN 3.1 image. HWLibs registers only ativvaxy_vcn3.dat (VCN 3.0)
+// and asks for ativvaxy_vcn3_1.dat on this chip. The payload of AMD's
+// yellow_carp_vcn.bin has the same layout as Apple's 3.0 blob (both PSP-signed,
+// no container header).
+typedef void *(*t_rbFwCreate)(const uint8_t *, uint32_t, uint32_t, const char *);
+typedef void (*t_rbFwPut)(void *, uint32_t, void *);
+static t_rbFwCreate g_rbFwCreate = nullptr;
+static t_rbFwPut    g_rbFwPut    = nullptr;
+
+static void rbgpu_vcnfw_add(void *ttl, void *fw_dir) {
+    if (!checkKernelArgument("-rbgpuvcnfw")) {
+        return;
+    }
+    uint32_t code = 1;   // 1 added, 2 not built in, 3 symbols, 4 image, 5 type, 6 create
+#if RB_FW_YC
+    extern const uint8_t  yc_vcn_file[];
+    extern const uint32_t yc_vcn_file_len;
+    const uint32_t type = ttl ? *reinterpret_cast<uint32_t *>(reinterpret_cast<uintptr_t>(ttl) + 0x950) : 0xffffffffu;
+    uint32_t off = 0, size = 0;
+    rbgpu_diag_set_num("vcnfw_type", type);
+    if (!g_rbFwCreate || !g_rbFwPut || !fw_dir) {
+        code = 3;
+    } else if (rb_fwhdr_payload(yc_vcn_file, yc_vcn_file_len, &off, &size) != RB_FWHDR_OK) {
+        code = 4;
+    } else if (type > 8u) {
+        code = 5;   // AMDFirmwareDirectory::getFirmware refuses types above 8
+    } else if (void *fw = g_rbFwCreate(yc_vcn_file + off, size, 0x300u, "ativvaxy_vcn3_1.dat")) {
+        g_rbFwPut(fw_dir, type, fw);
+    } else {
+        code = 6;
+    }
+#else
+    (void)ttl; (void)fw_dir;
+    code = 2;
+#endif
+    rbgpu_diag_set_num("vcnfw_added", code);
+}
+
+// 3bnd-hq: which video firmware HWLibs asks for, and whether it is found.
+static uint64_t (*orig_ttl_get_fw)(void *, const char *, void *) = nullptr;
+static uint64_t hooked_ttl_get_fw(void *ttl, const char *name, void *info) {
+    const uint64_t ret = orig_ttl_get_fw ? orig_ttl_get_fw(ttl, name, info) : 0;
+    if (name && strncmp(name, "ativvaxy", 8) == 0) {
+        rbgpu_diag_set_str("vcnfw_asked", name);
+        rbgpu_diag_set_num("vcnfw_found", (ret & 0xffu) ? 1u : 0u);
+    }
+    return ret;
+}
 
 static bool hooked_hw_allocateMemoryResources_2cb(void *hw) {
     rbgpu_log("2cb: AMDHardware::allocateMemoryResources entered (hw=%p)", hw);
@@ -20345,6 +20408,18 @@ static uint64_t hooked_gc_validate_autoload_2db(void *a, void *b) {
 }
 
 void RGPU::routeTTL(KernelPatcher &patcher, size_t id, mach_vm_address_t address, size_t size) {
+    {   // 3bnd-hq: solved before the routes below, which call into them.
+        g_rbFwCreate = reinterpret_cast<t_rbFwCreate>(
+            patcher.solveSymbol(id, "__ZN11AMDFirmware14createFirmwareEPhjjPKc", address, size));
+        patcher.clearError();
+        g_rbFwPut = reinterpret_cast<t_rbFwPut>(
+            patcher.solveSymbol(id, "__ZN20AMDFirmwareDirectory11putFirmwareE16_AMD_DEVICE_TYPEP11AMDFirmware", address, size));
+        patcher.clearError();
+        KernelPatcher::RouteRequest getfw(
+            "__ZN14AmdTtlServices11getFirmwareEPKcP10_TtlFwInfo", hooked_ttl_get_fw, orig_ttl_get_fw);
+        rbgpu_diag_set_num("vcnfw_hk", patcher.routeMultiple(id, &getfw, 1, address, size) ? 1u : 2u);
+        patcher.clearError();
+    }
     KernelPatcher::RouteRequest reqs[] = {
         KernelPatcher::RouteRequest(
             "__ZN14AmdTtlServices10initializeEP30_TtlLibraryInitializationInput",

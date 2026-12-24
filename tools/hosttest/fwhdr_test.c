@@ -136,6 +136,10 @@ static const struct fwpin kFiles[] = {
   { "toc",  "9fc8da2f6106bf657222ca4bcca687e66e657e5710278c694d9d0e862221758d",
             "f4ca6af3ba20ead56ecd9b98646fc23f8f04ef1dbb8f5b098d8b7041e2962bcf",
             0x00600u, 0x100u, 36u },
+  /* 3bnd-hq: not swapped at _IpiSetFwEntry; handed to HWLibs' directory. */
+  { "vcn",  "31176d1a359aad08d462895eb02184b5d36c8d7570afc380ec889a9c7ffe8cb4",
+            "6a80ac3fa3fa7cbf594519e6c77ba79d1666ac15b547222fabb4ebfd82b9ad41",
+            0x8c550u, 0x100u,  0u },
 };
 
 /* The five RLC sub-images, in rb_fwhdr.h's index order. */

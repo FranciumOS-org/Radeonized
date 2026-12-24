@@ -41,6 +41,7 @@ RB_BLOB(yc_mec,  "yellow_carp_mec.bin")
 RB_BLOB(yc_rlc,  "yellow_carp_rlc.bin")
 RB_BLOB(yc_sdma, "yellow_carp_sdma.bin")
 RB_BLOB(yc_toc,  "yellow_carp_toc.bin")
+RB_BLOB(yc_vcn,  "yellow_carp_vcn.bin")   /* 3bnd-hq: -rbgpuvcnfw */
 
 /* 3bnd-h: the DMCUB image, for -rbgpudmubfw only. It is not from the same
  * fetch as the seven above - tools/fetch_dmcub.sh, into firmware/linux/ -

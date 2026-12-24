@@ -522,7 +522,7 @@ $(BUILD_DIR)/plugin/%.o: $(PLUGIN_SRC)/%.cpp
 # is why the directory is passed with -I rather than pasted into the source.
 # An absent file is named here rather than reported as a cryptic assembler
 # error, with the one command that fixes it.
-AMD_FW_BINS := $(addprefix $(AMD_FW)/yellow_carp_,ce.bin pfp.bin me.bin mec.bin rlc.bin sdma.bin toc.bin)
+AMD_FW_BINS := $(addprefix $(AMD_FW)/yellow_carp_,ce.bin pfp.bin me.bin mec.bin rlc.bin sdma.bin toc.bin vcn.bin)
 
 $(BUILD_DIR)/plugin/fw_blobs.o: $(PLUGIN_SRC)/fw_blobs.S $(AMD_FW_BINS) $(PLUGIN_DMCUB_DEP)
 	@mkdir -p $(dir $@)
@@ -531,7 +531,7 @@ $(BUILD_DIR)/plugin/fw_blobs.o: $(PLUGIN_SRC)/fw_blobs.S $(AMD_FW_BINS) $(PLUGIN
 	        echo "missing $$f: run 'sh tools/fetch_amd_fw.sh'" >&2; exit 1; \
 	    fi; \
 	done
-	@echo "  ASM  plugin/fw_blobs.S (7 AMD containers, whole$(if $(PLUGIN_DMCUB_DEP), + DMCUB))"
+	@echo "  ASM  plugin/fw_blobs.S (8 AMD containers, whole$(if $(PLUGIN_DMCUB_DEP), + DMCUB))"
 	@$(CC) $(ARCH) $(MINOS) -isysroot $(SDK) -x assembler-with-cpp $(PLUGIN_FW_DEFS) -I$(AMD_FW) $(if $(PLUGIN_DMCUB_DEP),-Ifirmware/linux) -c $< -o $@
 
 # The VBIOS (B0) goes in as a generated header; firmware/ and build/ are not committed.

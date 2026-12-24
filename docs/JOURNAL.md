@@ -79842,3 +79842,14 @@ which the user wants to hold for video engine and sleep work).
 - Next: fetch `yellow_carp_vcn.bin` (575056 bytes, sha256 31176d1a…), learn
   Apple's blob format from the 3.0 one, supply 3.1 through the directory, put 2cc
   behind a boot-arg.
+
+## 3bnd-hq (2026-12-24): VCN 3.1 image and the real encode allocation, opt-in (built, NOT loaded)
+
+`yellow_carp_vcn.bin` (user approved, sha256 31176d1a…) added to
+`fetch_amd_fw.sh`; payload 0x8c550 at 0x100, both it and Apple's 3.0 blob have
+`$PS1` at 0x10. `-rbgpuvcnfw`: after `setFirmwareDirectory`, createFirmware +
+putFirmware as `ativvaxy_vcn3_1.dat` for type `ttl+0x950` (`vcnfw_added` 1).
+`-rbgpuvcnalloc`: 2cc calls Apple's allocation, counts `vcn_alloc_ok` /
+`vcn_alloc_no`, still returns true. Always on, record only: `vcnfw_hk`,
+`vcnfw_asked`, `vcnfw_found`. Plugin 57D422C5. Test boot also wants
+`-rbgpuhevc`. A hang: the next boot is stock; remove the three args there.
