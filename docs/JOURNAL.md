@@ -79889,3 +79889,16 @@ shape, software-scaler verdict and the validateTimingRange lift accept
 `cfg_1440`, `sr_seen_1440`; watch `p1_uflow`. No 1440p sink here. The five
 affected test files pass; full hosttest not yet run. Compiled to
 `build/out-1440`; `build/out` (the VCN test plugin) untouched.
+
+## 3bnd-hu (2026-12-24): in-between HiDPI (#13), first read (nothing built)
+
+The internal panel's buffer is the GOP one: `aperture` = BAR0 offset 0, `geoAper`
+(8294400 here), and the accelerator flips HUBP0 to compositor surfaces
+(`hubpProgram`, bound hardcoded 1920*1080*4). A scaled tier needs: a larger
+backing (aperture and reservation), HUBP0 viewport/pitch, DSCL0 ratio and RECOUT,
+bandwidth settings for the downscale, cursor scaling. **Inferred, untested:**
+publishing our own extra modes with the HiRes bit may give the tiers without the
+detailed-timing methods #13 asks for. Test case here: 2560x1440 backing on the
+1080p panel ("looks like 1280x720"). The user accepted the pipe-0 risk by
+choosing #13. First step, read only: `rbpoke r 0x41bb 0x41bd 0x41be 0x41c0
+0x41c4 0x41cc 0x41d2 0x41d3 0x3aaa 0x3ac7 0x3ab1 0x398c`.
