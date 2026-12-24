@@ -79764,3 +79764,14 @@ booted.
 
 Both smufast and nowait are board defaults. The 12 Sequoia functions with other
 offsets have **not** been read against our hard-coded offsets.
+
+## 3bnd-hj, continued: the 12 Sequoia functions read (2026-12-23)
+
+`setCursorState` (our 0x8a00/0x8a28) and `AMDHardware::powerUpHWEngines`
+(0x3b0, slot 0x138) use the same offsets on 15.8.5; the flag there was the
+compiler copying structs differently. The other hooks pass arguments through,
+observe, or verify before acting (AGDC vtable, csj patterns). The huge
+instruction count for `setSPINotificationsState` is an artifact (unlabelled text
+after it). **Not covered:** hard-coded object offsets outside these functions,
+and the smufast/nowait patterns. External report: a 660M laptop runs an external
+AOC Q27G42ZE, modes stop at 1080p (cause not looked at).
