@@ -79746,3 +79746,21 @@ Plugin 7F23B18B, fb 0AD6DE4E, booted with no `-rbgpu*` args: armed, port 2,
 144 + 100 Hz, `pat_state` 1, new NVRAM note scrubbed (`anchor=<kptr>`), no panic
 or gpuRestart. **Not exercised before publishing:** logout (the teardown waits) -
 WindowServer had run since boot.
+
+## 3bnd-hj (2026-12-23): drivers of other macOS versions, checked statically
+
+Full OTAs from Apple's CDN (query gdmf with an Intel board id), payloadv2 chunks
+(pbzx; some zip-deflated), keeping only AMD/IO drivers and the two kernel
+collections: `build/osdrv/<ver>/` (not committed). `tools/re/oscheck.py <dirs>`
+compares names, byte patterns (<=16 baseline hits) and hooked functions against
+this Mac (26.7.3); control against itself is all identical. Static only, nothing
+booted.
+
+| version | names | patterns | functions same / changed / offsets differ |
+|---|---|---|---|
+| Tahoe 26.7.5 25G450 | 240/240 | 22/22 | 220 / 0 / 0 |
+| Sequoia 15.8.5 24H350 | 240/240 | 14/22 (misses: smufast x2, nowait x6) | 163 / 44 / 12 |
+| Sonoma 14.8.10 23J643 | 179/240 (61 gone, all HWLibs) | 12/22 (+dmubrgn, glcave) | 88 / 50 / 29 |
+
+Both smufast and nowait are board defaults. The 12 Sequoia functions with other
+offsets have **not** been read against our hard-coded offsets.
