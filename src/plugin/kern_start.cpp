@@ -3288,8 +3288,6 @@ static int hooked_AmdTtlServices_initialize(void *this_ptr) {
     return ret;
 }
 
-static void rbgpu_vcnfw_add(void *ttl, void *fw_dir);   /* 3bnd-hq */
-
 static void hooked_AmdTtlServices_setFirmwareDirectory(void *this_ptr, void *fw_dir) {
     rbgpu_diag_inc("ttl_set_fw_dir_calls");
     rbgpu_diag_set_num("ttl_set_fw_dir_this", reinterpret_cast<uint64_t>(this_ptr));
@@ -3303,7 +3301,6 @@ static void hooked_AmdTtlServices_setFirmwareDirectory(void *this_ptr, void *fw_
     if (orig_amdtll_set_fw_dir) {
         orig_amdtll_set_fw_dir(this_ptr, fw_dir);
     }
-    rbgpu_vcnfw_add(this_ptr, fw_dir);
 
     uint64_t post_570 = this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x570) : 0;
     uint64_t post_958 = this_ptr ? *reinterpret_cast<uint64_t *>(reinterpret_cast<uintptr_t>(this_ptr) + 0x958) : 0;
@@ -5672,50 +5669,52 @@ static bool hooked_vcn2enc_alloc_2cc(void *ch) {
     return true;
 }
 
-// 3bnd-hq: the VCN 3.1 image. HWLibs registers only ativvaxy_vcn3.dat (VCN 3.0)
-// and asks for ativvaxy_vcn3_1.dat on this chip. The payload of AMD's
-// yellow_carp_vcn.bin has the same layout as Apple's 3.0 blob (both PSP-signed,
-// no container header).
-typedef void *(*t_rbFwCreate)(const uint8_t *, uint32_t, uint32_t, const char *);
-typedef void (*t_rbFwPut)(void *, uint32_t, void *);
-static t_rbFwCreate g_rbFwCreate = nullptr;
-static t_rbFwPut    g_rbFwPut    = nullptr;
+// 3bnd-hq/hr: HWLibs asks for ativvaxy_vcn3_1.dat on this chip and registers no
+// such file. With -rbgpuvcnfw the lookup is answered here: AMD's VCN 3.1
+// payload has the layout of Apple's 3.0 blob (PSP-signed, no container header).
+// Not through AMDFirmwareDirectory::putFirmware: its per-device array is full,
+// and it refuses (3bnd-hr). Contract read from getFirmware: info+0 buffer,
+// +8 buffer size, +0xc bytes written; returns 1 on success.
+struct rb_ttl_fw_info { void *buf; uint32_t cap; uint32_t len; };
 
-static void rbgpu_vcnfw_add(void *ttl, void *fw_dir) {
-    if (!checkKernelArgument("-rbgpuvcnfw")) {
-        return;
-    }
-    uint32_t code = 1;   // 1 added, 2 not built in, 3 symbols, 4 image, 5 type, 6 create
+static uint32_t rbgpu_vcnfw_serve(struct rb_ttl_fw_info *info) {
 #if RB_FW_YC
     extern const uint8_t  yc_vcn_file[];
     extern const uint32_t yc_vcn_file_len;
-    const uint32_t type = ttl ? *reinterpret_cast<uint32_t *>(reinterpret_cast<uintptr_t>(ttl) + 0x950) : 0xffffffffu;
     uint32_t off = 0, size = 0;
-    rbgpu_diag_set_num("vcnfw_type", type);
-    if (!g_rbFwCreate || !g_rbFwPut || !fw_dir) {
-        code = 3;
-    } else if (rb_fwhdr_payload(yc_vcn_file, yc_vcn_file_len, &off, &size) != RB_FWHDR_OK) {
-        code = 4;
-    } else if (type > 8u) {
-        code = 5;   // AMDFirmwareDirectory::getFirmware refuses types above 8
-    } else if (void *fw = g_rbFwCreate(yc_vcn_file + off, size, 0x300u, "ativvaxy_vcn3_1.dat")) {
-        g_rbFwPut(fw_dir, type, fw);
-    } else {
-        code = 6;
+    if (!info || !info->buf) {
+        return 3;
     }
+    if (rb_fwhdr_payload(yc_vcn_file, yc_vcn_file_len, &off, &size) != RB_FWHDR_OK) {
+        return 4;
+    }
+    rbgpu_diag_set_num("vcnfw_cap", info->cap);
+    if (size > info->cap) {
+        return 5;
+    }
+    memcpy(info->buf, yc_vcn_file + off, size);
+    info->len = size;
+    return 1;
 #else
-    (void)ttl; (void)fw_dir;
-    code = 2;
+    (void)info;
+    return 2;
 #endif
-    rbgpu_diag_set_num("vcnfw_added", code);
 }
 
-// 3bnd-hq: which video firmware HWLibs asks for, and whether it is found.
 static uint64_t (*orig_ttl_get_fw)(void *, const char *, void *) = nullptr;
 static uint64_t hooked_ttl_get_fw(void *ttl, const char *name, void *info) {
-    const uint64_t ret = orig_ttl_get_fw ? orig_ttl_get_fw(ttl, name, info) : 0;
+    uint64_t ret = orig_ttl_get_fw ? orig_ttl_get_fw(ttl, name, info) : 0;
     if (name && strncmp(name, "ativvaxy", 8) == 0) {
         rbgpu_diag_set_str("vcnfw_asked", name);
+        if ((ret & 0xffu) == 0 && strncmp(name, "ativvaxy_vcn3_1.dat", 20) == 0 &&
+            checkKernelArgument("-rbgpuvcnfw")) {
+            // 1 served, 2 not built in, 3 no buffer, 4 image, 5 buffer too small
+            const uint32_t code = rbgpu_vcnfw_serve(static_cast<struct rb_ttl_fw_info *>(info));
+            rbgpu_diag_set_num("vcnfw_served", code);
+            if (code == 1) {
+                ret = 1;
+            }
+        }
         rbgpu_diag_set_num("vcnfw_found", (ret & 0xffu) ? 1u : 0u);
     }
     return ret;
@@ -20408,13 +20407,7 @@ static uint64_t hooked_gc_validate_autoload_2db(void *a, void *b) {
 }
 
 void RGPU::routeTTL(KernelPatcher &patcher, size_t id, mach_vm_address_t address, size_t size) {
-    {   // 3bnd-hq: solved before the routes below, which call into them.
-        g_rbFwCreate = reinterpret_cast<t_rbFwCreate>(
-            patcher.solveSymbol(id, "__ZN11AMDFirmware14createFirmwareEPhjjPKc", address, size));
-        patcher.clearError();
-        g_rbFwPut = reinterpret_cast<t_rbFwPut>(
-            patcher.solveSymbol(id, "__ZN20AMDFirmwareDirectory11putFirmwareE16_AMD_DEVICE_TYPEP11AMDFirmware", address, size));
-        patcher.clearError();
+    {   // 3bnd-hq: its own routeMultiple, so a miss cannot take the routes below with it.
         KernelPatcher::RouteRequest getfw(
             "__ZN14AmdTtlServices11getFirmwareEPKcP10_TtlFwInfo", hooked_ttl_get_fw, orig_ttl_get_fw);
         rbgpu_diag_set_num("vcnfw_hk", patcher.routeMultiple(id, &getfw, 1, address, size) ? 1u : 2u);

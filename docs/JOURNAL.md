@@ -79853,3 +79853,14 @@ putFirmware as `ativvaxy_vcn3_1.dat` for type `ttl+0x950` (`vcnfw_added` 1).
 `vcn_alloc_no`, still returns true. Always on, record only: `vcnfw_hk`,
 `vcnfw_asked`, `vcnfw_found`. Plugin 57D422C5. Test boot also wants
 `-rbgpuhevc`. A hang: the next boot is stock; remove the three args there.
+
+## 3bnd-hr (2026-12-24): first VCN boot; lookup answered directly (built, NOT loaded)
+
+Boot with 57D422C5 + `-rbgpuvcnfw -rbgpuvcnalloc -rbgpuhevc`: armed, no freeze,
+no new gpuRestart. `vcnfw_asked` = `ativvaxy_vcn3_1.dat` (seen on 25G342),
+`vcnfw_added` 1 but `vcnfw_found` 0: `putFirmware` returns false when the
+per-type array is full (count >= capacity) and the plugin did not check it.
+`vcn_alloc_ok` 2, `vcn_alloc_no` 2 (cause not read; one VCN on this chip
+against Apple's two engines is a guess). Now the `getFirmware` hook answers the
+lookup itself (memcpy into info+0 if it fits info+8, length to info+0xc);
+`vcnfw_served` 1 ok / 5 buffer too small, `vcnfw_cap`. Plugin 8717CE26.
