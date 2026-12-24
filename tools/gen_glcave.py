@@ -31,6 +31,10 @@ writes only on an exact match of `find` (or finds `repl` already there), so a
 row that is wrong for this build writes nothing anywhere.
 
   python3 tools/gen_glcave.py        # or: make glcave
+  python3 tools/gen_glcave.py --driver <Sequoia's AMDRadeonX6000GLDriver>
+
+The first writes rb_glcave.h (Tahoe, from this Mac). The second writes
+rb_glcave_sequoia.h from a copy of Sequoia's driver.
 """
 import struct
 import sys
@@ -177,7 +181,12 @@ def build_cave(cave_off, fn_off):
 
 
 def main():
-    data = open(GL, "rb").read()
+    # 3bnd-hn: Sequoia has the same chooser at its own address, in its own row.
+    sequoia = sys.argv[1:2] == ["--driver"]
+    darwin = 24 if sequoia else 25
+    pre, PRE = ("rb_glcave24", "RB_GLCAVE24") if sequoia else ("rb_glcave", "RB_GLCAVE")
+    out = "src/common/rb_glcave_sequoia.h" if sequoia else OUT
+    data = open(sys.argv[2] if sequoia else GL, "rb").read()
     secs = sections(data)
     text = [s for s in secs if s[0] == "__text" and s[1] == "__TEXT"][0]
     const = [s for s in secs if s[0] == "__const" and s[1] == "__TEXT"][0]
@@ -252,13 +261,18 @@ static const uint8_t rb_glcave_fn_repl[RB_GLCAVE_FN_LEN] = {
 };
 
 #endif /* RB_GLCAVE_H */
-''' % (GL, 25, fn_off, cave_off, anchor, len(cave_find), PROLOGUE_COPY,
+''' % (GL, darwin, fn_off, cave_off, anchor, len(cave_find), PROLOGUE_COPY,
        carr(cave_find), carr(cave_repl), carr(FIND[:PROLOGUE_COPY]),
        carr(bytes(det)))
-    open(OUT, "w").write(h)
+    if sequoia:
+        h = h.replace("RB_GLCAVE", PRE).replace("rb_glcave_", pre + "_")
+        h = h.replace("RB_%s" % "GLCAVE24_H", "RB_GLCAVE_SEQUOIA_H")
+        h = h.replace("rb_glcave.h - GENERATED", "rb_glcave_sequoia.h - GENERATED")
+        h = "\n".join(l for l in h.split("\n") if not l.startswith("#define " + PRE + "_PATH"))
+    open(out, "w").write(h)
     print("fn   0x%x  cave 0x%x  cave bytes %d (anchor %d)  detour %d"
           % (fn_off, cave_off, size, anchor, PROLOGUE_COPY))
-    print("wrote " + OUT)
+    print("wrote " + out)
 
 
 main()

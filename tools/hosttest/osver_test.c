@@ -19,6 +19,7 @@
  * in the build would notice. */
 #include "rbgpu_mtlcave.h"
 #include "rb_glcave.h"
+#include "rb_glcave_sequoia.h"
 
 #define CHECK(cond, what) do { \
     printf((cond) ? "ok   %s\n" : "FAIL %s\n", (what)); \
@@ -50,10 +51,11 @@ typedef unsigned (*rb_glcave_fn)(uint64_t, uint64_t, uint64_t, const void *,
  * push rbx(1) movzx(4) sub(4) and three load/store pairs (4+4, 4+5, 4+5) = 39. */
 #define RB_GLCAVE_CALL_AT 39u
 
-static uint8_t *glcave_map(uint32_t *tramp)
+static uint8_t *glcave_map_row(const uint8_t *repl, uint32_t len,
+                               uint32_t anchor, uint32_t *tramp)
 {
-    const uint8_t *code = rb_glcave_cave_repl + RB_GLCAVE_ANCHOR;
-    uint32_t used = RB_GLCAVE_CAVE_LEN - RB_GLCAVE_ANCHOR;
+    const uint8_t *code = repl + anchor;
+    uint32_t used = len - anchor;
     int32_t rel;
     uint8_t *m;
 
@@ -72,6 +74,12 @@ static uint8_t *glcave_map(uint32_t *tramp)
     }
     memcpy(m, code, used);
     return m;
+}
+
+static uint8_t *glcave_map(uint32_t *tramp)
+{
+    return glcave_map_row(rb_glcave_cave_repl, RB_GLCAVE_CAVE_LEN,
+                          RB_GLCAVE_ANCHOR, tramp);
 }
 
 static unsigned glcave_ask_msaa(uint8_t *m, uint32_t tramp, unsigned orig,
@@ -525,6 +533,40 @@ int osver_tests(void)
                   "3bnd-gh: a multisample surface keeps 64KB_R_X in OpenGL too");
             CHECK(glcave_ask_msaa(m, tramp, 27, 0) == 10,
                   "a zero sample count is a single-sample surface");
+            munmap(m, 4096);
+        }
+    }
+    /* --- 3bnd-hn: Sequoia's row has to behave exactly like Tahoe's ------ */
+    {
+        uint32_t tramp = 0, orig, wrong = 0, i, same = 1;
+        int32_t rel = 0;
+        uint8_t *m = glcave_map_row(rb_glcave24_cave_repl, RB_GLCAVE24_CAVE_LEN,
+                                    RB_GLCAVE24_ANCHOR, &tramp);
+        CHECK(RB_GLCAVE24_DARWIN == 24 && RB_GLCAVE_DARWIN == 25,
+              "the two GL rows key on different OS majors");
+        CHECK(RB_GLCAVE24_CAVE_LEN <= RBGPU_MTL_MAXLEN &&
+              RB_GLCAVE24_FN_LEN == RB_GLCAVE_FN_LEN,
+              "the Sequoia GL patterns fit the same buffer");
+        memcpy(&rel, rb_glcave24_fn_repl + 1, 4);
+        CHECK(rb_glcave24_fn_repl[0] == 0xE9 &&
+              (uint32_t)((int64_t)RB_GLCAVE24_FN_OFF + 5 + rel) == RB_GLCAVE24_CAVE_OFF,
+              "the Sequoia detour lands on its own cave");
+        for (i = RB_GLCAVE24_ANCHOR; i < RB_GLCAVE24_CAVE_LEN; i++) {
+            if (rb_glcave24_cave_find[i] != 0) { same = 0; }
+        }
+        CHECK(same, "the Sequoia cave goes into a run of zeroes");
+        /* The jump back is the only image-relative value inside the cave. */
+        memcpy(&rel, rb_glcave24_cave_repl + RB_GLCAVE24_CAVE_LEN - 4, 4);
+        CHECK((uint32_t)((int64_t)RB_GLCAVE24_CAVE_OFF + (RB_GLCAVE24_CAVE_LEN -
+              RB_GLCAVE24_ANCHOR) + rel) == RB_GLCAVE24_FN_OFF + RB_GLCAVE24_FN_LEN,
+              "and the Sequoia trampoline jumps back past the replaced prologue");
+        CHECK(m != 0, "the Sequoia GL cave maps and calls its own trampoline");
+        if (m) {
+            for (orig = 0; orig < 64; orig++) {
+                if (glcave_ask(m, tramp, orig) != glcave_model(orig)) { wrong++; }
+            }
+            CHECK(wrong == 0 && glcave_ask_msaa(m, tramp, 27, 4) == 27,
+                  "the Sequoia GL cave gives the same answers, multisample included");
             munmap(m, 4096);
         }
     }

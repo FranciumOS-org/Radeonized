@@ -7530,6 +7530,7 @@ void RGPU::installKernelLogHooks(KernelPatcher &patcher) {
 #include "rb_gpuname.h" /* 2CA: the chip's own name and carve-out size */
 #include "rbgpu_mtlcave.h"
 #include "../common/rb_glcave.h"
+#include "../common/rb_glcave_sequoia.h"
 #include "../common/rb_health.h"   /* 3bnd-ed: the sentinel health poll */
 
 // 2xz: WHICH PATCH ROW, AND WHAT HAPPENS WHEN THERE IS NONE.
@@ -8670,7 +8671,8 @@ static void rbgpu_glc_try(void)
         // everything else.
         if (!rbgpu_arg("-rbgpuglcave")) {
             g_glcOn = 2;
-        } else if (getKernelVersion() != RB_GLCAVE_DARWIN) {
+        } else if (getKernelVersion() != RB_GLCAVE_DARWIN &&
+                   getKernelVersion() != RB_GLCAVE24_DARWIN) {
             // An OS with no row gets no patch and says so, exactly as the
             // Metal table does. A near miss is worth nothing here: every
             // offset in the row is inside one build of one bundle.
@@ -8731,15 +8733,19 @@ static void rbgpu_glc_try(void)
     rbgpu_diag_set_addr("glc_base", base);
 
     const bool report = g_glcPatched == 0 && g_glcFailed < 8;
-    mach_vm_address_t cavePlace = base + RB_GLCAVE_CAVE_OFF - RB_GLCAVE_ANCHOR;
-    mach_vm_address_t fnPlace   = base + RB_GLCAVE_FN_OFF;
+    // 3bnd-hn: one row per OS. The byte compare below still authorises each write.
+    const bool sequoia = getKernelVersion() == RB_GLCAVE24_DARWIN;
+    mach_vm_address_t cavePlace = base + (sequoia ? RB_GLCAVE24_CAVE_OFF - RB_GLCAVE24_ANCHOR
+                                                  : RB_GLCAVE_CAVE_OFF - RB_GLCAVE_ANCHOR);
+    mach_vm_address_t fnPlace   = base + (sequoia ? RB_GLCAVE24_FN_OFF : RB_GLCAVE_FN_OFF);
 
     // ORDER IS THE SAFETY PROPERTY, as on both Metal paths: the detour is a
     // jump into the cave, so the cave must be verified present in THIS
     // process before the detour is written.
     bool caveOk = rbgpu_mtlk_place(map, cavePlace,
-                                   rb_glcave_cave_find, rb_glcave_cave_repl,
-                                   RB_GLCAVE_CAVE_LEN,
+                                   sequoia ? rb_glcave24_cave_find : rb_glcave_cave_find,
+                                   sequoia ? rb_glcave24_cave_repl : rb_glcave_cave_repl,
+                                   sequoia ? RB_GLCAVE24_CAVE_LEN : RB_GLCAVE_CAVE_LEN,
                                    "glc_cave_match", "glc_cave_prot",
                                    "glc_cave_write", "glc_cave_verify", report);
     if (!caveOk) {
@@ -8750,8 +8756,9 @@ static void rbgpu_glc_try(void)
         return;
     }
     bool detOk = rbgpu_mtlk_place(map, fnPlace,
-                                  rb_glcave_fn_find, rb_glcave_fn_repl,
-                                  RB_GLCAVE_FN_LEN,
+                                  sequoia ? rb_glcave24_fn_find : rb_glcave_fn_find,
+                                  sequoia ? rb_glcave24_fn_repl : rb_glcave_fn_repl,
+                                  sequoia ? RB_GLCAVE24_FN_LEN : RB_GLCAVE_FN_LEN,
                                   "glc_det_match", "glc_det_prot",
                                   "glc_det_write", "glc_det_verify", report);
     if (detOk) {

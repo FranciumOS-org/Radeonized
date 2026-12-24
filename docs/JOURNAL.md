@@ -79802,3 +79802,14 @@ get the whole board set, with no port written.
 Plugin A4D6DFEF, fb 4380DA62. Booted on the FA507NU: armed, port 2, 144 + 100
 Hz, revision 0x0a named 680M, no new panic or gpuRestart. The default-on path
 for other boards and the 660M name are **not** booted anywhere in this build.
+
+## 3bnd-hn (2026-12-24): OpenGL swizzle fix has a Sequoia row (built, NOT booted)
+
+For Radeonized#11 (reporter on 15.8.2). Read from 15.8.5 (24H350):
+`glrAMD_GFX10_DetermineSwizzleMode` is at 0x168b0 (Tahoe 0x168b4), same
+instructions apart from addresses, cave at 0xecf70. `tools/gen_glcave.py
+--driver <file>` writes `src/common/rb_glcave_sequoia.h`; the kext picks the row
+by Darwin major, and the byte compare still authorises the write. hosttest runs
+the Sequoia cave like Tahoe's; a wrong cave offset fails two checks.
+**Not booted on any Sequoia machine.** 15.8.2 is not measured: if its bytes
+differ nothing is written (`glc_moved`). Not in the v2.0.1 release.
