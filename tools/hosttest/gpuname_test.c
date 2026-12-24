@@ -414,6 +414,15 @@ int gpuname_tests(void)
         }
     }
 
+    /* by PCI revision: this board 0x0a, the 660M's three, and an unlisted one */
+    if (!rb_gpu_name_by_rev(0x0au) || strcmp(rb_gpu_name_by_rev(0x0au), "AMD Radeon 680M") ||
+        !rb_gpu_name_by_rev(0x07u) || strcmp(rb_gpu_name_by_rev(0x07u), "AMD Radeon 660M") ||
+        !rb_gpu_name_by_rev(0x0bu) || strcmp(rb_gpu_name_by_rev(0x0bu), "AMD Radeon 660M") ||
+        !rb_gpu_name_by_rev(0xc9u) || strcmp(rb_gpu_name_by_rev(0xc9u), "AMD Radeon 660M") ||
+        rb_gpu_name_by_rev(0x02u) || rb_gpu_name_by_rev(0xffffffffu)) {
+        printf("FAIL gpuname: the revision table\n");
+        bad++;
+    }
     printf("gpuname: 12 CU -> 680M, 6 CU -> 660M by geometry (never by a "
            "harvest mask), the mask is per-array and names the array it came "
            "from, an "

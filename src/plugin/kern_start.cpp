@@ -24423,6 +24423,13 @@ static uint32_t g_rb_2CA_mb   = 0;
 static uint32_t g_rb_2CA_why  = 0;   /* 0 ok, 1 no aperture, 2 not broadcast,
                                       * 3 geometry/mask refused */
 static char     g_rb_2CA_name[RB_GPUNAME_MAX];
+static uint32_t g_rb_2CA_rev  = 0xffffffffu;  /* PCI revision; set by the peer */
+
+void rbgpu_gpuname_rev_2CA(uint32_t rev)
+{
+    g_rb_2CA_rev = rev;
+    rbgpu_diag_set_num("gpuname_rev", rev);
+}
 
 static void rbgpu_gpuname_derive_2CA(void)
 {
@@ -24566,8 +24573,12 @@ int rbgpu_gpuname_get_2CA(char *name, uint32_t namelen, uint32_t *mb,
 
     rbgpu_gpuname_derive_2CA();
     if (name && namelen >= RB_GPUNAME_MAX) {
-        for (i = 0; i + 1u < namelen && g_rb_2CA_name[i]; i++) {
-            name[i] = g_rb_2CA_name[i];
+        /* A listed revision replaces the derived name, never a refusal. */
+        const char *src = g_rb_2CA_name;
+        const char *listed = rb_gpu_name_by_rev(g_rb_2CA_rev);
+        if (src[0] && listed) { src = listed; }
+        for (i = 0; i + 1u < namelen && src[i]; i++) {
+            name[i] = src[i];
         }
         name[i] = '\0';
     } else if (name && namelen) {

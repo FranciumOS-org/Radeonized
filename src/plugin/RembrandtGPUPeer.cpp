@@ -193,6 +193,7 @@ extern uint64_t rbgpu_vram_floor_eff(void);                /* 3bnd-et */
  * `ATY,fb_size` is a boot-arg - so they cross the collection boundary here. */
 extern int rbgpu_gpuname_get_2CA(char *name, uint32_t namelen, uint32_t *mb,
                                  uint32_t *cu, uint32_t *why);
+extern void rbgpu_gpuname_rev_2CA(uint32_t rev);
 extern volatile int g_rb_2gn_in1b;
 extern void rbgpu_2gx_req(uint32_t req, int refused);
 extern void rbgpu_2gx_flush(void);
@@ -1185,6 +1186,7 @@ bool RembrandtGPUPeer::start(IOService *provider) {
     }
 
     g_peer = this;
+    rbgpu_gpuname_rev_2CA(pciDevice->configRead8(kIOPCIConfigRevisionID));
 
     auto name = OSString::withCString("ATY,Belknap");
     if (name) {

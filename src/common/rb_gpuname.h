@@ -303,6 +303,18 @@ static inline const char *rb_gpu_name_known(uint32_t cu)
     }
 }
 
+/* The name by PCI revision of 1002:1681, from libdrm's data/amdgpu.ids, or NULL
+ * for a revision it does not list. It wins over the CU count: that count reads
+ * one shader array and assumes the other matches, so a 660M reads as 12. */
+static inline const char *rb_gpu_name_by_rev(uint32_t rev)
+{
+    switch (rev) {
+    case 0x06u: case 0x0au: case 0xc7u: case 0xc8u: return "AMD Radeon 680M";
+    case 0x07u: case 0x0bu: case 0xc9u:             return "AMD Radeon 660M";
+    default:                                        return (const char *)0;
+    }
+}
+
 /* Write the name for `cu` into `out`. Returns 1 if the name is a KNOWN
  * marketing name, 0 if it is the derived generic form, and -1 if nothing
  * could be said at all (cu == 0, i.e. the geometry was refused) - in which

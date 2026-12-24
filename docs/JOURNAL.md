@@ -79783,3 +79783,9 @@ on Windows. Ours stops at 1080p by construction: the pipe-1 stage and follow kno
 only 1280x720 and 1920x1080 (`RB_PIPE1_*`), and the `validateTimingRange` lift
 (3bnd-ej) applies to 1920x1080 only. 1440p needs both generalised, plus a link
 check: HBR2 x2 carries 1440p60, not high refresh. Not started (stability first).
+
+## 3bnd-hl (2026-12-23): 660M named by PCI revision (built, hosttested, NOT loaded)
+
+A 660M tester saw "680M": the CU count reads one shader array and assumes the
+rest match. `rb_gpu_name_by_rev` (libdrm amdgpu.ids) now wins for 1002:1681;
+unlisted revisions keep the CU name. The CU count itself is still wrong there.
