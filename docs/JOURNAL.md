@@ -79864,3 +79864,17 @@ per-type array is full (count >= capacity) and the plugin did not check it.
 against Apple's two engines is a guess). Now the `getFirmware` hook answers the
 lookup itself (memcpy into info+0 if it fits info+8, length to info+0xc);
 `vcnfw_served` 1 ok / 5 buffer too small, `vcnfw_cap`. Plugin 8717CE26.
+
+## 3bnd-hs (2026-12-24): what 1440p needs on pipe 1 (static, nothing built)
+
+`dcn_3_1_2_sh_mask.h` is now in the tree, so the 3bnd-dx "not derivable" can be
+revisited. Of `rb_pipe1_plan_stage1`'s writes: viewport, RECOUT, MPC_SIZE, pitch,
+DSCL1 OTG blanks and VTG1 follow OTG1; scaler words are 1:1; REQ_SIZE_CONFIG
+0x055d0300 is chunk/group sizes (format and tiling, not width, by its field
+names); DET1_SIZE is 3 segments at both 720p and 1080p. DLG/TTU are not written
+by us. **Inferred:** 1440p needs the geometry taken from OTG1 for any size, DET1
+checked against Linux `dcn31` allocation, the follower to accept 2560x1440
+surfaces, and the `validateTimingRange` / mode-allow lifts extended.
+Link on this adapter: 2 lanes HBR2, 8.64 Gbps, about 360 MHz pixel clock at
+24 bpp: 1440p60 or 75 fit, 90 is marginal. No 1440p monitor here; the tester
+has one. Opt-in (`-rbgpu1440`) when built.
