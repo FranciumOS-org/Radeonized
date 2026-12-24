@@ -79813,3 +79813,15 @@ by Darwin major, and the byte compare still authorises the write. hosttest runs
 the Sequoia cave like Tahoe's; a wrong cave offset fails two checks.
 **Not booted on any Sequoia machine.** 15.8.2 is not measured: if its bytes
 differ nothing is written (`glc_moved`). Not in the v2.0.1 release.
+
+## 3bnd-ho (2026-12-24): an orderly restart no longer counts as a failed boot (built, NOT loaded)
+
+Cause of a stock boot on 12-24: the boot before it was shut down under the 180 s
+health window. Now `registerPrioritySleepWakeInterest` clears `rbgpu-safe` on
+WillRestart / WillPowerOff if the accelerator attached and OTG0 scanned 300
+frames since the baseline (`rb_health_shutdown_ok`, `sentinel_cleared_by 4`,
+`shutdown_hk 1`). Panic and forced power off send no notice, so they still give
+a stock boot. **It proves the panel was refreshing, not that the picture was
+right:** to force stock on a broken screen, hold the power button. Plugin
+29B1C12B. README-INSTALL says nothing yet; update it at the next release (v2.5,
+which the user wants to hold for video engine and sleep work).

@@ -12,7 +12,8 @@ DCN 3.1.2) on macOS. ASUS TUF A15 FA507NU, Ryzen 7 7735HS, macOS 26.7.3
 **Works:** armed boot = accelerated (Metal 3, HWLibs race ordered, internal panel
 on `RBAMDFramebuffer`, WebGL MSAA fixed, GL swizzle cave). Arming is default
 (`src/common/rb_defaults.h`); sentinel `rbgpu-safe` makes a boot that dies
-within 60 s come up stock.
+within 60 s come up stock (an orderly restart with the panel scanning does
+not count, 3bnd-ho).
 
 **Current goal:** a second desktop on the USB-C external display (MSI MP2412C via active USB-C-to-HDMI,
 AUX2 / UNIPHY_C / phyid 2 / DIG2, chip pipe 1) through Apple's DAL plus loaded DMCUB.

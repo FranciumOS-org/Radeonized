@@ -1,4 +1,6 @@
 
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -3691,7 +3693,35 @@ static void rbgpu_sentinel_attach_fire(thread_call_param_t, thread_call_param_t)
                              "alive the whole grace period afterwards", 2);
 }
 
+/* 3bnd-ho: the frame counter the restart check counts from. */
+static uint32_t g_rbHealthBase = RB_HEALTH_UNREAD;
+static IONotifier *g_rbShutdownNotifier = nullptr;
+
+static IOReturn rbgpu_sentinel_shutdown(void *, void *, UInt32 type,
+                                        IOService *, void *, vm_size_t) {
+    if (type != kIOMessageSystemWillRestart &&
+        type != kIOMessageSystemWillPowerOff) {
+        return kIOReturnSuccess;   /* sleep messages: nothing to wait for */
+    }
+    const uint32_t cur = rbgpu_health_otg0_read();
+    if (!g_rbSentinelCleared &&
+        rb_health_shutdown_ok(g_rbHealthAttached, g_rbHealthBase, cur)) {
+        rbgpu_sentinel_clear_now("the system was asked to restart or shut down "
+                                 "with the accelerator attached and the panel "
+                                 "scanning (3bnd-ho)", 4);
+    }
+    return kIOReturnSuccess;
+}
+
 void rbgpu_sentinel_accelerator_ok(void) {
+    if (!g_rbShutdownNotifier) {
+        g_rbShutdownNotifier =
+            registerPrioritySleepWakeInterest(rbgpu_sentinel_shutdown, nullptr);
+        rbgpu_diag_set_num("shutdown_hk", g_rbShutdownNotifier ? 1u : 2u);
+    }
+    if (g_rbHealthBase == RB_HEALTH_UNREAD) {
+        g_rbHealthBase = rbgpu_health_otg0_read();
+    }
     if (!g_rbHealthAttached) {
         /* 3bnd-ed: the health clock starts at the first attach. Under a hold
          * the poll is what clears the latch, so start it now if it is held. */
@@ -3805,6 +3835,9 @@ static void rbgpu_sentinel_health_fire(thread_call_param_t, thread_call_param_t)
         g_rbHealthScheduled = 0;
         return;
     }
+    if (g_rbHealthBase == RB_HEALTH_UNREAD) {
+        g_rbHealthBase = cur;
+    }
     if (cur != RB_HEALTH_UNREAD) {
         g_rbHealthPrev     = cur;
         g_rbHealthHavePrev = 1;
@@ -3900,9 +3933,10 @@ static void rbgpu_sentinel_clear_now(const char *why, uint32_t by) {
     if (g_rbSentinelCleared) {
         return;   /* whichever fired first already did it */
     }
-    /* by == 3 is the 3bnd-ed health pass: the only clear that overrides a hold,
-     * and it only ever runs after RB_HEALTH_AFTER_MS of a counter that moved. */
-    if (g_rbSentinelHold && by != 3) {
+    /* Two clears override a hold: by == 3, the 3bnd-ed health pass, after
+     * RB_HEALTH_AFTER_MS of a counter that moved, and by == 4, the 3bnd-ho
+     * orderly restart or shut down. */
+    if (g_rbSentinelHold && by != 3 && by != 4) {
         rbgpu_diag_set_num("sentinel_held", by);
         rbgpu_log("3ret-e: NOT clearing the sentinel, though %s would have: "
                   "%s is holding it. The next boot comes up stock. Release it "

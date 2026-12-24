@@ -55,4 +55,17 @@ static inline int rb_health_pass(uint32_t elapsed_ms, uint32_t cur,
     return ((cur - prev) & 0xffffu) >= RB_HEALTH_MIN_FRAMES;
 }
 
+/* 3bnd-ho: an orderly restart or shut down also ends a boot well. A panic or a
+ * forced power off sends no notice, so those still leave the latch set.
+ * Asked for, not timed: the accelerator attached and OTG0 has scanned since
+ * the baseline read (taken at the attach, or at the first readable poll).
+ * This shows the display was refreshing, not that the picture was right. */
+static inline int rb_health_shutdown_ok(int attached, uint32_t base, uint32_t cur)
+{
+    if (!attached || base == RB_HEALTH_UNREAD || cur == RB_HEALTH_UNREAD) {
+        return 0;
+    }
+    return ((cur - base) & 0xffffu) >= RB_HEALTH_MIN_FRAMES;
+}
+
 #endif /* RB_HEALTH_H */

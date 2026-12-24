@@ -209,6 +209,17 @@ int board_tests(void)
           "health: nothing passes before 180 s after the attach");
     CHECK(rb_health_pass(180000u, 1300u, 1000u, 1) == 1,
           "health: 300 frames in a poll passes at 180 s");
+    CHECK(rb_health_shutdown_ok(1, 1000u, 1300u) == 1 &&
+          rb_health_shutdown_ok(1, 0xfff0u, 300u) == 1,
+          "restart: 300 frames since the baseline counts, across the 16-bit wrap");
+    CHECK(rb_health_shutdown_ok(1, 1000u, 1299u) == 0 &&
+          rb_health_shutdown_ok(1, 1000u, 1000u) == 0,
+          "restart: a panel that did not scan does not count");
+    CHECK(rb_health_shutdown_ok(0, 1000u, 9000u) == 0,
+          "restart: no accelerator, no clear");
+    CHECK(rb_health_shutdown_ok(1, RB_HEALTH_UNREAD, 9000u) == 0 &&
+          rb_health_shutdown_ok(1, 1000u, RB_HEALTH_UNREAD) == 0,
+          "restart: an unreadable counter does not count");
     CHECK(rb_health_pass(180000u, 1299u, 1000u, 1) == 0,
           "health: 299 frames does not pass (the floor is exact)");
     CHECK(rb_health_pass(240000u, 1000u, 1000u, 1) == 0,
