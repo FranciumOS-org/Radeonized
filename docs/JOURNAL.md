@@ -79825,3 +79825,20 @@ a stock boot. **It proves the panel was refreshing, not that the picture was
 right:** to force stock on a broken screen, hold the power button. Plugin
 29B1C12B. README-INSTALL says nothing yet; update it at the next release (v2.5,
 which the user wants to hold for video engine and sleep work).
+
+## 3bnd-hp (2026-12-24): video engine, first static read (nothing built or loaded)
+
+- **Our 2cc stub is why encode cannot work.** `VCN2EncChannel::
+  allocateMemoryResources` (25G342 0xbe4adc6) is base `AMDVCNHWChannel::
+  allocateMemoryResources` then, if true, own vt[0x338]. `hooked_vcn2enc_alloc_2cc`
+  returns true and runs neither, on every boot.
+- HWLibs `populateFirmwareDirectory` registers `ativvaxy_vcn3.dat`
+  (`aucVcn3v0_Firmware`, 0x85980 bytes) and no 3.1 image. The 2ja boot log
+  (10-19, older OS) shows HWLibs asking for `ativvaxy_vcn3_1.dat` for 0x1681 and
+  not finding it. **Not re-seen on 25G342**: this boot's unified log has no such
+  line, which is not evidence either way.
+- Linux: `yellow_carp_vcn.bin`, VCN 3.x handled by `vcn_v3_0.c` (IP 3.1.1/3.1.2
+  share it). PSP or direct load for this chip: not established.
+- Next: fetch `yellow_carp_vcn.bin` (575056 bytes, sha256 31176d1a…), learn
+  Apple's blob format from the 3.0 one, supply 3.1 through the directory, put 2cc
+  behind a boot-arg.
