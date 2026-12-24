@@ -26602,6 +26602,16 @@ static IOReturn hooked_newuc_2xu(void *self, task_t owningTask, void *sid,
                                  uint32_t type, void **handler) {
     g_mtlk2UCCalls++;
     rbgpu_diag_set_num("mtlk2_uc", g_mtlk2UCCalls);
+    // 3bnd-hw: AppleGVA's HEVC encoder looks our accelerator up by class name and
+    // skips it unless IOGVACodec and IOGVAHEVCEncode are both on the service,
+    // with "AMD" in IOGVACodec. Apple's driver never writes IOGVACodec on Navi21
+    // (3gva-b). A user-client open is a sleepable context; once is enough.
+    static bool gvaCodecDone = false;
+    if (!gvaCodecDone && self && rbgpu_arg("-rbgpuhevc") && !rbgpu_stock()) {
+        gvaCodecDone = true;
+        const bool ok = static_cast<IOService *>(self)->setProperty("IOGVACodec", "AMD");
+        rbgpu_diag_set_num("gva_codec", ok ? 1u : 2u);
+    }
     // BEFORE the original: the point of this hook is to be ahead of anything
     // the new user client does.
     // 3bnd-dz: both patchers work on current_task()'s map, so they run only when that is

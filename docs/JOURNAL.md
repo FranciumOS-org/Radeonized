@@ -79911,3 +79911,15 @@ passes (with 3bnd-ht). Engine start not shown yet.
 Pipe 0 read (rbpoke): SCL_MODE 1, 2TAP 0x01110111, H/V ratio 0x01000000 (1.0),
 AUTOCAL 0x100, RECOUT/MPC/viewport 1920x1080, pitch 0x77f, REQ 0x055d0300,
 DET0 0x303. Same words as pipe 1's recipe.
+
+## 3bnd-hw (2026-12-24): why the hardware HEVC session fails: no IOGVACodec (built, NOT loaded)
+
+vtcaps with the 3.1 image served: still -12903, no freeze, no gpuRestart.
+VTEncoderXPCService: "matching IOService failed". `HEVCEncoder_CreateInstance`
+(AppleGVAHEVCEncoder.bundle, on disk) walks 11 class names with
+`IOServiceNameMatching`; index 9 is `AMDRadeonX6000_AMDNavi21GraphicsAccelerator`,
+ours, and returns 2 (10 = absent): it needs `IOGVACodec` and `IOGVAHEVCEncode`
+on that service, `IOGVACodec` containing "AMD" (or "Gen" = Intel).
+We publish only the second. So the failures so far never reached VCN. Now the
+new-user-client hook sets `IOGVACodec` = "AMD" under `-rbgpuhevc`
+(`gva_codec` 1). Next failure, or a VCN hang, comes after this. Plugin E3593861.
