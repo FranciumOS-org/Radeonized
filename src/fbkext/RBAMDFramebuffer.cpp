@@ -266,7 +266,7 @@ bool argOn(const char *tok)
         const bool derived = rb_off_token(tok, off, sizeof(off)) != 0;
         return rb_board_effective(
                    tok, rbBoardResolve(tok) ||
-                        PE_parse_boot_argn("-rbgpuextdisp", buf, sizeof(buf)) ? 1 : 0, stock, master,
+                        !PE_parse_boot_argn(RB_BOARD_EXTDISP_OFF, buf, sizeof(buf)) ? 1 : 0, stock, master,
                    1 /* have_dmcub: no framebuffer-side board token needs the image */,
                    PE_parse_boot_argn(tok, buf, sizeof(buf)) ? 1 : 0,
                    (derived && PE_parse_boot_argn(off, buf, sizeof(buf))) ? 1 : 0) != 0;

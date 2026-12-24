@@ -30,7 +30,8 @@ with the firmware set to iGPU-only (Eco) mode. Everything is recorded in
 - **The built-in panel**, with brightness, a hardware pointer and the refresh
   rate read from the panel.
 - **An external display over USB-C** (FA507NU only): its own desktop, up to
-  100 Hz at 1080p. Other laptops can try it with `-rbgpuextdisp`; untested.
+  100 Hz at 1080p. Other laptops: v2.0 needs `-rbgpuextdisp`; it is on by default after v2.0
+  (off: `-rbgpunoextdisp`). Seen working on one other laptop.
 - **OpenGL apps**, including Minecraft and Steam.
 - **It gets out of the way.** Recovery and the installer come up stock, and a
   boot that does not survive 60 seconds makes the next one stock.

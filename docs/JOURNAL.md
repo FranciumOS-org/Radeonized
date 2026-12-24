@@ -79789,3 +79789,10 @@ check: HBR2 x2 carries 1440p60, not high refresh. Not started (stability first).
 A 660M tester saw "680M": the CU count reads one shader array and assumes the
 rest match. `rb_gpu_name_by_rev` (libdrm amdgpu.ids) now wins for 1002:1681;
 unlisted revisions keep the CU name. The CU count itself is still wrong there.
+
+## 3bnd-hm (2026-12-23): external display on by default (built, NOT loaded)
+
+User's decision after a 660M laptop ran it with `-rbgpuextdisp` (n=1). Off:
+`-rbgpunoextdisp`. The port pick still needs exactly one eDP and one sensed
+external port. **Unmeasured:** machines with no internal panel (mini PCs) now
+get the whole board set, with no port written.

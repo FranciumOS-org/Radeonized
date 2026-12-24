@@ -370,6 +370,10 @@ static inline int rb_board_match(uint32_t ven, uint32_t dev,
  * (`-rbgpuno<feature>`, derived by rb_off_token) keep working on top. */
 #define RB_BOARD_MASTER_OFF "-rbgpunoboard"
 
+/* 3bnd-hm: the external-display set is on for every Rembrandt board; this turns
+ * it off on boards other than the FA507NU (which -rbgpunoboard still governs). */
+#define RB_BOARD_EXTDISP_OFF "-rbgpunoextdisp"
+
 /* Diagnostics are NOT here, by decision (3bnd-ed): -rbgpudalpoke (dial only;
  * it allocates g_mmidx_lock, which -rbgpudmubwin allocates for itself),
  * -rbgputxlog (recording only; also what armed the pipe recorder), and

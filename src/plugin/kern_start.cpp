@@ -41,6 +41,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_csvstages.h"  /* 3ext-f: which CS stage aborts before createLinks */
 #include "rb_smufast.h"    /* 3smf: -rbgpudalsmufast, the SMU poll count in the framebuffer */
 #include "rb_nowait.h"     /* 3nwt: -rbgpudalnowait, two register waits made to return */
+#include "rb_defaults.h" /* RB_BOARD_EXTDISP_OFF */
 #include "rb_dallink.h"    /* 3dlc: -rbgpudallinkcap, fail-safe link cap 1x6 -> 2x0a */
 #include "rb_dplinkset.h"  /* 3dls: -rbgpudallinkset, runtime DP link preference dial */
 #include "rb_dlpref.h"     /* 3dlp: -rbgpudallinkpref, DP link preference for external links */
@@ -10916,7 +10917,7 @@ static rb_dmubf_t      g_dmubf;
 /* 3bnd-gx: choose the external port. The peer calls rbgpu_port_latch() once, as
  * it publishes the VBIOS. `mmio` is BAR5, read only: HPDn status (bit 1 sense)
  * and control (bit 28 enable). This board keeps port 2 unless rbgpuport= names
- * another; any other needs -rbgpuextdisp and a single monitor, else no port is
+ * another; any other needs a single monitor (and no -rbgpunoextdisp), else no port is
  * written. diag port_pick_rc is rb_portpick's refusal (0 = ok), port_used 7 =
  * none. -rbgpunoport: never pick (this board stays on 2, others get none).
  *
@@ -10988,7 +10989,7 @@ void rbgpu_port_latch(const uint8_t *bios, uint32_t len,
     if (PE_parse_boot_argn("rbgpuport", &g_pp_forced, sizeof(g_pp_forced)) == false)
         g_pp_forced = -1;
     g_pp_board = rbgpu_board_ok();
-    g_pp_opt = checkKernelArgument("-rbgpuextdisp");
+    g_pp_opt = !checkKernelArgument(RB_BOARD_EXTDISP_OFF);
     g_pp_noport = checkKernelArgument("-rbgpunoport");
     if (rbgpu_port_pick() == RB_PORTPICK_E_NO_SINK)
         g_pp_retry = RB_PORT_RETRY_WRITES;

@@ -110,8 +110,9 @@ STOP_FW is refused by `rb_dmub.h`'s allowlist; unblocking needs user approval.
   HPD2's interrupt control, so plugging and unplugging the external monitor is
   reported while running. Without it they are dropped (`RBDIG2Drop`, 0x53e5).
 
-- `-rbgpuextdisp` (3bnd-gx, opt-in): the external-display set on a Rembrandt
-  board other than the FA507NU, on the port `rbgpu_port_latch()` picks (one
-  monitor, plugged in at boot). `rbgpuport=1..4` forces a port (PHY B..E),
+- `-rbgpunoextdisp` (3bnd-hm): the external-display set is on by default on
+  every Rembrandt board (v2.0 needed `-rbgpuextdisp`); this turns it off on a
+  board other than the FA507NU. Elsewhere it goes on the port
+  `rbgpu_port_latch()` picks (one monitor, plugged in at boot). `rbgpuport=1..4` forces a port (PHY B..E),
   `-rbgpunoport` stops any choice. diag `port_hpd_sense`, `port_hpd_en`,
   `port_pick_rc` (0 ok, else `RB_PORTPICK_E_*`), `port_pick`, `port_used` (7 none).
