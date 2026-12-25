@@ -38,6 +38,7 @@ extern "C" {
 #include "rb_blhist.h"   /* 3bnd-ef: the brightness set history */
 #include "rb_drr.h"
 #include "rb_hubp.h"
+#include "rb_otg.h"
 #include "rb_cursor.h"   /* 3bnd-gj */
 #include "rb_retire.h"
 #include "rb_dmub.h"
@@ -122,6 +123,8 @@ public:
     IOReturn getDisplayModes(IODisplayModeID *allDisplayModes) APPLE_KEXT_OVERRIDE;
     IOReturn getInformationForDisplayMode(IODisplayModeID displayMode,
                                           IODisplayModeInformation *info) APPLE_KEXT_OVERRIDE;
+    IOReturn getTimingInfoForDisplayMode(IODisplayModeID displayMode,
+                                         IOTimingInformation *info) APPLE_KEXT_OVERRIDE;
     UInt64 getPixelFormatsForDisplayMode(IODisplayModeID displayMode,
                                          IOIndex depth) APPLE_KEXT_OVERRIDE;
     IOReturn getPixelInformation(IODisplayModeID displayMode, IOIndex depth,
@@ -1213,6 +1216,17 @@ private:
      *          26 -> a mode id that is not one of ours
      *          27 -> -rbgpufbdrr is also armed; they would fight (see below)
      *   and 0..5 are rb_drr.h's own, so a published number means one thing. */
+    /* B1 (Phase 1): native OTG0 detailed timing, read-only. Off by default;
+     * -rbgpufbtiming only makes getTimingInfoForDisplayMode answer for the
+     * native mode. No mode is installed and no register is written. */
+    bool               timingArmed;
+    bool               timingReady;
+    uint32_t           timingWhy;
+    uint32_t           timingConvertWhy;
+    uint64_t           timingAsks;
+    uint64_t           timingValid;
+    uint8_t            timingV2[RB_V2_SIZE];
+
     bool               modeArmed;
     uint32_t           modeRefuse;
     IODisplayModeID    modeCur;

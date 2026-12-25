@@ -13,6 +13,12 @@
 #include "rb_vblsrc.h"  /* #8: the frame clock's initial period */
 #include "rb_dpdto.h" /* 3bnd-dq: DTO PHASE, the pixel clock, for the native rate */
 #include "rb_panel.h"   /* 2.0.1: EDID physical panel size */
+#include "rb_timing.h"  /* B1: getTimingInfoForDisplayMode policy */
+
+static_assert(sizeof(IOTimingInformation) == RB_TIMING_INFO_SIZE,
+              "B1 layout: IOTimingInformation must be 0xa8");
+static_assert(sizeof(IODetailedTimingInformationV2) == RB_V2_SIZE,
+              "B1 layout: IODetailedTimingInformationV2 must be 0xa0");
 #include "rb_aux.h"     /* #13: RB_AUX_COUNT */
 #include "rb_osver.h"
 #include <libkern/version.h>
@@ -610,6 +616,18 @@ bool RBAMDFramebuffer::start(IOService *provider)
         nativeArmed = argOn("-rbgpufbnative");
     }
 
+    /* B1: opt-in, default off. No mode list, no register writes. */
+    timingArmed = false;
+    timingReady = false;
+    timingWhy = 0;
+    timingConvertWhy = 0;
+    timingAsks = 0;
+    timingValid = 0;
+    bzero(timingV2, sizeof(timingV2));
+    {
+        timingArmed = argOn("-rbgpufbtiming");
+    }
+
     /* #13 (3iss-d): rule 30 - -rbgpufbedid has no prefix neighbour in the
      * token table. Opt-in until measured on hardware; when disarmed, DDC
      * stays declined and the panel keeps the existing fallback behaviour. */
@@ -1148,6 +1166,60 @@ bool RBAMDFramebuffer::start(IOService *provider)
             (unsigned)nativeRate1616, (unsigned long long)nativePeriodNs,
             (unsigned)nativeSrc, (unsigned)nativeWhy, (unsigned)htot,
             (unsigned)vtot, (unsigned)nativeMhz, (unsigned)nativeDtoHz);
+    }
+
+    /* B1: capture the native OTG0 timing once from the same BAR5 mapping
+     * blSetup() used, and turn it into a detailed V2. Read-only. Token off
+     * changes nothing; no mode is installed here. */
+    if (timingArmed && nativeArmed && !nativeMhz) {
+        if (modeArmed && modeCount && modeList[0].mhz) {
+            nativeMhz = modeList[0].mhz;
+        } else if (nativePeriodNs) {
+            nativeMhz = rb_vblsrc_mhz_from_ns(nativePeriodNs);
+        }
+    }
+    timingReady = false;
+    timingWhy = 0;
+    timingConvertWhy = 0;
+    bzero(timingV2, sizeof(timingV2));
+    if (timingArmed) {
+        static const uint32_t kTimingSeg2 = RB_DPDTO_SEG2_CONTROL;
+        static const uint32_t kOtgHBlank = 0x1b2bu;
+        static const uint32_t kOtgHSyncA = 0x1b2cu;
+        static const uint32_t kOtgHSyncCntl = 0x1b2du;
+        static const uint32_t kOtgVBlank = 0x1b36u;
+        static const uint32_t kOtgVSyncA = 0x1b37u;
+        static const uint32_t kOtgVSyncCntl = 0x1b38u;
+        struct rb_otg_timing live;
+        bzero(&live, sizeof(live));
+        if (nativeMhz && blReady && blRegs) {
+            live.h_total = blRegs[kTimingSeg2 + RB_DPDTO_DW_OTG0_H_TOTAL];
+            live.h_blank_start_end = blRegs[kTimingSeg2 + kOtgHBlank];
+            live.h_sync_a = blRegs[kTimingSeg2 + kOtgHSyncA];
+            live.h_sync_a_cntl = blRegs[kTimingSeg2 + kOtgHSyncCntl];
+            live.v_total = blRegs[kTimingSeg2 + RB_DPDTO_DW_OTG0_V_TOTAL];
+            live.v_blank_start_end = blRegs[kTimingSeg2 + kOtgVBlank];
+            live.v_sync_a = blRegs[kTimingSeg2 + kOtgVSyncA];
+            live.v_sync_a_cntl = blRegs[kTimingSeg2 + kOtgVSyncCntl];
+            live.refresh_mhz = nativeMhz;
+            const int rc = rb_otg_to_v2(&live, timingV2, sizeof(timingV2));
+            timingReady = (rc == RB_OTG_OK);
+            timingConvertWhy = rb_timing_start_code(1, 1, timingReady ? 1 : 0);
+            timingWhy = timingReady ? RB_TIMING_OK : RB_TIMING_E_CONVERT;
+        } else {
+            timingConvertWhy = rb_timing_start_code(1, 0, 0);
+            timingWhy = RB_TIMING_E_NO_BASE;
+        }
+        setProperty("RBFBTimingArmed", timingArmed);
+        setProperty("RBFBTimingReady", timingReady);
+        setProperty("RBFBTimingConvertWhy", (uint64_t)timingConvertWhy, 32);
+        setProperty("RBFBTimingWhy", (uint64_t)timingWhy, 32);
+        setProperty("RBFBTimingH",
+                    (uint64_t)rb_timing_get32(timingV2 + RB_V2_HACTIVE), 32);
+        setProperty("RBFBTimingV",
+                    (uint64_t)rb_timing_get32(timingV2 + RB_V2_VACTIVE), 32);
+        setProperty("RBFBTimingClock",
+                    rb_timing_get64(timingV2 + RB_V2_PIXELCLOCK), 64);
     }
 
     /* #13 (3iss-d): AFTER hubpSetup (so BAR5/HPD/AUX are mapped) and BEFORE
@@ -1778,6 +1850,31 @@ IOReturn RBAMDFramebuffer::getInformationForDisplayMode(IODisplayModeID displayM
         info->flags |= kDisplayModeDefaultFlag;
     }
     return kIOReturnSuccess;
+}
+
+/* B1: only the native raster captured in start() may be handed out. The
+ * 60 Hz mode has a different V_TOTAL and would be a substituted value, so it
+ * is refused with its own code. No register read or write happens here. */
+IOReturn RBAMDFramebuffer::getTimingInfoForDisplayMode(
+    IODisplayModeID displayMode, IOTimingInformation *info)
+{
+    const int nativeMode = (displayMode == kModeIDFast) ? 1 : 0;
+    const int why = rb_timing_fill(timingArmed ? 1 : 0, timingReady ? 1 : 0,
+                                   nativeMode, timingV2, info,
+                                   info ? sizeof(*info) : (size_t)0,
+                                   (uint32_t)displayMode);
+    timingAsks++;
+    timingWhy = (uint32_t)why;
+    setProperty("RBFBTimingAsks", timingAsks, 64);
+    setProperty("RBFBTimingWhy", (uint64_t)timingWhy, 32);
+    if (why == RB_TIMING_OK) {
+        timingValid++;
+        setProperty("RBFBTimingValid", timingValid, 64);
+        return kIOReturnSuccess;
+    }
+    setProperty("RBFBTimingValid", timingValid, 64);
+    return (why == RB_TIMING_E_ARGS) ? kIOReturnBadArgument
+                                     : kIOReturnUnsupported;
 }
 
 UInt64 RBAMDFramebuffer::getPixelFormatsForDisplayMode(IODisplayModeID, IOIndex)

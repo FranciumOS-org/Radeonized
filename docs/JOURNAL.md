@@ -79915,3 +79915,36 @@ hosttest.
   `CGDisplayScreenSize()` ~300x190 mm on the WUJIE 14 / 30x19 cm panel; a
   panel with bytes 21/22 = 0/0xff or a missing EDID keeps the old 42" fallback
   with `Why` = 4/5/6. With `-rbgpufbedid` off, expect `Why=6` and 0/0.
+
+## 3bnd-hp (2026-12-25): HiDPI scaled tiers — Phase 0 + B1 read-only detailed timing
+
+**Phase 0 + B1 only.** No mode is installed and no DCN register is written by
+this change. The design's B2/B3 (validateDetailedTiming / setDetailedTimings /
+HUBP viewport + DPP DSCL) are deliberately not implemented here.
+
+- New `src/common/rb_timing.h`: freestanding IOTimingInformation (0xa8) and
+  IODetailedTimingInformationV2 (0xa0) layout constants + `rb_timing_fill()`
+  policy. Reserved areas: `RB_TIMING_*`; 0=OK, E_ARGS, E_NOT_ARMED,
+  E_NO_BASE, E_MODE, E_CONVERT, and output buffer untouched on refusal.
+- `RBAMDFramebuffer`: new override
+  `getTimingInfoForDisplayMode()`; opt-in token `-rbgpufbtiming` (default off).
+  With the token on, start() reads the existing BAR5 OTG0 timing words
+  (H_TOTAL/H_BLANK/H_SYNC_A/V_TOTAL/V_BLANK/V_SYNC_A/CNTL) and converts once
+  with the existing `rb_otg_to_v2()`; only `kModeIDFast` (native) is answered.
+  Non-native modes get their own refusal code (V_TOTAL differs). Diagnostics:
+  `RBFBTimingArmed`, `RBFBTimingReady`, `RBFBTimingConvertWhy`,
+  `RBFBTimingWhy`, `RBFBTimingAsks`, `RBFBTimingValid`, `RBFBTimingH/V/Clock`.
+  SDK layout static_asserts added in `RBAMDFramebuffer.cpp`.
+- `tools/hosttest/timing_test.c` (registered in Makefile and hosttest.c):
+  success fill, field offsets, flags, modeId, all refusal codes, output
+  untouched on refusal, output-size/NULL checks, start-code mapping.
+- **Verification:** `make hosttest` all passed; break-it changing the
+  non-native refusal to success produced `FAIL timing: non-native mode refuses
+  and leaves output untouched`, restored run passes. `make fbkext`: UUID
+  `F2F9DE60-08F5-3934-B0EC-4AC015C6EF9D` (x86_64).
+- **Not booted on hardware.** Expected next boot with `-rbgpufbtiming`:
+  `RBFBTimingReady=1`, `RBFBTimingH=2560`, `RBFBTimingV=1600`,
+  `RBFBTimingClock` around 537 MHz, mode list unchanged, and no writes.
+  B2/B3 require the unknown items in `docs/local/hidpi-scaled-tiers-design.md`
+  to be resolved first.
+
