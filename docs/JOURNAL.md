@@ -80019,3 +80019,22 @@ AppleGVAHEVCEncoder.bundle = invalid and the file READS the patched byte, so
 VideoToolbox rejects it in the client (-67061, then -12908/-12903). The
 `_cs_validate_page` patch is not private to the process. **The vendor byte
 needs another way in**; the VADriver2 byte (shared cache) is unaffected.
+
+## 3bnd-ie (2026-12-24): the 25 s freeze is the PSP never answering the VCN SRAM load
+
+`build/out/vtstall.sh` (spindump during one 0-frame HEVC session, plugin
+7B36BA1D, `-rbgpummhub`). Stack: `VAUveEncoder::init` -> `VcnEngine::startEngine`
+-> X6000 -> `AmdTtlServices::notifyEngine` -> `_ipiVcnStartQueue` ->
+`_engine_3_0_dpg_secure_initialize` -> `_UpdateSram` ->
+`_psp_np_fw_update_vcn_sram` -> `_psp_cmd_km_fence_wait` -> `cosWaitForFunc`
+(spins until timeout; the create then returns 0). (Spindump kext offsets are
+from the KC __TEXT_EXEC = the extracted binary's __TEXT vmaddr.)
+
+Static: `_engine_init_pfn_ptr` picks `dpg_secure` because flags bit 9 is set,
+from config setting 7 `EnableVCNSecureLoad` (default 1; `_engine_sw_init`).
+Clear: bit 1 (DPG) is cleared too and `_engine_3_0_static_initialize` is used,
+no PSP. Settings are `getProperty` on the IOPCIDevice (`cosReadConfiguration
+Setting`), so the plugin can set it without patching code.
+Also: nothing calls `rb_smu13_set_vcn_power` and `RB_SMU13_ALLOW_MMPOWER` is
+never granted, so VCN is probably never powered up (Linux sends PowerUpVcn on
+this APU). Unproven; may be why the PSP load hangs. SMU group = user's decision.
