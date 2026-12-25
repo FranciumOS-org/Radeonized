@@ -117,6 +117,19 @@ static inline uint64_t rb_cursor_vram_off(uint64_t boot_bytes) {
     return off <= RB_CUR_VRAM_MAX ? off : 0u;
 }
 
+/* 3bnd-hn: the exported ATY,fb_offset must stay clear of the permanent NDRV
+ * reservation [0, resv_end). The cursor reservation is what makes resv_end
+ * reach the default 16 MiB window on screens above 1080p: on this laptop's
+ * 2560x1600 panel the boot picture is 0xFA0000, so the cursor lands at
+ * 0x1000000 and resv_end is 0x1100000. The accelerator's
+ * set_display_mode_and_vram then reserves the 16 MiB ATY window and the
+ * allocator refuses because it overlaps the cursor's 1 MiB. Moving only the
+ * ATY offset keeps the cursor where the plugin reserved it; 1080p (cursor at
+ * 8 MiB, resv_end 9 MiB) still keeps the 16 MiB default. */
+static inline uint64_t rb_aty_offset_above(uint64_t want, uint64_t resv_end) {
+    return (resv_end != 0u && want < resv_end) ? resv_end : want;
+}
+
 /* 3bnd-gn: the DAL's idea of where video memory starts is 0x1_00000000; this
  * chip's is 0xF4_00000000 (same offsets, as in the DMCUB windows). For pipes
  * 1..3 the cursor's address-high word is translated, or HUBP fetches nothing it

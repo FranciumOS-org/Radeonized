@@ -9,6 +9,7 @@
 #include "rb_defaults.h"
 #include "rb_boardid.h"   /* 3bnd-ee: the board verdict both kexts share */
 #include "rb_hidpi.h"   /* #9: the HiRes-flag policy */
+#include "rb_dmubrgn.h"  /* 3bnd-hn: the permanent reservation floor */
 #include "rb_vblsrc.h"  /* #8: the frame clock's initial period */
 #include "rb_dpdto.h" /* 3bnd-dq: DTO PHASE, the pixel clock, for the native rate */
 #include "rb_aux.h"     /* #13: RB_AUX_COUNT */
@@ -1380,6 +1381,33 @@ bool RBAMDFramebuffer::start(IOService *provider)
             }
             UInt64 offset = (UInt64)mb << 20;
             UInt64 size   = geoAper;
+
+            /* 3bnd-hn: the plugin reserves [0, cursor_off + 1 MiB) for the
+             * cursor, so on a 2560x1600 panel (boot picture 0xFA0000) that
+             * reservation reaches 17 MiB and the default 16 MiB ATY window
+             * overlaps it by 1 MiB - set_display_mode_and_vram then refuses
+             * the display pipe's reserve and the primary plane never takes
+             * over. Move only ATY,fb_offset above the reservation; the cursor
+             * stays where the plugin reserved it (both halves ask
+             * rb_cursor_vram_off). No cursor armed = resv_end 0, unchanged. */
+            UInt64 resv_end = argOn("-rbgpudmubmove")
+                                  ? RB_DMUBRGN_NDRV1_WIDE : 0;
+            if (argEnabled("-rbgpufbcursor") && getPlatform()) {
+                PE_Video v {};
+                getPlatform()->getConsoleInfo(&v);
+                const UInt64 cur = rb_cursor_vram_off(
+                    (UInt64)v.v_rowBytes * v.v_height);
+                if (cur != 0 && cur + RB_CUR_RESV_BYTES > resv_end) {
+                    resv_end = cur + RB_CUR_RESV_BYTES;
+                }
+            }
+            const UInt64 before = offset;
+            offset = rb_aty_offset_above(offset, resv_end);
+            if (offset != before) {
+                mb = (UInt32)(offset >> 20);
+            }
+            setProperty("RBFBAtyResvEnd", resv_end, 64);
+            setProperty("RBFBAtyShifted", offset != before);
 
             setProperty("ATY,fb_offset", &offset, (unsigned int)sizeof(offset));
             setProperty("ATY,fb_size",   &size,   (unsigned int)sizeof(size));

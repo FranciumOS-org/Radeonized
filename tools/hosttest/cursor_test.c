@@ -97,5 +97,19 @@ int cursor_tests(void) {
         if (fails) break;
     }
     ck(rb_cursor_vram_off(0) == 0 && rb_cursor_vram_off(1ull << 31) == 0, "unknown or absurd: none");
+    {
+        const uint64_t wujie_boot = 2560ull * 1600ull * 4ull;
+        const uint64_t cur = rb_cursor_vram_off(wujie_boot);
+        const uint64_t resv = cur ? cur + RB_CUR_RESV_BYTES : 0;
+        ck(cur == 0x1000000 && resv == 0x1100000, "2560x1600 cursor reaches 17 MiB");
+        ck(rb_aty_offset_above(0x1000000, resv) == 0x1100000,
+           "2560x1600 ATY window moves above the cursor reservation");
+        ck(rb_aty_offset_above(0x1000000, 0x900000) == 0x1000000,
+           "1080p keeps the 16 MiB ATY default");
+        ck(rb_aty_offset_above(0x1000000, 0) == 0x1000000,
+           "no cursor armed leaves the ATY offset alone");
+        ck(rb_aty_offset_above(0x2000000, resv) == 0x2000000,
+           "an already-clear ATY offset is left alone");
+    }
     return fails;
 }

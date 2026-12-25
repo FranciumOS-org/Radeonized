@@ -79802,3 +79802,77 @@ get the whole board set, with no port written.
 Plugin A4D6DFEF, fb 4380DA62. Booted on the FA507NU: armed, port 2, 144 + 100
 Hz, revision 0x0a named 680M, no new panic or gpuRestart. The default-on path
 for other boards and the 660M name are **not** booted anywhere in this build.
+
+## 3bnd-hn (2026-12-25): WUJIE 14 680M — cursor reservation vs ATY window, and vblhz parse
+
+Machine (user-supplied test report, not this repo's reference board):
+MECHREVO WUJIE 14, Ryzen 7 7735H, Radeon 680M 1002:1681 rev 0x06, 2560x1600
+120 Hz eDP, macOS 26.7.3 (Tahoe), 16 GB, 2 GB UMA, OpenCore DBG-109.
+On v2.0.1, with only the base boot-args, the desktop was unreachable: primary
+plane never left VRAM 0, `AmtrSets` 0, `HubpWrites` 0, `RBFBHubpOrig`
+0xF400000000; screenshot over SSH was normal and the cursor moved. Driver log:
+`2kt: set_display_mode_and_vram returned FALSE — VRAM reservation over the
+adopted pipes still fails`. v0.1.1 had lit the panel (no cursor reservation).
+
+**Cause (measured, then confirmed by A/B on the laptop):** 2.0.1's default-on
+`-rbgpufbcursor` places the cursor from the console size. A 2560x1600 boot
+picture is 0xFA0000, so `rb_cursor_vram_off()` returns 0x1000000 and
+`rbgpu_resv_end()` widens the permanent NDRV reservation to 0x1100000 (17 MiB).
+The framebuffer publishes `ATY,fb_offset` 0x1000000 (16 MiB) and `ATY,fb_size`
+= `geoAper` 0xFA0000 (16384000), so X6000's `set_display_mode_and_vram` asks
+the allocator for [16 MiB, 31.6 MiB) while the originator-0 reservation holds
+[0, 17 MiB). The allocator refuses on the 1 MiB overlap. `2bp`'s release helper
+only matches a request whose offset equals the old reservation's offset
+(0xF400000000 vs the request's 0xF401000000), so it does not release or retry;
+`2kt` force-returns true to survive, the pipe is never configured, CoreDisplay
+marks the display offline and WindowServer never submits frames. The cursor
+works because its own plane is programmed directly and its buffer is inside
+the reservation.
+
+Why 0.1.1 worked: no `rb_cursor.h`/`-rbgpufbcursor`, so NDRV1 stayed 5 MiB and
+the 16 MiB window did not overlap. The reference 1920x1080 board is safe too:
+cursor at 8 MiB, reservation ends at 9 MiB (10 MiB with dmubmove), below 16 MiB.
+All earlier tests on this laptop (T2–T15) left the cursor armed; `-rbgpunoboard`
+does not disarm a default-on token.
+
+**Confirming A/B on the laptop:**
+- `-rbgpunofbcursor`: `resv_perm=10485760` (10 MiB), `AmtrSets=3315`,
+  `HubpWrites=3316`, desktop.
+- `rbgpufbatymb=32`: `resv_perm=17825792` (17 MiB), `RBFBCurState reserved=1`,
+  `RBFBCurPipe0 addr=01000000 hi=f4`, `AmtrSets=3513`, `HubpWrites=3514`,
+  desktop; `ax0_fi340` moved 16777216 → 33554432 while `ax0_fi34c` stayed
+  16384000.
+
+**Fix (branch `wujie14-680m`, no boot-arg needed):**
+- `rb_cursor.h`: `rb_aty_offset_above(want, resv_end)` returns `resv_end`
+  when the requested ATY start would fall inside the permanent reservation.
+- `RBAMDFramebuffer.cpp` (`start`): when ATY is armed, compute the same
+  `resv_end` the plugin reserves — max(dmubmove's 10 MiB, cursor_off + 1 MiB) —
+  and move `ATY,fb_offset` above it; publish `RBFBAtyResvEnd` and
+  `RBFBAtyShifted`. Reference 1080p (resv_end 10 MiB) is unchanged at 16 MiB;
+  the 2560x1600 panel moves 16 → 17 MiB with the default and needs no token.
+- `kern_start.cpp`: `rbgpuvblhz` was parsed with `lilu_get_boot_args` into a
+  `char[32]` and digit-scanned. XNU returns `name=<digits>` as a binary int
+  (the 2xm comment already recorded this), so `119854` arrived as bytes
+  `2E D4 01 00` and parsed to 0: the boot-arg was present but `vbl_mhz_arg`
+  stayed 0 and the pump stayed at 143833 mHz (measured on the Wujie boot;
+  `nvram boot-args` contained `rbgpuvblhz=119854`). Now parsed with
+  `rbgpu_boot_argn_u32(..., 20000, 400000)` and `vbl_mhz_arg` publishes the
+  accepted (or refused) value.
+
+**Verification (built here, NOT loaded — user installs):**
+- `make hosttest`: all passed; break-it on `rb_aty_offset_above` fails four
+  cursor checks (2560x1600 move, 1080p keep, no-cursor keep, already-clear) and
+  the restored run passes.
+- `make plugin RELEASE=1`: UUID B9701E1A-2F8B-317B-9D62-99A8FCCDF4D9;
+  `kmutil libraries -p` has 0 from `SystemKernelExtensions.kc`;
+  `grep -c IOGraphicsFamily src/plugin/Info.plist` = 0.
+- `make fbkext`: UUID 9E0DABB1-F97C-3906-B7A4-FA6A864B2CE7 (x86_64).
+- **Not booted on hardware.** Expected next boot on the Wujie without
+  `rbgpufbatymb`: `RBFBAtyOffset=0x1100000`, `RBFBAtyShifted=1`,
+  `RBFBHubpWrites>0`, `RBFBAmtrSets>0`; with the rebuilt plugin and
+  `rbgpuvblhz=119854`: `vbl_mhz_arg=119854`, `vbl_mhz=119854`,
+  `vblp_us=8343`.
+- Remaining cosmetic item: the 1 s horizontal line during the boot logo on
+  this panel is the known DMCUB region at 9 MiB still inside a 0xFA0000 boot
+  picture (3bnd-fx assumed 1080p); not changed here.

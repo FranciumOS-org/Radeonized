@@ -19804,21 +19804,21 @@ void RGPU::init() {
     rbgpu_diag_set_num("fbaccel_on", g_fbaccel_on ? 1 : 0);
 
     g_vbl_on = rbgpu_arg("-rbgpuvbl");
-    char vblbuf[32] {};
-    uint32_t vblraw = 0;   /* #8: the value the arg asked for, accepted or not */
-    if (lilu_get_boot_args("rbgpuvblhz", vblbuf, sizeof(vblbuf) - 1) && vblbuf[0]) {
-        uint32_t v = 0;
-        for (const char *c = vblbuf; *c >= '0' && *c <= '9'; c++)
-            v = v * 10 + static_cast<uint32_t>(*c - '0');
-        /* #8: recorded BEFORE the bound test, so a refused value is a reading
-         * rather than indistinguishable from an absent one. */
-        vblraw = v;
-        if (v >= 20000 && v <= 400000) {    // 20-400 Hz, refuse nonsense
-            g_vbl_mhz = v;
-        } else {
-            rbgpu_log("2ou: rbgpuvblhz=%s is outside 20000-400000 mHz - ignored, "
-                      "keeping %u", vblbuf, g_vbl_mhz);
-        }
+    /* 3bnd-hn: PE_parse_boot_argn hands back a number as a BINARY INT for a
+     * `name=<digits>` token, never ASCII (the comment above
+     * rbgpu_boot_argn_u32 has the measured instruction path). The old
+     * `char vblbuf[32]` + digit scan read 119854 as the bytes 2E D4 01 00,
+     * stopped at 0x2E, and published vbl_mhz_arg=0 even though
+     * `rbgpuvblhz=119854` was in boot-args. Parse it like the other numeric
+     * tunables and keep the refused value for the readout. */
+    uint32_t vblraw = 0, vblref = 0;   /* #8: asked-for / refused value */
+    const bool vblarg = rbgpu_boot_argn_u32("rbgpuvblhz", 20000u, 400000u,
+                                            &vblraw, &vblref);
+    if (vblarg) {
+        g_vbl_mhz = vblraw;             // 20-400 Hz, refuse nonsense
+    } else if (vblref != 0u) {
+        rbgpu_log("2ou: rbgpuvblhz=%u is outside 20000-400000 mHz - ignored, "
+                  "keeping %u", vblref, g_vbl_mhz);
     }
     // 2ov: the vblank pump, separate from -rbgpuvbl so the two halves stay
     // independently attributable. The period follows the same rate.
@@ -19833,7 +19833,9 @@ void RGPU::init() {
      * 20000-400000 mHz bound) is distinguishable from an absent one rather
      * than both reading as the default. */
     rbgpu_diag_set_num("vbl_mhz", g_vbl_mhz);
-    rbgpu_diag_set_num("vbl_mhz_arg", vblbuf[0] ? (uint64_t)vblraw : 0);
+    rbgpu_diag_set_num("vbl_mhz_arg",
+                       vblref != 0u ? (uint64_t)vblref
+                                    : (vblarg ? (uint64_t)vblraw : 0));
     rbgpu_log("2ov: vblank pump %s (period %u us)",
               g_vblp_on ? "ARMED by -rbgpuvblpump" : "off (add -rbgpuvblpump)",
               g_vblp_us);
