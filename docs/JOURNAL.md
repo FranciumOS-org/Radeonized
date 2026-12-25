@@ -79876,3 +79876,42 @@ does not disarm a default-on token.
 - Remaining cosmetic item: the 1 s horizontal line during the boot logo on
   this panel is the known DMCUB region at 9 MiB still inside a 0xFA0000 boot
   picture (3bnd-fx assumed 1080p); not changed here.
+
+## 3bnd-ho (2026-12-25): 2.0.1 EDID physical panel size (metadata only, not loaded)
+
+The internal panel was reported as ~42" (903x564 mm) because
+`getInformationForDisplayMode()` left `IODisplayModeInformation.imageWidth/
+imageHeight` at zero, so `CGDisplayScreenSize()` fell back. Fix consumes the
+already-validated DDC cache (`ddcReady`/`ddcEdid`/`ddcBlockCount`) - no new
+I2C/AUX path and no hardcoded panel EDID; the BOE sample exists only in the
+hosttest.
+
+- `src/common/rb_panel.h` (new): freestanding `rb_panel_size_from_edid()` reads
+  only the 128-byte base block (header, checksum, cm bytes 21/22), refuses
+  0/0xff/out-of-range, cm*10 -> mm, never writes `*out` on failure. Error codes
+  0..5 keep their meanings; `RB_PANEL_E_NO_EDID = 6` is the caller-side
+  "nothing cached" refusal. No BOE identity/HiDPI/scaler/timing code ported.
+- `RBAMDFramebuffer`: `panelWmm/Hmm/panelSizeWhy`, `panelSizeSetup()` called
+  after `ddcSetup(provider)` and before `IOFramebuffer::start()`; publishes
+  `RBFBPanelSizeW/H/Why` whenever armed (always, rule 14), keeps 0/0 and an
+  explicit refusal code on missing/refused EDID. Getter sets imageWidth/Height
+  only when both are non-zero; active raster and getPixelInformation untouched.
+- `-rbgpufbpanelsize` added to the universal default table (auto negative
+  `-rbgpunofbpanelsize`; `-rbgpustock` also disarms). Failure mode is exactly
+  the pre-fix 42" fallback. Defaults test pins the count (60) and negative.
+- `tools/hosttest/panel_test.c` (new, registered in Makefile/hosttest.c):
+  30x19 cm sample, synthetic base, 128 B base-only, short/0/NULL, bad header,
+  bad checksum, 0x00, 0xff, range boundaries, error-code mapping.
+
+**Verification (built here, NOT installed/loaded):**
+- `make hosttest`: all passed (`panel: ok`).
+- Break-it: removing the base checksum check makes hosttest exit 1 with 2 FAIL
+  (`a wrong base checksum is E_CHECKSUM`, `E_CHECKSUM leaves the output
+  untouched`); restored and passes.
+- `make fbkext`: succeeds; `RBAMDFramebuffer.kext` UUID
+  `349DA261-D895-368C-9E2A-4FE23773C654` (x86_64).
+- **Caveats:** not booted - user must install and check `ioreg` for
+  `RBFBPanelSizeW=300`, `RBFBPanelSizeH=190`, `RBFBPanelSizeWhy=0` and
+  `CGDisplayScreenSize()` ~300x190 mm on the WUJIE 14 / 30x19 cm panel; a
+  panel with bytes 21/22 = 0/0xff or a missing EDID keeps the old 42" fallback
+  with `Why` = 4/5/6. With `-rbgpufbedid` off, expect `Why=6` and 0/0.

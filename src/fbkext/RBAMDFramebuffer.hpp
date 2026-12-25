@@ -1002,6 +1002,14 @@ private:
     uint32_t           ddcLastBlock;      /* last 1-based block requested */
     uint8_t            ddcEdid[RB_DDC_MAX_BYTES];
     void               ddcSetup(IOService *provider);
+    /* 2.0.1: EDID physical panel size, computed once from the validated DDC
+     * cache before IOFramebuffer::start(). Metadata only (imageWidth/Height);
+     * zero means "unknown" and panelSizeWhy carries the rb_panel_err code. */
+    bool               panelSizeArmed;    /* -rbgpufbpanelsize (2.0.1)     */
+    uint16_t           panelWmm;          /* EDID byte 21 * 10, 0 = none   */
+    uint16_t           panelHmm;          /* EDID byte 22 * 10, 0 = none   */
+    uint32_t           panelSizeWhy;      /* rb_panel_err code, 0 = OK     */
+    void               panelSizeSetup(void);
     bool               otgApertureOk;     /* the BAR covers OTG3_FRAME_COUNT */
     bool               otgReady;          /* a sample exists this boot */
     uint32_t           otgControl[RB_OTGPROG_COUNT];   /* OTGn_CONTROL, live */

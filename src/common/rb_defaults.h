@@ -83,6 +83,15 @@ static const char *const rb_default_on_tokens[] = {
      * Disarm is the derived "-rbgpunofbmodes", checked both directions against
      * every -rbgpu token in the tree for rule 30, plus -rbgpustock/-rbgpuoff
      * and an unmeasured OS, all of which argOn() already honours. */
+    /* 2.0.1: EDID physical panel size into IODisplayModeInformation
+     * imageWidth/imageHeight (metadata only; no register writes). Default-on
+     * because the failure mode is strictly the pre-fix behaviour: with no
+     * valid EDID or a refused size, panelWmm/Hmm stay 0, RBFBPanelSizeWhy
+     * publishes the refusal code, and CGDisplayScreenSize() still falls back
+     * to 42". Size depends on the DDC cache from -rbgpufbedid; closing that
+     * token yields the same refusal/fallback. Disarm: -rbgpunofbpanelsize
+     * (derived automatically); -rbgpustock also turns it off. */
+    "-rbgpufbpanelsize",
     "-rbgpufbmodes",
     /* 3bnd-gr: the hardware cursor on the internal panel, booted with smooth
      * pointers 2026-12-22 (off: -rbgpunofbcursor). */

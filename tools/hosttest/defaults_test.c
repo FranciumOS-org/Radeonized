@@ -47,13 +47,22 @@ int defaults_tests(void)
     /* 3bnd-ed: 3bnd-eb's -rbgpufbsleep left this table (unmeasured PM
      * registration, 4579e77), so the table is boot 231's tokens plus the
      * brightness, power-gate, mode, native, retire and gpuname tokens below. */
-    CHECK(RB_DEFAULT_ON_COUNT == 59,
+    CHECK(RB_DEFAULT_ON_COUNT == 60,
           "the table holds boot 231's 45 tokens, 2y2's three brightness "
           "tokens, 2z4's -rbgpunopg, 2CA's -rbgpufbgpuname, 2CE's "
           "-rbgpumtlname, 3rgr-f's -rbgpufbmodes, 3ret's "
           "-rbgpuretirevbl and 3bnd-dq's -rbgpufbnative (3bnd-eb's "
-          "-rbgpufbsleep was removed in 3bnd-ed), and 3bnd-gr's "
-          "-rbgpufbcursor 3bnd-gs's -rbgpuibwb 3bnd-gt's -rbgpupatwc and 3bnd-gu's -rbgpuhpd");
+          "-rbgpufbsleep was removed in 3bnd-ed), 3bnd-gr's "
+          "-rbgpufbcursor 3bnd-gs's -rbgpuibwb 3bnd-gt's -rbgpupatwc "
+          "3bnd-gu's -rbgpuhpd and 2.0.1's -rbgpufbpanelsize");
+    {
+        char o[64];
+        CHECK(rb_default_on("-rbgpufbpanelsize") &&
+              rb_off_token("-rbgpufbpanelsize", o, sizeof(o)) &&
+              strcmp(o, "-rbgpunofbpanelsize") == 0,
+              "2.0.1: -rbgpufbpanelsize is default-on and disarmed by "
+              "-rbgpunofbpanelsize");
+    }
     /* 3bnd-ed: -rbgpufbsleep is OPT-IN everywhere now. Named = on, no default,
      * and its negative token is still derived for any future default. */
     CHECK(rb_default_on("-rbgpufbsleep") == 0 &&

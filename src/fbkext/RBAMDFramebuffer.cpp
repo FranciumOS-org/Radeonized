@@ -12,6 +12,7 @@
 #include "rb_dmubrgn.h"  /* 3bnd-hn: the permanent reservation floor */
 #include "rb_vblsrc.h"  /* #8: the frame clock's initial period */
 #include "rb_dpdto.h" /* 3bnd-dq: DTO PHASE, the pixel clock, for the native rate */
+#include "rb_panel.h"   /* 2.0.1: EDID physical panel size */
 #include "rb_aux.h"     /* #13: RB_AUX_COUNT */
 #include "rb_osver.h"
 #include <libkern/version.h>
@@ -628,6 +629,15 @@ bool RBAMDFramebuffer::start(IOService *provider)
     {
         ddcArmed = argOn("-rbgpufbedid");
     }
+    /* 2.0.1: rule 30 - -rbgpufbpanelsize has no prefix neighbour in the token
+     * table. Default-on; the failure path is the pre-fix zero-size fallback. */
+    panelSizeArmed = false;
+    panelWmm = 0;
+    panelHmm = 0;
+    panelSizeWhy = 0;
+    {
+        panelSizeArmed = argOn("-rbgpufbpanelsize");
+    }
     hubpMax = 0;
     hubpRejectAddr = 0;
     hubpRejectWhy = 0;
@@ -1144,6 +1154,7 @@ bool RBAMDFramebuffer::start(IOService *provider)
      * IOFramebuffer::start() below, which attaches IODisplayConnect and asks
      * kConnectionSupportsHLDDCSense / hasDDCConnect / getDDCBlock. */
     ddcSetup(provider);
+    panelSizeSetup();   /* 2.0.1: from the DDC cache; before IOFramebuffer::start() */
 
     /* 2t0: the breadcrumb target. Opened once and retained, because crumb()
      * is also called from the VBL thread_call and fromPath there would be a
@@ -1738,6 +1749,12 @@ IOReturn RBAMDFramebuffer::getInformationForDisplayMode(IODisplayModeID displayM
      * raster, same depth, same everything else, because a longer V_TOTAL is a
      * longer vertical blank and nothing more (2y5). */
     info->refreshRate   = modeRate1616(displayMode);
+    /* 2.0.1: EDID physical size, metadata only. Zero/zero keeps the old
+     * fallback (CGDisplayScreenSize() reports ~42"); no raster changes. */
+    if (panelWmm && panelHmm) {
+        info->imageWidth = panelWmm;
+        info->imageHeight = panelHmm;
+    }
     info->maxDepthIndex = 0;
     info->flags         = kDisplayModeValidFlag | kDisplayModeSafeFlag;
     /* #9: with -rbgpufbhidpi, offer the mode for HiDPI derivation. The bit
@@ -2717,6 +2734,35 @@ void RBAMDFramebuffer::ddcSetup(IOService *provider)
     }
     LOG("3iss-d: DDC EDID read over AUX%u (%u blocks, defers=%u, %ux%u cm)",
         ddcInst, ddcBlockCount, ddcDefers, ddcPhysWcm, ddcPhysHcm);
+}
+
+/* 2.0.1: physical panel size from the already validated DDC/EDID cache.
+ * No I/O, no hardcoded EDID, no fallback size: a missing or refused EDID
+ * keeps panelWmm/Hmm at 0 and publishes an explicit rb_panel_err code. */
+void RBAMDFramebuffer::panelSizeSetup(void)
+{
+    if (!panelSizeArmed) {
+        return;
+    }
+    panelWmm = 0;
+    panelHmm = 0;
+    panelSizeWhy = RB_PANEL_E_NO_EDID;
+    if (ddcReady && ddcBlockCount > 0 && ddcBlockCount <= RB_DDC_MAX_BLOCKS) {
+        struct rb_panel_size ps = { 0, 0 };
+        const size_t len = (size_t)ddcBlockCount * RB_DDC_BLOCK_LEN;
+        const int rc = rb_panel_size_from_edid(ddcEdid, len, &ps);
+        panelSizeWhy = rb_panel_err_code(rc);
+        if (rc == RB_PANEL_OK) {
+            panelWmm = ps.width_mm;
+            panelHmm = ps.height_mm;
+        }
+    }
+    setProperty("RBFBPanelSizeW", (UInt64)panelWmm, 32);
+    setProperty("RBFBPanelSizeH", (UInt64)panelHmm, 32);
+    setProperty("RBFBPanelSizeWhy", (UInt64)panelSizeWhy, 32);
+    LOG("2.0.1: panel size %ux%u mm, why %u (ddcReady=%u blocks=%u)",
+        (unsigned)panelWmm, (unsigned)panelHmm, (unsigned)panelSizeWhy,
+        ddcReady ? 1u : 0u, (unsigned)ddcBlockCount);
 }
 
 bool RBAMDFramebuffer::hasDDCConnect(IOIndex connectIndex)
