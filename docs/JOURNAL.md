@@ -80058,3 +80058,11 @@ reply in 2 s), our SMU context now dead. A login app had already run the
 Built: `-rbgpuvcnpower` sends it at SMU bringup; `-rbgpuvcnstatic` now applies
 only if that was answered OK. Unknown whether SMU bringup precedes VCN
 sw_init (`vcnstatic_applied` tells).
+
+## 3bnd-ih (2026-12-24): powering VCN at boot fixes the 25 s freeze
+
+04FA4FE2 boot, `-rbgpuvcnpower -rbgpuvcnstatic`: `vcnpwr_v` 0 (resp 1) at SMU
+bringup. The login app's HEVC session: allocated -> controllers in **26 ms**
+(was 25 s). `vcnstatic_applied` 0: the setting is read before power, so this is
+Apple's own secure DPG start, working. The PSP hang was an unpowered VCN;
+`-rbgpuvcnstatic` is not needed. No frame encoded yet.
