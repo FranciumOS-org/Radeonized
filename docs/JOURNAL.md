@@ -79979,3 +79979,19 @@ waits on both, so **the video engine was never reached**; VCN0Dec/Enc 0.
 Guess, not shown: the fill ran before its page table update, faulted, and
 stalled the one SDMA engine the update also needs. **Do not install 833860B5
 as is: its patches would let any app hit this.**
+
+## 3bnd-ib (2026-12-24): the SDMA hang is in the page-table update; MMHUB layout is Navi's
+
+Report 20:30:24: **0 VM protection faults** (3bnd-ia's "fill faulted" guess is
+wrong). SDMA0 LastCmd 8 (POLL_REGMEM); the page queue (Q1) is stuck inside IB
+0xffc0e425c0 = the VMPT job (channel 25, RemainSize 0x70). The fill waits
+behind it. MM-hub fault status in the report decodes from all-ones.
+Static: Navi21Hardware uses `AMDMMHub_2_1_0`; `fillVMRegisters` = MMHUB 2.0
+dwords on seg 0 (ctx0 0x6c0, PT base 0x72b, inv SEM/REQ/ACK 0x6d1/0x6e3/0x6f5,
+stride 1). This chip is 2.3 (`mmhub_2_3_0_offset.h`, read via web, BASE_IDX 1:
+ctx0 0x740, PT base 0x940, inv SEM/REQ/ACK 0xa00/0xa01/0xa02, stride 8, fault
+status 0x70c vs 0x68c). So a VM used by VCN is set up and flushed at registers
+this chip does not have there. Lead, not proven: the IB's contents are not in
+the report, and rbpoke refuses these addresses (NOT_LISTED). Fix candidate:
+route `fillVMRegisters` and rewrite the table for 2.3, boot-arg gated; it also
+changes what Apple programs at boot, so it can affect the display path.
