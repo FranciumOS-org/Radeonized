@@ -80007,3 +80007,15 @@ the download); three break checks fire. The HEVC byte patches (3bnd-hz) now
 need BOTH `-rbgpuhevc` and `-rbgpummhub`. Plugin 7B36BA1D.
 Unknown until booted: whether Apple's now-real MMHUB writes disturb the
 display, and whether the flush was what hung.
+
+## 3bnd-id (2026-12-24): the page-cache vendor patch breaks the plugin's signature
+
+First boot with 7B36BA1D + `-rbgpummhub`: `mmhub_remap` 1, `mmhub_base`
+0x13200 (Apple was on segment 0), `venc_vendor` 1, `venc_type` 1. No GPU reset
+report and no waitForStamp timeout since boot; user reported a "GPU reset",
+not identified. Claude Helper's encoder service got a patched encoder at login
+(session, 0 frames). Every later HEVC create fails: `codesign -v` on
+AppleGVAHEVCEncoder.bundle = invalid and the file READS the patched byte, so
+VideoToolbox rejects it in the client (-67061, then -12908/-12903). The
+`_cs_validate_page` patch is not private to the process. **The vendor byte
+needs another way in**; the VADriver2 byte (shared cache) is unaffected.
