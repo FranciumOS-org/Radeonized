@@ -79966,3 +79966,16 @@ Fix: `rb_venc.h` + a `_cs_validate_page` route under `-rbgpuhevc` (diags
 `venc_hook`, `venc_vendor`, `venc_type`); the graphics-client hook used for GL
 runs too late for the vendor byte. Plugin 833860B5; hosttest passes, two break
 checks fire. Next: load it, then `vtenc 1`, `vtenc 30` (may hang the GPU).
+
+## 3bnd-ia (2026-12-24): first HEVC frame hangs SDMA0; VCN never ran
+
+`vtenc 1 hevc` with both bytes applied by debugger: create err 0, then
+gpuRestart 20:30:24 (`logs/`), screen frozen, pointer still moved.
+**Restart Channel 26 SDMA0**, PID VTEncoderXPCServ, VMID 2: the IB is one SDMA
+CONST_FILL (header 0x8000000b), dst 0x4_00040000, data 0, count 0x1ffff
+(128 KB of zeros). VMPT (channel 25, SDMA0_PAGE ring) is also unfinished at TS
+0x112e37, sent 25 us before. VCN0EncLLQ has SubmittedTS 1, CompletedTS 0 and
+waits on both, so **the video engine was never reached**; VCN0Dec/Enc 0.
+Guess, not shown: the fill ran before its page table update, faulted, and
+stalled the one SDMA engine the update also needs. **Do not install 833860B5
+as is: its patches would let any app hit this.**
