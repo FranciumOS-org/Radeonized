@@ -69,7 +69,8 @@ user's decision.
 - `-rbgpu1440` 2560x1440 on the external up to 100 Hz (needs the 1080p set; 3bnd-ht, not booted on a 1440p sink) ·
 - `-rbgpuvcnfw` answer HWLibs' lookup of `ativvaxy_vcn3_1.dat` with AMD's VCN 3.1 image (3bnd-hq, experiment) ·
   `-rbgpuvcnalloc` run Apple's real encode-channel allocation inside the 2cc stub (experiment) ·
-- `-rbgpuvcnstatic` plain video-engine start: HWLibs `EnableVCNSecureLoad` read as 0 (experiment). Dial `followdial vcnpower on|off` powers it
+- `-rbgpuvcnpower` power the video engine up at SMU bringup (dial `followdial vcnpower on|off` does it live)
+- `-rbgpuvcnstatic` plain video-engine start: HWLibs `EnableVCNSecureLoad` read as 0, only if the power-up was answered OK (`vcnstatic_applied`)
 - `-rbgpummhub` move Apple's video-hub (MMHUB) register table to this chip's 2.3 layout (`rb_mmhub.h`); experiment, can affect display
 - `-rbgpuhevc` hardware HEVC (experiment; also sets `IOGVACodec` on the accelerator and patches two bytes in Apple's video libraries, `rb_venc.h`, 25G342 only) · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.

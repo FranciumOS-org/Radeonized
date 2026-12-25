@@ -232,6 +232,8 @@ static size_t            g_kext_size_accelfam = 0;
 static struct rb_smu13 g_smu;
 static IOLock *g_smuLock;          /* 3bnd-if: the mailbox has two callers now */
 static bool    g_smuUp;            /* bringup succeeded */
+static bool    g_vcnPowered;       /* the SMU answered OK to PowerUpVcn */
+uint32_t rbgpu_vcn_power_dial(uint32_t on);
 static struct rb_hw    g_hw;
 static struct rb_disc *g_disc       = nullptr;
 static void           *g_smu_ctx    = nullptr;
@@ -946,6 +948,10 @@ static int slot_internal_hw_init(void *ctx) {
     }
     int err = rb_smu13_bringup(&g_smu);
     g_smuUp = err == RB_SMU13_OK;
+    // 3bnd-ig: -rbgpuvcnpower, before anything can have touched the engine.
+    if (g_smuUp && rbgpu_arg("-rbgpuvcnpower") && !rbgpu_stock()) {
+        rbgpu_vcn_power_dial(1);
+    }
     rbgpu_diag_set_num("smu_nmsgs", g_smu.nmsgs);
     rbgpu_diag_set_num("smu_writes", g_smu.writes);
     rbgpu_diag_set_num("smu_refused", g_smu.refused_writes);
@@ -12307,6 +12313,9 @@ uint32_t rbgpu_vcn_power_dial(uint32_t on) {
             rb_smu13_allow(&g_smu, RB_SMU13_ALLOW_MMPOWER);
             err = rb_smu13_set_vcn_power(&g_smu, static_cast<int>(on));
             v = err == RB_SMU13_OK ? 0u : 3u;
+            if (v == 0u) {
+                g_vcnPowered = on != 0u;
+            }
             rbgpu_diag_set_num("vcnpwr_resp", g_smu.last_resp);
         }
         IOLockUnlock(g_smuLock);
@@ -12322,10 +12331,13 @@ static uint32_t (*orgVcnReadConfig)(void *, uint32_t) = nullptr;
 
 static uint32_t rbgpu_vcn_read_config(void *ctx, uint32_t id) {
     const uint32_t v = orgVcnReadConfig(ctx, id);
+    // Only with the engine known powered: a plain start writes its registers
+    // straight from the CPU, and a login app starts it without being asked.
     if (id == RB_VCN_CFG_SECURE_LOAD) {
         rbgpu_diag_set_num("vcn_secure_was", v);
+        rbgpu_diag_set_num("vcnstatic_applied", g_vcnPowered ? 1u : 0u);
     }
-    return rb_vcn_config(id, v);
+    return g_vcnPowered ? rb_vcn_config(id, v) : v;
 }
 
 __attribute__((noinline)) static void rbgpu_vcnstatic_apply(KernelPatcher &patcher, size_t id, mach_vm_address_t address, size_t size) {

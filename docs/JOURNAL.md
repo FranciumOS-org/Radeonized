@@ -80049,3 +80049,12 @@ it and sends PowerUpVcn/PowerDownVcn (`vcnpwr_v` 0 ok, 1 SMU not up, 2 value,
 hosttest checks the number against Apple's table; a wrong id fails. Plugin
 63A71C0F. Order: boot without the boot-arg, try the 0-frame session, power on,
 try again; add the boot-arg only if power does not fix the 25 s.
+
+## 3bnd-ig (2026-12-24): PowerUpVcn got no answer after a failed engine start
+
+63A71C0F, dial on 3 min after boot: `vcnpwr_v` 3, `vcnpwr_err` 4 (timeout, no
+reply in 2 s), our SMU context now dead. A login app had already run the
+25 s PSP hang, so the state was not clean. rbpoke does not list the mailbox.
+Built: `-rbgpuvcnpower` sends it at SMU bringup; `-rbgpuvcnstatic` now applies
+only if that was answered OK. Unknown whether SMU bringup precedes VCN
+sw_init (`vcnstatic_applied` tells).
