@@ -46,6 +46,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dplinkset.h"  /* 3dls: -rbgpudallinkset, runtime DP link preference dial */
 #include "rb_dlpref.h"     /* 3dlp: -rbgpudallinkpref, DP link preference for external links */
 #include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
+#include "rb_venc.h"     /* 3bnd-hz: two bytes for hardware HEVC */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
 #include "rb_dalphy.h"    /* 3dpg: RDPCS/DPCS wedge-band read guard */
@@ -7540,6 +7541,48 @@ done:
     }
     if (rc_out) { *rc_out = rc; }
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// 3bnd-hz: the two bytes of rb_venc.h, applied as the pages are validated.
+// Under -rbgpuhevc. This runs for EVERY code page on the system, so it does one
+// offset compare before anything else, takes no lock, allocates nothing and
+// only stages its count.
+static mach_vm_address_t orgCsValidatePage = 0;
+static volatile SInt32 g_vencHits[RB_VENC_ROWS];
+
+static void rbgpu_cs_validate_page(vnode_t vp, memory_object_t pager,
+                                   memory_object_offset_t page_offset, const void *data,
+                                   int *validated_p, int *tainted_p, int *nx_p) {
+    FunctionCast(rbgpu_cs_validate_page, orgCsValidatePage)(
+        vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
+    const uint8_t *page = static_cast<const uint8_t *>(data);
+    const int i = rb_venc_match(page_offset, page);
+    if (i < 0) {
+        return;
+    }
+    const rb_venc_row &r = rb_venc_rows[i];
+    uint8_t repl[RB_VENC_MAXLEN];
+    memcpy(repl, r.find, r.len);
+    repl[r.at] = r.to;
+    void *at = const_cast<uint8_t *>(page) + r.in_page;
+    if (KernelPatcher::findAndReplace(at, r.len, r.find, r.len, repl, r.len)) {
+        OSIncrementAtomic(&g_vencHits[i]);
+        rbgpu_diag_set_num(i == 0 ? "venc_vendor" : "venc_type",
+                           static_cast<uint32_t>(g_vencHits[i]));
+    }
+}
+
+static void rbgpu_venc_install(KernelPatcher &patcher) {
+    if (!rbgpu_arg("-rbgpuhevc") || rbgpu_stock() || getKernelVersion() != KernelVersion::Tahoe) {
+        return;
+    }
+    KernelPatcher::RouteRequest req("_cs_validate_page", rbgpu_cs_validate_page, orgCsValidatePage);
+    const bool ok = patcher.routeMultipleLong(KernelPatcher::KernelID, &req, 1);
+    if (!ok) {
+        patcher.clearError();
+    }
+    rbgpu_diag_set_num("venc_hook", ok ? 1u : 2u);
 }
 
 void RGPU::installKernelLogHooks(KernelPatcher &patcher) {
@@ -20262,6 +20305,7 @@ void RGPU::init() {
     // guarded fallback; whichever runs first wins.
     lilu.onPatcherLoad([](void *, KernelPatcher &patcher) {
         rbgpu_patwc(patcher);       // 3bnd-gt
+        rbgpu_venc_install(patcher);   // 3bnd-hz
         rbgpu_mtlk_install(patcher);
         // 3vb-c: solve getACPITableData here, because the peer needs it at
         // ~740 ms and processKext does not fire until a matching kext loads.

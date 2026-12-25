@@ -6,6 +6,7 @@
  *
  *   vtenc            create the session only
  *   vtenc N          also encode N frames - first real VCN work, may hang
+ *   vtenc N h264     one codec only (also: hevc)
  *
  * cc -fobjc-arc -arch x86_64 tools/vtenc.m -o build/out/vtenc \
  *    -framework Foundation -framework Metal -framework VideoToolbox \
@@ -15,6 +16,7 @@
 #import <Metal/Metal.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <string.h>
+#include <strings.h>
 
 static int g_out;
 static size_t g_bytes;
@@ -45,6 +47,8 @@ int main(int argc, char **argv)
             { "H.264", kCMVideoCodecType_H264 },
         };
         for (int i = 0; i < 2; i++) {
+            if (argc > 2 && strcasecmp(argv[2], i ? "h264" : "hevc"))
+                continue;
             NSDictionary *spec = @{
                 (id)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
                 (id)kVTVideoEncoderSpecification_RequiredEncoderGPURegistryID : @(rid),

@@ -79947,3 +79947,22 @@ table has no `vendor8bit` key on any of 98 boards. Naming our GPU
 it: `tools/vtenc.m`, both codecs still -12903. Next: force the flag in lldb
 (`build/out/vtforce.sh`) to see whether the AMD path initializes at all. Even
 if it does, ordinary apps will still get Intel until something sets the vendor.
+
+## 3bnd-hz (2026-12-24): hardware HEVC encoder session created; two bytes (built, NOT loaded)
+
+Debugger on VTEncoderXPCService (`sudo -n`, no restart; `build/out/vtdbg.sh`).
+With the vendor forced, `AVD_CreateAVDAccelerator` (AMDRadeonVADriver2)
+returned 5: `VAAcceleratorInfo::identify` asks the accelerator (selector 0x100,
+reply has device 0x1681, family 0x8f), does not know 0x1681, returns type 11.
+Two bytes, nothing else forced: AppleGVAHEVCEncoder's default vendor 2→1 at
+0x5657, identify's default type 11→10. Then **`vtcaps`: HEVC encode err 0**,
+`vtenc` (no frames) err 0. No frame has been encoded: engine start and encode
+are still unshown. A first try (nop the flag branch) fails: it also marks
+registry ID 0 as valid. H.264 encode is a separate AppleGVA path that looks for
+the GPU at `.../AppleACPIPCI/IGPU@2` or `GFX0@2` (ours `GP17@8,1/IGPU@0`):
+not pursued; H.264 is listed as hardware while `IOGVACodec` is set and encode
+fails; its hardware decode "YES" is untested.
+Fix: `rb_venc.h` + a `_cs_validate_page` route under `-rbgpuhevc` (diags
+`venc_hook`, `venc_vendor`, `venc_type`); the graphics-client hook used for GL
+runs too late for the vendor byte. Plugin 833860B5; hosttest passes, two break
+checks fire. Next: load it, then `vtenc 1`, `vtenc 30` (may hang the GPU).

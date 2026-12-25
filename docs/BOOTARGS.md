@@ -69,7 +69,7 @@ user's decision.
 - `-rbgpu1440` 2560x1440 on the external up to 100 Hz (needs the 1080p set; 3bnd-ht, not booted on a 1440p sink) ·
 - `-rbgpuvcnfw` answer HWLibs' lookup of `ativvaxy_vcn3_1.dat` with AMD's VCN 3.1 image (3bnd-hq, experiment) ·
   `-rbgpuvcnalloc` run Apple's real encode-channel allocation inside the 2cc stub (experiment) ·
-- `-rbgpuhevc` hardware HEVC (experiment; also sets `IOGVACodec` on the accelerator) · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
+- `-rbgpuhevc` hardware HEVC (experiment; also sets `IOGVACodec` on the accelerator and patches two bytes in Apple's video libraries, `rb_venc.h`, 25G342 only) · `-rbgpufbedid` panel EDID · `-rbgpufbnative` ·
   `-rbgpufbhidpi` · `-rbgpuosforce`.
 - Other `-rbgpufb*` experiment args: see the long card (git) or grep the journal.
   `dmubbl dig` / `dto` **write with no argument**. `dptrain tps=3/4` degrades the
