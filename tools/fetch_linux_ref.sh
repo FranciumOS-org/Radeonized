@@ -23,6 +23,8 @@ DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/third_party/linux-ref"
 
 # relative-path<TAB>sha256, one per line.
 FILES="drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu13_driver_if_yellow_carp.h 29efcd87c38c67cac6fdbdc5ddefbedccc928e2514b3bce14b41ff4be04eb294
+drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_2_0_0_offset.h 8160f69caa71331f305d8b8fc3f82b4c1c213e48a81c529efce47c4c6ea0c291
+drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_2_3_0_offset.h 599b26300e240061fb43a329dc7693af15379d99124c9656312b3b9773003d20
 drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_0_2_offset.h 183f24be2a7888c83464e379ce0087761c0ee299dec4c29a9a365bcb494e9449
 drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_1_2_offset.h f6417efca7a1cbedcb1e65bb739b9afa1dbbbc54f91868184fbb06863624b145
 drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_0_2_sh_mask.h 93ac357828f42677742831fb8d5dc420201353a68d44c33a97351dc0cc93dbc4

@@ -79995,3 +79995,15 @@ this chip does not have there. Lead, not proven: the IB's contents are not in
 the report, and rbpoke refuses these addresses (NOT_LISTED). Fix candidate:
 route `fillVMRegisters` and rewrite the table for 2.3, boot-arg gated; it also
 changes what Apple programs at boot, so it can affect the display path.
+
+## 3bnd-ic (2026-12-24): -rbgpummhub rewrites the MMHUB register table (built, NOT loaded)
+
+`rb_mmhub.h` + a route on `AMDMMHub_2_1_0::fillVMRegisters`: all 214 dword
+addresses moved from 2.0 to 2.3 on segment 0x1a000, only if every entry is one
+base plus the expected 2.0 offset (else `mmhub_remap` 2, nothing written; 1 =
+done, `mmhub_base` = Apple's base). hosttest checks every pair by name against
+`mmhub_2_0_0/2_3_0_offset.h` (v6.6, added to `fetch_linux_ref.sh`, user OK'd
+the download); three break checks fire. The HEVC byte patches (3bnd-hz) now
+need BOTH `-rbgpuhevc` and `-rbgpummhub`. Plugin 7B36BA1D.
+Unknown until booted: whether Apple's now-real MMHUB writes disturb the
+display, and whether the flush was what hung.

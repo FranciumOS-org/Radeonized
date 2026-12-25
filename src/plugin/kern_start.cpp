@@ -47,6 +47,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dlpref.h"     /* 3dlp: -rbgpudallinkpref, DP link preference for external links */
 #include "rb_dalregress.h"   /* 3dre: first DAL read that goes DEAD over a valid value */
 #include "rb_venc.h"     /* 3bnd-hz: two bytes for hardware HEVC */
+#include "rb_mmhub.h"    /* 3bnd-ic: the video hub register table   */
 #include "rb_clfilter.h"   /* 3ext-n: getConnectorList post-filter, USB-C only */
 #include "rb_vhs.h"       /* 3vhs: validateHwState instrument, -rbgpudalnoremoval */
 #include "rb_dalphy.h"    /* 3dpg: RDPCS/DPCS wedge-band read guard */
@@ -7574,7 +7575,9 @@ static void rbgpu_cs_validate_page(vnode_t vp, memory_object_t pager,
 }
 
 static void rbgpu_venc_install(KernelPatcher &patcher) {
-    if (!rbgpu_arg("-rbgpuhevc") || rbgpu_stock() || getKernelVersion() != KernelVersion::Tahoe) {
+    // Without the MMHUB table the first encoded frame hangs SDMA0 (3bnd-ib),
+    // so the encoder is opened only when both are asked for.
+    if (!rbgpu_arg("-rbgpuhevc") || !rbgpu_arg("-rbgpummhub") || rbgpu_stock() || getKernelVersion() != KernelVersion::Tahoe) {
         return;
     }
     KernelPatcher::RouteRequest req("_cs_validate_page", rbgpu_cs_validate_page, orgCsValidatePage);
@@ -25841,6 +25844,40 @@ static void rbgpu_route_getHWChannel_2gv(KernelPatcher &patcher, size_t id,
     }
 }
 
+// ---------------------------------------------------------------------------
+// 3bnd-ic: -rbgpummhub. Apple fills the MMHUB register table for 2.0; this chip
+// is 2.3 (rb_mmhub.h). Affects what Apple programs from boot on.
+static mach_vm_address_t orgMmhubFillVMRegisters = 0;
+
+static bool rbgpu_mmhub_fill(void *self, void *regs) {
+    const bool ok = FunctionCast(rbgpu_mmhub_fill, orgMmhubFillVMRegisters)(self, regs);
+    if (!ok || !regs) {
+        rbgpu_diag_set_num("mmhub_remap", 3);
+        return ok;
+    }
+    uint32_t base = 0;
+    const int rc = rb_mmhub_remap(static_cast<uint32_t *>(regs), &base);
+    rbgpu_diag_set_num("mmhub_remap", rc == 0 ? 1u : 2u);
+    if (rc == 0) {
+        rbgpu_diag_set_num("mmhub_base", base);
+    }
+    return ok;
+}
+
+__attribute__((noinline)) static void rbgpu_mmhub_apply(KernelPatcher &patcher, size_t id, mach_vm_address_t address, size_t size) {
+    if (!rbgpu_arg("-rbgpummhub") || rbgpu_stock() || getKernelVersion() != KernelVersion::Tahoe) {
+        return;
+    }
+    KernelPatcher::RouteRequest req(
+        "__ZN29AMDRadeonX6000_AMDMMHub_2_1_015fillVMRegistersEP25AMD_GFX10_VM_REGS_PER_HUB",
+        rbgpu_mmhub_fill, orgMmhubFillVMRegisters);
+    const bool ok = patcher.routeMultiple(id, &req, 1, address, size);
+    if (!ok) {
+        patcher.clearError();
+    }
+    rbgpu_diag_set_num("mmhub_hook", ok ? 1u : 2u);
+}
+
 void RGPU::processX6000(KernelPatcher &patcher, size_t id, mach_vm_address_t address, size_t size) {
     rbgpu_log("Patching com.apple.kext.AMDRadeonX6000 (Trap 3 Failure Guard)");
 
@@ -25853,6 +25890,8 @@ void RGPU::processX6000(KernelPatcher &patcher, size_t id, mach_vm_address_t add
     // 3bnd-db: the AMD pipe transaction recorder (-rbgputxlog). Its own function
     // for the same frame-size reason; ahead of the guard return, like the probe.
     rbgpu_txlog_apply(patcher, id, address, size);
+
+    rbgpu_mmhub_apply(patcher, id, address, size);   // 3bnd-ic
 
     if (noTrap3Guard) {
         return;
