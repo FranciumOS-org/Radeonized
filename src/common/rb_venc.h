@@ -61,4 +61,14 @@ static inline int rb_venc_match(uint64_t page_offset, const uint8_t *page)
     return -1;
 }
 
+/* 3bnd-ie: HWLibs VCN config setting 7, "EnableVCNSecureLoad" (default 1),
+ * picks the DPG start whose register load the PSP never answers here. 0 picks
+ * the plain static start. hosttest checks the number against Apple's table. */
+#define RB_VCN_CFG_SECURE_LOAD 7u
+
+static inline uint32_t rb_vcn_config(uint32_t id, uint32_t value)
+{
+    return id == RB_VCN_CFG_SECURE_LOAD ? 0u : value;
+}
+
 #endif /* RB_VENC_H */

@@ -52,7 +52,7 @@ int main(int argc, char **argv)
 {
     @autoreleasepool {
         if (argc != 2 && argc != 3) {
-            fprintf(stderr, "usage: followdial state | off | on | sel <n> | fmt auto|l10r|bgra | flip on|off | pace on|off\n");
+            fprintf(stderr, "usage: followdial state | off | on | sel <n> | fmt auto|l10r|bgra | flip on|off | pace on|off | vcnpower on|off\n");
             return 2;
         }
         NSString *verb = [NSString stringWithUTF8String:argv[1]];
@@ -68,6 +68,11 @@ int main(int argc, char **argv)
                  (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
             set = @{ @"RBGPUExtPace": @((uint32_t)(!strcmp(argv[2], "on"))) };
             label = [NSString stringWithFormat:@"pace %s", argv[2]];
+        }
+        else if ([verb isEqualToString:@"vcnpower"] && argc == 3 &&
+                 (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
+            set = @{ @"RBGPUVcnPower": @((uint32_t)(!strcmp(argv[2], "on"))) };
+            label = [NSString stringWithFormat:@"vcnpower %s", argv[2]];
         }
         else if ([verb isEqualToString:@"sel"] && argc == 3) {
             char *end = NULL;

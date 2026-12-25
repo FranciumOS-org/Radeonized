@@ -80038,3 +80038,14 @@ Setting`), so the plugin can set it without patching code.
 Also: nothing calls `rb_smu13_set_vcn_power` and `RB_SMU13_ALLOW_MMPOWER` is
 never granted, so VCN is probably never powered up (Linux sends PowerUpVcn on
 this APU). Unproven; may be why the PSP load hangs. SMU group = user's decision.
+
+## 3bnd-if (2026-12-24): video engine power dial and plain start (built, NOT loaded)
+
+User OK'd SMU group MMPOWER. Dial `followdial vcnpower on|off` (admin) grants
+it and sends PowerUpVcn/PowerDownVcn (`vcnpwr_v` 0 ok, 1 SMU not up, 2 value,
+3 SMU error in `vcnpwr_err`); `g_smuLock` added around the SMU callers.
+`-rbgpuvcnstatic` routes HWLibs `_internal_read_config_setting` so setting 7
+(`EnableVCNSecureLoad`) reads 0 (`vcnstatic_hook` 1, `vcn_secure_was`).
+hosttest checks the number against Apple's table; a wrong id fails. Plugin
+63A71C0F. Order: boot without the boot-arg, try the 0-frame session, power on,
+try again; add the boot-arg only if power does not fix the 25 s.

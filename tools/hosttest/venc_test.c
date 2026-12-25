@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include "rb_venc.h"
 
@@ -26,6 +27,30 @@ static void on_disk(int i, const char *path)
         printf("ok   venc row %d matches %s\n", i, path);
     }
     if (fd >= 0) { close(fd); }
+}
+
+/* Apple's VCN config table: 264-byte entries, id u32, name[256], default u32.
+ * The id the plugin overrides must be the one named EnableVCNSecureLoad. */
+static void vcn_setting_name(void)
+{
+    static const char first[] = "EnableVCNDPG";
+    FILE *f = fopen("build/re/AMDRadeonX6800HWLibs", "rb");
+    unsigned char *d = NULL;
+    long n = 0, i;
+    if (f && !fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0 && !fseek(f, 0, SEEK_SET))
+        d = malloc((size_t)n);
+    if (!d || fread(d, 1, (size_t)n, f) != (size_t)n) {
+        printf("skip vcn setting name: build/re/AMDRadeonX6800HWLibs not extracted\n");
+    } else {
+        const long at = (long)RB_VCN_CFG_SECURE_LOAD * 264;
+        for (i = 4; i + at + 264 < n; i++)
+            if (!memcmp(d + i, first, sizeof(first)) && d[i - 4] == 0 && d[i - 3] == 0)
+                break;
+        ok(i + at + 264 < n && !strcmp((const char *)d + i + at, "EnableVCNSecureLoad"),
+           "vcn setting 7 is EnableVCNSecureLoad in Apple's table");
+    }
+    free(d);
+    if (f) { fclose(f); }
 }
 
 int venc_tests(void)
@@ -53,5 +78,9 @@ int venc_tests(void)
 
     on_disk(0, "/System/Library/Video/Plug-Ins/AppleGVAHEVCEncoder.bundle/Contents/MacOS/AppleGVAHEVCEncoder");
     on_disk(1, "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64h.03");
+    ok(rb_vcn_config(RB_VCN_CFG_SECURE_LOAD, 1) == 0, "vcn secure load reads as off");
+    ok(rb_vcn_config(0, 1) == 1 && rb_vcn_config(3, 7) == 7 && rb_vcn_config(8, 1) == 1,
+       "vcn other settings pass through");
+    vcn_setting_name();
     return fails;
 }

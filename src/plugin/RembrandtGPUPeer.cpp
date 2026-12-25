@@ -171,6 +171,7 @@ extern uint64_t rbgpu_tick_sets_get_2C4(void);
 /* 3bnd-o: -rbgpudmubwin runtime dials (kern_start.cpp). Each returns a verdict
  * code from src/common/rb_dmubwsub.h; the outcome is read from the diag table. */
 extern uint32_t rbgpu_dmubw_dial_high(uint32_t high);
+extern uint32_t rbgpu_vcn_power_dial(uint32_t on);   /* 3bnd-if */
 extern uint32_t rbgpu_dmubw_dial_low(uint32_t idx, uint32_t low);
 extern uint32_t rbgpu_dmubw_dial_vram(uint64_t pos);
 extern uint32_t rbgpu_dmubf_dial_allow(uint32_t mask);   /* 3bnd-p */
@@ -4892,6 +4893,13 @@ IOReturn RembrandtGPUPeer::setProperties(OSObject *properties) {
     if (dih) {
         handled++;
         if (rbgpu_ih_dial_3bndft(dih->unsigned32BitValue()) != 0u)
+            rc = kIOReturnBadArgument;
+    }
+    /* 3bnd-if: video engine power. 1 up, 0 down. */
+    OSNumber *dvcn = OSDynamicCast(OSNumber, dict->getObject("RBGPUVcnPower"));
+    if (dvcn) {
+        handled++;
+        if (rbgpu_vcn_power_dial(dvcn->unsigned32BitValue()) != 0u)
             rc = kIOReturnBadArgument;
     }
     /* 3bnd-dr: -rbgpufollow runtime dial. 0 stops the HUBP1 follow, 1 re-arms it (when routed). */

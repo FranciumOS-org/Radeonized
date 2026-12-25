@@ -230,6 +230,8 @@ static mach_vm_address_t g_kext_addr_accelfam = 0;
 static size_t            g_kext_size_accelfam = 0;
 
 static struct rb_smu13 g_smu;
+static IOLock *g_smuLock;          /* 3bnd-if: the mailbox has two callers now */
+static bool    g_smuUp;            /* bringup succeeded */
 static struct rb_hw    g_hw;
 static struct rb_disc *g_disc       = nullptr;
 static void           *g_smu_ctx    = nullptr;
@@ -939,7 +941,11 @@ static int slot_internal_hw_init(void *ctx) {
     rbgpu_log("2df: RB_SMU13_ALLOW_TABLES granted (user decision 2026-10-12); "
               "running rb_smu13_bringup with mc=0x%llx cpu=%p", smu_mc, smu_cpu);
 
+    if (!g_smuLock) {
+        g_smuLock = IOLockAlloc();
+    }
     int err = rb_smu13_bringup(&g_smu);
+    g_smuUp = err == RB_SMU13_OK;
     rbgpu_diag_set_num("smu_nmsgs", g_smu.nmsgs);
     rbgpu_diag_set_num("smu_writes", g_smu.writes);
     rbgpu_diag_set_num("smu_refused", g_smu.refused_writes);
@@ -1122,7 +1128,9 @@ static int slot_notify_event(void *ctx, smu_event_msg *msg, ...) {
             rbgpu_log("slot_notify_event: skipping re-bringup for event %u (SMU DMA addr 0x%llx unverified)", event, smu_mc_ev);
             return 0;
         }
+        if (g_smuLock) { IOLockLock(g_smuLock); }
         int err = rb_smu13_bringup(&g_smu);
+        if (g_smuLock) { IOLockUnlock(g_smuLock); }
         if (err != RB_SMU13_OK) {
             rbgpu_log("slot_notify_event: re-bringup for event %u failed: %s (%d)",
                       event, rb_smu13_strerror(err), err);
@@ -1135,7 +1143,16 @@ static int slot_notify_event(void *ctx, smu_event_msg *msg, ...) {
     return 0;
 }
 
+static int slot_gfx_off_control_locked(void *ctx, uint32_t op);
+
 static int slot_gfx_off_control(void *ctx, uint32_t op) {
+    if (g_smuLock) { IOLockLock(g_smuLock); }
+    const int ret = slot_gfx_off_control_locked(ctx, op);
+    if (g_smuLock) { IOLockUnlock(g_smuLock); }
+    return ret;
+}
+
+static int slot_gfx_off_control_locked(void *ctx, uint32_t op) {
     rbgpu_log("slot_gfx_off_control: op %u", op);
     static bool s_gfxoff_initialized = false;
 
@@ -1185,7 +1202,10 @@ static int slot_power_feature_caps(void *ctx, uint64_t *caps) {
 
 static int slot_unload_smu(void *ctx, ...) {
     rbgpu_log("slot_unload_smu entered");
+    if (g_smuLock) { IOLockLock(g_smuLock); }
     int err = rb_smu13_prepare_unload(&g_smu);
+    g_smuUp = false;
+    if (g_smuLock) { IOLockUnlock(g_smuLock); }
     if (err != RB_SMU13_OK) {
         rbgpu_log("rb_smu13_prepare_unload error: %s (%d)", rb_smu13_strerror(err), err);
         rbgpu_diag_set_num("unload_err", static_cast<uint64_t>(err));
@@ -12268,6 +12288,58 @@ static void rbgpu_dmubw_publish(void) {
     rbgpu_dmubf_publish();                                        /* 3bnd-p */
 }
 
+/* 3bnd-if: dial RBGPUVcnPower, 1 powers the video engine up, 0 down (SMU
+ * group MMPOWER, user decision 2026-12-24, granted only here). Returns and
+ * publishes vcnpwr_v: 0 sent and OK, 1 SMU not up, 2 bad value, 3 SMU error
+ * (vcnpwr_err = -rb_smu13 code). */
+uint32_t rbgpu_vcn_power_dial(uint32_t on) {
+    uint32_t v = 0;
+    int err = 0;
+    if (on > 1u) {
+        v = 2;
+    } else if (!g_smuLock) {
+        v = 1;
+    } else {
+        IOLockLock(g_smuLock);
+        if (!g_smuUp) {
+            v = 1;
+        } else {
+            rb_smu13_allow(&g_smu, RB_SMU13_ALLOW_MMPOWER);
+            err = rb_smu13_set_vcn_power(&g_smu, static_cast<int>(on));
+            v = err == RB_SMU13_OK ? 0u : 3u;
+            rbgpu_diag_set_num("vcnpwr_resp", g_smu.last_resp);
+        }
+        IOLockUnlock(g_smuLock);
+    }
+    rbgpu_diag_set_num("vcnpwr_on", on);
+    rbgpu_diag_set_num("vcnpwr_err", static_cast<uint64_t>(-err));
+    rbgpu_diag_set_num("vcnpwr_v", v);
+    return v;
+}
+
+/* 3bnd-if: -rbgpuvcnstatic, the plain video engine start (rb_venc.h). */
+static uint32_t (*orgVcnReadConfig)(void *, uint32_t) = nullptr;
+
+static uint32_t rbgpu_vcn_read_config(void *ctx, uint32_t id) {
+    const uint32_t v = orgVcnReadConfig(ctx, id);
+    if (id == RB_VCN_CFG_SECURE_LOAD) {
+        rbgpu_diag_set_num("vcn_secure_was", v);
+    }
+    return rb_vcn_config(id, v);
+}
+
+__attribute__((noinline)) static void rbgpu_vcnstatic_apply(KernelPatcher &patcher, size_t id, mach_vm_address_t address, size_t size) {
+    if (!rbgpu_arg("-rbgpuvcnstatic") || rbgpu_stock() || getKernelVersion() != KernelVersion::Tahoe) {
+        return;
+    }
+    KernelPatcher::RouteRequest req("_internal_read_config_setting", rbgpu_vcn_read_config, orgVcnReadConfig);
+    const bool ok = patcher.routeMultiple(id, &req, 1, address, size);
+    if (!ok) {
+        patcher.clearError();
+    }
+    rbgpu_diag_set_num("vcnstatic_hook", ok ? 1u : 2u);
+}
+
 /* 3bnd-o: runtime dials, called from RembrandtGPUPeer::setProperties. Nothing
  * here runs unless a dial key arrives. Each returns a verdict code (rule 13:
  * the caller reads the published diag, not this value, for the outcome). */
@@ -20838,6 +20910,7 @@ void RGPU::processHWLibs(KernelPatcher &patcher, size_t id, mach_vm_address_t ad
     rbgpu_route_gvmwrite_2ie(patcher, id, address, size);
     rbgpu_route_microengine_2iy(patcher, id, address, size);
     rbgpu_route_autoload_2jc(patcher, id, address, size);
+    rbgpu_vcnstatic_apply(patcher, id, address, size);   // 3bnd-if
 
     patchDeviceTypeTable(patcher, id);
     patchDeviceCapabilityTable(patcher, id);
