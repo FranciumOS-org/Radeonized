@@ -80044,3 +80044,30 @@ authority exposed through `getDisplayModes()`.
   restored pass. `make fbkext` built, UUID
   `0CA9A228-B0B8-3CF0-8FD5-E72C0404F4DF` (x86_64). **Not installed/booted;
   no hardware verification and no register writes exercised.**
+
+## 3bnd-ht (2026-12-26): HiDPI B3 multiple 16:10 preinstall tiers
+
+**Opt-in preinstall now exposes every valid candidate in the 16:10 table;
+still no startup register writes.**
+
+- `src/common/rb_b3.h`: 4-entry `rb_b3_tiers` table (2880x1800, 3200x2000,
+  3840x2400, 4096x2560; all <= 5120x3200) and generalized
+  `rb_b3_preinstall_candidate_wh()` taking target backing dimensions. Each
+  candidate goes through `rb_b3_slot_validate()`/plan unchanged. Added pure
+  `rb_b3_preinstall_all()` that packs valid slots in ascending order and
+  records per-index refusal codes. Kept the boolean first-tier wrapper.
+- With the current vendored `_116` DSCL filter table only the 1.25x and
+  1.125x tiers plan (2880x1800, 3200x2000 -> IDs 200/201). The 3840x2400
+  and 4096x2560 ratios (1.5x/1.6x) refuse `RB_B3_E_PLAN` and are skipped
+  with per-index diagnostics; they do not block earlier/later candidates.
+- `RBAMDFramebufferB3.cpp/.hpp`: `b3Preinstall()` iterates the table, sets
+  `scaledCount` to the accepted count, publishes `RBFBPreinstallTiers` and
+  `RBFBPreinstallWhy0..3`, existing `RBFBScaledId0..3` follow accepted slots.
+  Gate unchanged: all four opt-in tokens required; default-off untouched.
+  No hardware writes except the existing runtime `b3ApplySlot`/restore path.
+- `tools/hosttest/b3_test.c`: table order/range, per-candidate validation,
+  packed order/IDs, invalid skip, max-slot cap codes, gate and NULL cases.
+- **Verification:** `make hosttest` all passed; break-it (tier width changed)
+  produced `FAIL b3:235` / `FAIL b3:239` `hosttest: 2 FAILED`, restored pass.
+  `make fbkext` built, UUID `B97A4506-A163-3DA2-AE3B-D6AB089DEE4C` (x86_64).
+  Not installed/booted; no hardware behavior verified.

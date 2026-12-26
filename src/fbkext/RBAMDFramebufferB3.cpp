@@ -38,6 +38,7 @@ void RBAMDFramebuffer::b3Reset(void)
     setTimingBaseCalled = false;
     preinstallDone = false;
     preinstallWhy = RB_B3_PREINSTALL_OK;
+    bzero(preinstallTierWhy, sizeof(preinstallTierWhy));
     scaledWriteCalls = 0;
     scaledWriteOk = 0;
     scaledReadbackOk = 0;
@@ -61,6 +62,12 @@ void RBAMDFramebuffer::b3Publish(void)
     setProperty("RBFBSetTimingBaseCalled", setTimingBaseCalled);
     setProperty("RBFBPreinstallDone", preinstallDone);
     setProperty("RBFBPreinstallWhy", (uint64_t)preinstallWhy, 32);
+    setProperty("RBFBPreinstallTiers", (uint64_t)RB_B3_TIER_COUNT, 32);
+    for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+        char key[24];
+        snprintf(key, sizeof(key), "RBFBPreinstallWhy%u", i);
+        setProperty(key, (uint64_t)preinstallTierWhy[i], 32);
+    }
     setProperty("RBFBScaledWrites", scaledWriteCalls, 64);
     setProperty("RBFBScaledWriteOk", scaledWriteOk, 64);
     setProperty("RBFBReadbackOk", scaledReadbackOk, 64);
@@ -79,13 +86,18 @@ void RBAMDFramebuffer::b3Publish(void)
 bool RBAMDFramebuffer::b3Preinstall(void)
 {
     uint8_t cand[RB_V2_SIZE];
-    struct rb_b3_slot slot;
+    struct rb_b3_slot tmp;
+    unsigned accepted = 0u;
 
     preinstallDone = false;
+    bzero(preinstallTierWhy, sizeof(preinstallTierWhy));
     preinstallWhy = rb_b3_preinstall_why(
         scaledWriteArmed ? 1 : 0, scaledTimingArmed ? 1 : 0,
         timingReady ? 1 : 0, scalerPublished ? 1 : 0);
     if (preinstallWhy != RB_B3_PREINSTALL_OK) {
+        for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+            preinstallTierWhy[i] = preinstallWhy;
+        }
         b3Publish();
         return false;
     }
@@ -93,17 +105,34 @@ bool RBAMDFramebuffer::b3Preinstall(void)
         b3Publish();
         return false;
     }
-    bzero(&slot, sizeof(slot));
-    if (!rb_b3_preinstall_candidate(timingV2, cand, &slot)) {
-        preinstallWhy = RB_B3_E_PLAN;
-        b3Publish();
-        return false;
+    for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+        if (accepted >= RB_B3_MAX_MODES) {
+            preinstallTierWhy[i] = RB_B3_E_MODE;
+            continue;
+        }
+        bzero(&tmp, sizeof(tmp));
+        preinstallTierWhy[i] = rb_b3_preinstall_candidate_wh(
+            timingV2, cand, rb_b3_tiers[i].w, rb_b3_tiers[i].h, &tmp);
+        if (preinstallTierWhy[i] == RB_B3_OK) {
+            scaledSlots[accepted] = tmp;
+            accepted++;
+        }
     }
-    scaledSlots[0] = slot;
-    scaledCount = 1u;
-    preinstallDone = true;
+    scaledCount = accepted;
+    if (accepted > 0u) {
+        preinstallDone = true;
+        preinstallWhy = RB_B3_PREINSTALL_OK;
+    } else {
+        preinstallWhy = RB_B3_E_PLAN;
+        for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+            if (preinstallTierWhy[i] != RB_B3_OK) {
+                preinstallWhy = preinstallTierWhy[i];
+                break;
+            }
+        }
+    }
     b3Publish();
-    return true;
+    return accepted > 0u;
 }
 
 int RBAMDFramebuffer::scaledIndexOf(IODisplayModeID id) const

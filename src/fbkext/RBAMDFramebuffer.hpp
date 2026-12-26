@@ -1274,6 +1274,7 @@ private:
     bool               setTimingBaseCalled;
     bool               preinstallDone;
     uint32_t           preinstallWhy;
+    uint32_t           preinstallTierWhy[RB_B3_TIER_COUNT];
     uint64_t           scaledWriteCalls;
     uint64_t           scaledWriteOk;
     uint64_t           scaledReadbackOk;

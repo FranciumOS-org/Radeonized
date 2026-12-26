@@ -226,6 +226,77 @@ int b3_tests(void)
         A(rb_b3_slot_validate(native, 1, 1, cand, &slot) == RB_B3_E_PLAN);
     }
 
+    /* Multi-tier preinstall table: 16:10 candidates <= 5120x3200, ascending
+     * order, each validated through the same slot/plan path. */
+    A(RB_B3_TIER_COUNT == RB_B3_MAX_MODES);
+    A(rb_b3_tiers[0].w == 2880 && rb_b3_tiers[0].h == 1800);
+    A(rb_b3_tiers[1].w == 3200 && rb_b3_tiers[1].h == 2000);
+    A(rb_b3_tiers[2].w == 3840 && rb_b3_tiers[2].h == 2400);
+    A(rb_b3_tiers[3].w == 4096 && rb_b3_tiers[3].h == 2560);
+    for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+        A(rb_b3_tiers[i].w <= RB_DSCL_MAX_W &&
+          rb_b3_tiers[i].h <= RB_DSCL_MAX_H);
+        A(rb_b3_tiers[i].w * 10u == rb_b3_tiers[i].h * 16u);
+        if (i > 0u) {
+            A(rb_b3_tiers[i].w > rb_b3_tiers[i - 1].w);
+        }
+    }
+    {
+        uint8_t cand[RB_V2_SIZE];
+        struct rb_b3_slot s;
+        for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+            uint32_t why = rb_b3_preinstall_candidate_wh(
+                native, cand, rb_b3_tiers[i].w, rb_b3_tiers[i].h, &s);
+            if (i < 2u) {
+                A(why == RB_B3_OK);
+                A(s.scaled_w == rb_b3_tiers[i].w);
+                A(s.scaled_h == rb_b3_tiers[i].h);
+                A(rb_timing_get32(cand + RB_V2_HSCALED) == rb_b3_tiers[i].w);
+                A(rb_b3_slot_plan_ok(&s, 2560, 1600));
+            } else {
+                /* Ratios >= 4/3 have no vendored filter table yet. */
+                A(why == RB_B3_E_PLAN);
+            }
+        }
+        A(rb_b3_preinstall_candidate_wh(native, cand, 0, 1800, &s) ==
+          RB_B3_E_SHAPE);
+        A(rb_b3_preinstall_candidate_wh(native, cand, 2880, 0, &s) ==
+          RB_B3_E_SHAPE);
+        A(rb_b3_preinstall_candidate_wh(NULL, cand, 2880, 1800, &s) ==
+          RB_B3_E_SHAPE);
+    }
+    {
+        struct rb_b3_slot built[RB_B3_MAX_MODES];
+        uint32_t why[RB_B3_TIER_COUNT];
+        unsigned n;
+
+        memset(why, 0xaa, sizeof(why));
+        memset(built, 0, sizeof(built));
+        n = rb_b3_preinstall_all(native, built, RB_B3_MAX_MODES, why);
+        A(n == 2u);
+        A(why[0] == RB_B3_OK && why[1] == RB_B3_OK);
+        A(why[2] == RB_B3_E_PLAN && why[3] == RB_B3_E_PLAN);
+        A(built[0].scaled_w == 2880 && built[0].scaled_h == 1800);
+        A(built[1].scaled_w == 3200 && built[1].scaled_h == 2000);
+        A(rb_b3_mode_id(0) == 200 && rb_b3_mode_id(1) == 201);
+        A(built[2].scaled_w == 0 && built[3].scaled_w == 0);
+
+        /* Cap respected; entries past max_slots get a distinct code. */
+        memset(why, 0xaa, sizeof(why));
+        memset(built, 0, sizeof(built));
+        n = rb_b3_preinstall_all(native, built, 1, why);
+        A(n == 1u);
+        A(why[0] == RB_B3_OK);
+        A(why[1] == RB_B3_E_MODE && why[2] == RB_B3_E_MODE &&
+          why[3] == RB_B3_E_MODE);
+        A(built[1].scaled_w == 0);
+
+        A(rb_b3_preinstall_all(NULL, built, RB_B3_MAX_MODES, why) == 0u);
+        A(why[0] == RB_B3_E_SHAPE && why[3] == RB_B3_E_SHAPE);
+        A(rb_b3_preinstall_all(native, NULL, RB_B3_MAX_MODES, why) == 0u);
+        A(rb_b3_preinstall_all(native, built, RB_B3_MAX_MODES, NULL) == 0u);
+    }
+
     /* Mode flags and refresh. */
     A(rb_b3_mode_flags(0, 0x00800000u) == 0x203u);
     A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800203u);

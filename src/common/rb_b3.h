@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "rb_dscl.h"
 #include "rb_dscl_regs.h"
@@ -24,6 +25,26 @@
 #define RB_B3_MODE_ID_BASE    200u
 #define RB_B3_FIRST_SRC_W     2880u
 #define RB_B3_FIRST_SRC_H     1800u
+#define RB_B3_TIER_COUNT      4u
+
+struct rb_b3_tier {
+    uint32_t w;
+    uint32_t h;
+};
+
+/* Requested 16:10 HiDPI backing-store candidates for the 2560x1600 panel.
+ * Every entry is <= the 5120x3200 scaler declaration; each is validated by
+ * the same slot/plan path before it is exposed. */
+static const struct rb_b3_tier rb_b3_tiers[RB_B3_TIER_COUNT] = {
+    { 2880u, 1800u }, /* 1440x900 logical */
+    { 3200u, 2000u }, /* 1600x1000 logical */
+    { 3840u, 2400u }, /* 1920x1200 logical */
+    { 4096u, 2560u }  /* 2048x1280 logical */
+};
+
+#if RB_B3_TIER_COUNT > RB_B3_MAX_MODES
+#error "preinstall tier table exceeds the mode slot table"
+#endif
 
 enum rb_b3_preinstall_err {
     RB_B3_PREINSTALL_OK             = 0,
@@ -189,17 +210,20 @@ static inline uint32_t rb_b3_preinstall_why(int write_armed,
     return RB_B3_PREINSTALL_OK;
 }
 
-/* Build the first scaled candidate from the captured native V2 and run the
- * exact same slot validation the OS path uses. Returns 1 only when the
- * candidate and plan are valid; *out is written only on success. */
-static inline int rb_b3_preinstall_candidate(const uint8_t *native,
-                                             uint8_t *cand,
-                                             struct rb_b3_slot *out)
+/* Build one scaled candidate with the requested backing size from the
+ * captured native V2 and run the exact same slot validation the OS path
+ * uses. Returns RB_B3_OK only when the candidate and plan are valid; *out is
+ * written only on success. */
+static inline uint32_t rb_b3_preinstall_candidate_wh(const uint8_t *native,
+                                                     uint8_t *cand,
+                                                     uint32_t src_w,
+                                                     uint32_t src_h,
+                                                     struct rb_b3_slot *out)
 {
     struct rb_b3_slot tmp;
 
-    if (!native || !cand || !out) {
-        return 0;
+    if (!native || !cand || !out || src_w == 0u || src_h == 0u) {
+        return RB_B3_E_SHAPE;
     }
     for (size_t i = 0; i < RB_V2_SIZE; i++) {
         cand[i] = native[i];
@@ -207,13 +231,64 @@ static inline int rb_b3_preinstall_candidate(const uint8_t *native,
     rb_timing_put32(cand + RB_V2_HSCALED_INSET, 0u);
     rb_timing_put32(cand + RB_V2_VSCALED_INSET, 0u);
     rb_timing_put32(cand + RB_V2_SCALER_FLAGS, 0u);
-    rb_timing_put32(cand + RB_V2_HSCALED, RB_B3_FIRST_SRC_W);
-    rb_timing_put32(cand + RB_V2_VSCALED, RB_B3_FIRST_SRC_H);
-    if (rb_b3_slot_validate(native, 1, 1, cand, &tmp) != RB_B3_OK) {
-        return 0;
+    rb_timing_put32(cand + RB_V2_HSCALED, src_w);
+    rb_timing_put32(cand + RB_V2_VSCALED, src_h);
+    const uint32_t why = rb_b3_slot_validate(native, 1, 1, cand, &tmp);
+    if (why != RB_B3_OK) {
+        return why;
     }
     *out = tmp;
-    return 1;
+    return RB_B3_OK;
+}
+
+/* Boolean wrapper for the first tier (2880x1800). Kept for callers that
+ * only need the first candidate; *out is written only on success. */
+static inline int rb_b3_preinstall_candidate(const uint8_t *native,
+                                             uint8_t *cand,
+                                             struct rb_b3_slot *out)
+{
+    return rb_b3_preinstall_candidate_wh(native, cand, RB_B3_FIRST_SRC_W,
+                                         RB_B3_FIRST_SRC_H, out) == RB_B3_OK;
+}
+
+/* Validate every table entry in ascending order and pack the accepted slots
+ * contiguously. why[0..RB_B3_TIER_COUNT-1] receives each entry's refusal
+ * code (RB_B3_OK for an accepted slot). A refusal never stops later entries.
+ * Entries past max_slots are refused with RB_B3_E_MODE. Returns the number
+ * accepted. */
+static inline unsigned rb_b3_preinstall_all(const uint8_t *native,
+                                            struct rb_b3_slot *slots,
+                                            unsigned max_slots,
+                                            uint32_t *why)
+{
+    uint8_t cand[RB_V2_SIZE];
+    unsigned accepted = 0u;
+
+    if (!why) {
+        return 0u;
+    }
+    for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+        why[i] = RB_B3_E_SHAPE;
+    }
+    if (!native || !slots) {
+        return 0u;
+    }
+    for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+        struct rb_b3_slot tmp;
+
+        if (accepted >= max_slots) {
+            why[i] = RB_B3_E_MODE;
+            continue;
+        }
+        memset(&tmp, 0, sizeof(tmp));
+        why[i] = rb_b3_preinstall_candidate_wh(
+            native, cand, rb_b3_tiers[i].w, rb_b3_tiers[i].h, &tmp);
+        if (why[i] == RB_B3_OK) {
+            slots[accepted] = tmp;
+            accepted++;
+        }
+    }
+    return accepted;
 }
 
 static inline int rb_b3_slot_plan_ok(const struct rb_b3_slot *s,
