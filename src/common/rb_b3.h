@@ -346,7 +346,7 @@ static inline uint32_t rb_b3_refresh1616(const uint8_t *v2)
 
 static inline uint32_t rb_b3_mode_flags(int hidpi_armed, uint32_t hires_bit)
 {
-    uint32_t flags = 0x1u | 0x2u | 0x200u; /* Valid | Safe | NotPreset */
+    uint32_t flags = 0x1u | 0x2u; /* Valid | Safe */
     if (hidpi_armed) {
         flags |= hires_bit;
     }

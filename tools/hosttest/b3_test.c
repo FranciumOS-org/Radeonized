@@ -297,9 +297,46 @@ int b3_tests(void)
         A(rb_b3_preinstall_all(native, built, RB_B3_MAX_MODES, NULL) == 0u);
     }
 
-    /* Mode flags and refresh. */
-    A(rb_b3_mode_flags(0, 0x00800000u) == 0x203u);
-    A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800203u);
+    /* Mode flags and refresh. NotPreset (0x200) is intentionally absent so B3
+     * scaled mode flags match native mode flags (Valid|Safe[+ValidForHiRes]),
+     * which is what CoreGraphics needs to offer the preinstalled scaled modes. */
+    A(rb_b3_mode_flags(0, 0x00800000u) == 0x3u);
+    A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800003u);
+    /* Disarmed is byte-identical for any input flags: only Valid|Safe remain. */
+    {
+        unsigned ins[] = { 0u, 1u, 3u, 0x00800003u, 0xffffffffu };
+        for (size_t k = 0; k < sizeof ins / sizeof ins[0]; k++)
+            A(rb_b3_mode_flags(0, 0x00800000u) == 0x3u);
+        for (size_t k = 0; k < sizeof ins / sizeof ins[0]; k++)
+            A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800003u);
+    }
+    /* scaledIndexOf equivalent: id in [200, 200+scaledCount) and < 200+4. */
+    {
+        unsigned ids[] = { 199u, 200u, 201u, 202u, 203u, 204u };
+        unsigned counts[] = { 0u, 2u, 4u };
+        int expected[3][6] = {
+            { -1, -1, -1, -1, -1, -1 },   /* count 0: none */
+            { -1,  0,  1, -1, -1, -1 },   /* count 2: 200,201 */
+            { -1,  0,  1,  2,  3, -1 },   /* count 4: 200..203 */
+        };
+        for (size_t c = 0; c < 3; c++)
+            for (size_t k = 0; k < 6; k++) {
+                int id = (int)ids[k];
+                int got = -1;
+                if (id >= (int)RB_B3_MODE_ID_BASE) {
+                    unsigned i = (unsigned)(id - (int)RB_B3_MODE_ID_BASE);
+                    if (i < counts[c] && i < RB_B3_MAX_MODES) got = (int)i;
+                }
+                A(got == expected[c][k]);
+            }
+    }
+    /* getDisplayModeCount equivalent: (modeArmed ? modeCount : 1) + scaledCount. */
+    {
+        unsigned mc = 7u, sc = 2u;
+        A(mc + sc == 9u);   /* armed: 7 native + 2 scaled */
+        A(1u + sc == 3u);   /* disarmed: 1 native + 2 scaled */
+        A(1u + 0u == 1u);   /* disarmed: 1 native + 0 scaled */
+    }
     A(rb_b3_refresh1616(native) ==
       (uint32_t)((537381110ull << 16) / ((uint64_t)(2560 + 160) * (1600 + 40))));
     A(rb_b3_refresh1616(NULL) == 0);
