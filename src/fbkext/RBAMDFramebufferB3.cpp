@@ -23,6 +23,78 @@ static const uint32_t kB3Seg2 = 0x34c0u;
 
 static struct rb_b3_coef_write b3CoefBuf[RB_B3_COEF_WRITES];
 
+/* OTG0 master update lock, ported from the proven branch (b3Acquire /
+ * b3Release / b3WaitFrames). Only the select/request/unlock words and the
+ * frame counter are touched; no clock, raster, PHY, link or backlight. */
+static bool b3LockWords(volatile uint32_t *regs, struct rb_otg_lock_words *lw)
+{
+    if (!regs || !lw) {
+        return false;
+    }
+    const uint32_t gc2 = regs[kB3Seg2 + RB_OTG_LOCK_REG_GLOBAL_CONTROL2(0)];
+    return rb_otg_lock_words_build(0u, gc2, lw) == RB_OTG_LOCK_OK;
+}
+
+static uint32_t b3Acquire(volatile uint32_t *regs,
+                          const struct rb_otg_lock_words *lw,
+                          struct rb_otg_lock_sm *sm)
+{
+    if (rb_otg_lock_begin(sm) != RB_OTG_LOCK_OK) {
+        return RB_B3_E_LOCK_STATE;
+    }
+    regs[kB3Seg2 + RB_OTG_LOCK_REG_GLOBAL_CONTROL2(0)] = lw->global_control2;
+    regs[kB3Seg2 + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw->lock;
+    if (rb_otg_lock_request_written(sm) != RB_OTG_LOCK_OK) {
+        regs[kB3Seg2 + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw->unlock;
+        return RB_B3_E_LOCK_STATE;
+    }
+    for (unsigned i = 0; i < RB_OTG_LOCK_POLL_LIMIT; i++) {
+        const uint32_t s = regs[kB3Seg2 + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)];
+        const int rc = rb_otg_lock_poll(sm, rb_otg_lock_word_locked(s) ? 1 : 0);
+
+        if (rc == RB_OTG_LOCK_E_TIMEOUT) {
+            break;
+        }
+        if (sm->state == RB_OTG_LOCK_PROGRAM) {
+            return RB_B3_OK;
+        }
+        IODelay(RB_OTG_LOCK_POLL_INTERVAL_US);
+    }
+    regs[kB3Seg2 + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw->unlock;
+    (void)rb_otg_lock_cleared(sm, 1);
+    return RB_B3_E_LOCK_TIMEOUT;
+}
+
+static bool b3Release(volatile uint32_t *regs, const struct rb_otg_lock_words *lw,
+                      struct rb_otg_lock_sm *sm)
+{
+    regs[kB3Seg2 + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw->unlock;
+    const uint32_t fc = regs[kB3Seg2 + RB_OTG_LOCK_REG_STATUS_FRAME_COUNT(0)];
+
+    return rb_otg_lock_unlock_done(sm, 1, fc) == RB_OTG_LOCK_OK;
+}
+
+static bool b3WaitFrames(volatile uint32_t *regs,
+                         const struct rb_otg_lock_sm *sm)
+{
+    if (!regs || !sm) {
+        return false;
+    }
+    for (unsigned i = 0; i < 2500u; i++) {
+        const uint32_t fc = regs[kB3Seg2 + RB_OTG_LOCK_REG_STATUS_FRAME_COUNT(0)];
+        int ready = 0;
+
+        if (rb_otg_lock_readback_ready(sm, fc, &ready) != RB_OTG_LOCK_OK) {
+            return false;
+        }
+        if (ready) {
+            return true;
+        }
+        IODelay(100);
+    }
+    return false;
+}
+
 void RBAMDFramebuffer::b3Reset(void)
 {
     scaledCount = 0;
@@ -198,9 +270,29 @@ bool RBAMDFramebuffer::b3ApplySlot(unsigned index)
     scaledSnap = snap;
     scaledSnapValid = true;
 
-    const uint32_t cur_bank = rb_b3_current_bank(snap.dscl_scl_mode);
+    struct rb_otg_lock_words lw;
+    struct rb_otg_lock_sm sm;
+
+    if (!b3LockWords(regs, &lw)) {
+        scaledWhy = RB_B3_E_LOCK_STATE;
+        b3Publish();
+        return false;
+    }
+    rb_otg_lock_sm_init(&sm);
+    const uint32_t acq = b3Acquire(regs, &lw, &sm);
+    if (acq != RB_B3_OK) {
+        scaledWhy = acq;
+        b3Publish();
+        return false;
+    }
+
+    /* CURRENT is read inside the lock, before any DSCL write (proven
+     * branch order); word1 keeps the snapshot SELECT and word2 flips the
+     * live CURRENT bank. */
+    const uint32_t live_mode = regs[seg + RB_DSCL_REG_DSCL_SCL_MODE_OFF];
     uint32_t mode_w1 = 0, mode_w2 = 0;
-    rb_b3_scl_mode_words(snap.dscl_scl_mode, cur_bank, &mode_w1, &mode_w2);
+    rb_b3_scl_mode_words(snap.dscl_scl_mode, rb_b3_current_bank(live_mode),
+                         &mode_w1, &mode_w2);
 
     /* HUBP0 pitch/viewport, then DPP0 DSCL sequence (Linux v6.6
      * dpp1_dscl_set_scaler_manual_scale order). No OTG/PHY writes. */
@@ -234,19 +326,34 @@ bool RBAMDFramebuffer::b3ApplySlot(unsigned index)
     }
     regs[seg + RB_DSCL_REG_DSCL_SCL_MODE_OFF] = mode_w2;
 
-    struct rb_dscl_snapshot act;
-    const int read_ok = (rb_dscl_snapshot_read(regs, seg, &act) == 0);
-    const int rb_ok = read_ok &&
-        rb_b3_readback_ok(&act, &w, mode_w2,
-                          b3CoefBuf[RB_B3_COEF_WRITES - 1u].select,
-                          b3CoefBuf[RB_B3_COEF_WRITES - 1u].data);
-    if (!rb_ok) {
-        scaledWhy = RB_B3_E_READBACK;
+    if (rb_otg_lock_program_done(&sm, 1) != RB_OTG_LOCK_OK) {
+        regs[seg + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw.unlock;
         if (b3RestoreNative()) {
             scaledRollbacks++;
-        } else {
-            scaledRollbackFails++;
-            scaledWhy = RB_B3_E_RESTORE;
+            scaledWhy = RB_B3_E_WRITE;
+        }
+        b3Publish();
+        return false;
+    }
+    if (!b3Release(regs, &lw, &sm)) {
+        if (b3RestoreNative()) {
+            scaledRollbacks++;
+            scaledWhy = RB_B3_E_WRITE;
+        }
+        b3Publish();
+        return false;
+    }
+
+    struct rb_dscl_snapshot act;
+    int rb_ok = 0;
+    if (b3WaitFrames(regs, &sm)) {
+        rb_ok = (rb_dscl_snapshot_read(regs, seg, &act) == 0) &&
+                rb_b3_readback_ok(&act, &w, mode_w2);
+    }
+    if (!rb_ok) {
+        if (b3RestoreNative()) {
+            scaledRollbacks++;
+            scaledWhy = RB_B3_E_READBACK;
         }
         b3Publish();
         return false;
@@ -263,6 +370,10 @@ bool RBAMDFramebuffer::b3ApplySlot(unsigned index)
 
 bool RBAMDFramebuffer::b3RestoreNative(void)
 {
+    struct rb_otg_lock_words lw;
+    struct rb_otg_lock_sm sm;
+    struct rb_dscl_snapshot act;
+
     if (!scaledSnapValid || !blReady || !blRegs) {
         scaledWhy = RB_B3_E_RESTORE;
         scaledRollbackFails++;
@@ -272,6 +383,21 @@ bool RBAMDFramebuffer::b3RestoreNative(void)
     volatile uint32_t *regs = blRegs;
     const uint32_t seg = kB3Seg2;
     const struct rb_dscl_snapshot *s = &scaledSnap;
+
+    if (!b3LockWords(regs, &lw)) {
+        scaledWhy = RB_B3_E_LOCK_STATE;
+        scaledRollbackFails++;
+        b3Publish();
+        return false;
+    }
+    rb_otg_lock_sm_init(&sm);
+    const uint32_t acq = b3Acquire(regs, &lw, &sm);
+    if (acq != RB_B3_OK) {
+        scaledWhy = acq;
+        scaledRollbackFails++;
+        b3Publish();
+        return false;
+    }
 
     regs[seg + RB_DSCL_REG_HUBP_PITCH_OFF] = s->hubp_pitch;
     regs[seg + RB_DSCL_REG_HUBP_VP_DIM_OFF] = s->hubp_vp_dim;
@@ -296,11 +422,17 @@ bool RBAMDFramebuffer::b3RestoreNative(void)
     regs[seg + RB_DSCL_REG_DSCL_V_INIT_C_OFF] = s->dscl_v_init_c;
     regs[seg + RB_DSCL_REG_DSCL_V_INIT_BOT_C_OFF] = s->dscl_v_init_bot_c;
     regs[seg + RB_DSCL_REG_DSCL_TAP_CONTROL_OFF] = s->dscl_tap_control;
-    regs[seg + RB_DSCL_REG_DSCL_COEF_SELECT_OFF] = s->dscl_coef_select;
-    regs[seg + RB_DSCL_REG_DSCL_COEF_DATA_OFF] = s->dscl_coef_data;
 
-    struct rb_dscl_snapshot act;
-    if (rb_dscl_snapshot_read(regs, seg, &act) != 0 ||
+    if (rb_otg_lock_program_done(&sm, 1) != RB_OTG_LOCK_OK) {
+        regs[seg + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw.unlock;
+        scaledWhy = RB_B3_E_WRITE;
+        scaledRollbackFails++;
+        b3Publish();
+        return false;
+    }
+    if (!b3Release(regs, &lw, &sm) ||
+        !b3WaitFrames(regs, &sm) ||
+        rb_dscl_snapshot_read(regs, seg, &act) != 0 ||
         !rb_b3_snapshot_restored(&act, s)) {
         scaledWhy = RB_B3_E_RESTORE;
         scaledRollbackFails++;

@@ -19,6 +19,7 @@
 #include "rb_dscl.h"
 #include "rb_dscl_regs.h"
 #include "rb_hubp.h"
+#include "rb_otg_lock.h"
 #include "rb_timing.h"
 
 #define RB_B3_MAX_MODES       4u
@@ -67,7 +68,10 @@ enum rb_b3_err {
     RB_B3_E_RESTORE      = 9,
     RB_B3_E_SHAPE        = 10,
     RB_B3_E_MODE         = 11,
-    RB_B3_E_READ         = 12
+    RB_B3_E_READ         = 12,
+    RB_B3_E_LOCK_TIMEOUT = 16,
+    RB_B3_E_LOCK_STATE   = 17,
+    RB_B3_E_WRITE        = 18
 };
 
 /* RBFBSetTimingWhy / RBFBValidateWhy values beyond rb_b2_err's space. */
@@ -451,12 +455,12 @@ static inline unsigned rb_b3_coef_program(struct rb_b3_coef_write *out,
 
 /* Readback comparison of every B3-written register. SCL_MODE and
  * DSCL_CONTROL compare only the programmed fields; LB_NUM_PARTITIONS bits
- * are hardware-maintained in the live word and masked out. */
+ * are hardware-maintained in the live word and masked out. COEF_SELECT/DATA
+ * are transient coefficient-port registers, excluded from the comparison
+ * exactly as in the proven branch. */
 static inline int rb_b3_readback_ok(const struct rb_dscl_snapshot *r,
                                     const struct rb_dscl_words *w,
-                                    uint32_t expected_mode_word,
-                                    uint32_t expected_coef_sel,
-                                    uint32_t expected_coef_data)
+                                    uint32_t expected_mode_word)
 {
     const uint32_t mode_mask = RB_DSCL_SCL_MODE__DSCL_MODE_MASK |
                                RB_DSCL_SCL_MODE__COEF_SELECT_MASK;
@@ -484,9 +488,7 @@ static inline int rb_b3_readback_ok(const struct rb_dscl_snapshot *r,
         r->dscl_v_init_c != w->dscl_v_init_c ||
         r->dscl_v_init_bot_c != w->dscl_v_init_bot_c ||
         r->dscl_recout_start != w->dscl_recout_start ||
-        r->dscl_recout_size != w->dscl_recout_size ||
-        r->dscl_coef_select != expected_coef_sel ||
-        r->dscl_coef_data != expected_coef_data) {
+        r->dscl_recout_size != w->dscl_recout_size) {
         return 0;
     }
     if ((r->dscl_lb_memory_ctrl & lb_keep) !=
@@ -504,7 +506,9 @@ static inline int rb_b3_readback_ok(const struct rb_dscl_snapshot *r,
     return 1;
 }
 
-/* Rollback verification: every written register matches the snapshot. */
+/* Rollback verification: every written register matches the snapshot
+ * exactly. COEF_SELECT/DATA are transient ports and not part of the
+ * write/restore set, so they stay outside the comparison. */
 static inline int rb_b3_snapshot_restored(const struct rb_dscl_snapshot *r,
                                           const struct rb_dscl_snapshot *s)
 {
@@ -535,12 +539,8 @@ static inline int rb_b3_snapshot_restored(const struct rb_dscl_snapshot *r,
         r->dscl_v_init_bot_c != s->dscl_v_init_bot_c ||
         r->dscl_recout_start != s->dscl_recout_start ||
         r->dscl_recout_size != s->dscl_recout_size ||
-        r->dscl_coef_select != s->dscl_coef_select ||
-        r->dscl_coef_data != s->dscl_coef_data) {
-        return 0;
-    }
-    if ((r->dscl_lb_memory_ctrl & lb_keep) !=
-        (s->dscl_lb_memory_ctrl & lb_keep)) {
+        (r->dscl_lb_memory_ctrl & lb_keep) !=
+            (s->dscl_lb_memory_ctrl & lb_keep)) {
         return 0;
     }
     if ((r->dscl_scl_mode & mode_mask) !=

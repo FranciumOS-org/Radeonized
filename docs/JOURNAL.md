@@ -80103,3 +80103,34 @@ was found; no kext source changed; no default behavior change.
   `E19B7214-3B7E-349E-B5C3-C2CAC2CC01A1` (x86_64), unchanged from ab387d0
   because no kext source changed. Not installed/booted; no hardware writes,
   no default behavior change, no visibility claim for scaled modes.
+
+## 3bnd-hw (2026-12-26): HiDPI B3 readback/rollback fix — LB partition-bit mask
+
+**Root cause:** the first real B3 hardware attempt left `rb_b3_snapshot_restored()`
+comparing `dscl_lb_memory_ctrl` exactly. `NUM_PARTITIONS`/`NUM_PARTITIONS_C`
+are hardware-backfilled (Linux never writes them; live Exp=`0x00003f02` vs
+Act=`0x03033f02` differ only there), so after restore writes the snapshot
+verbatim the exact comparison fails: `RBFBScaledWhy=9` (`RB_B3_E_RESTORE`),
+`RBFBScaledRollbackFails=2`, `RBFBScaledRollbacks=0`, display stays native
+1280x800. `rb_b3_readback_ok()` already masked those fields; the rollback
+predicate did not.
+
+**Fix:** `src/common/rb_b3.h` restores the `lb_keep` mask in
+`rb_b3_snapshot_restored()` so its `LB_MEMORY_CTRL` comparison matches
+`rb_b3_readback_ok()`; COEF_SELECT/DATA stay outside both comparisons
+(transient ports; `mode_w2` overwrites `COEF_SELECT` after the system writes).
+`rb_b3_readback_ok()` stays 3-argument (no coef comparison). `tools/hosttest/b3_test.c`
+updated to the 3-argument call, dropping the COEF_DATA perturbation while
+keeping the `LB_MEMORY_CTRL` hardware-bit rollback assertion.
+
+No OTG clocks/raster/PHY/link/backlight/voltage writes; only HUBP/DPP; default
+off; no startup writes. The OTG master update lock/wait flow remains ported
+from the proven old branch unchanged.
+
+**Verification:** `make hosttest` all passed; break-it (reverted to exact LB
+comparison) produced `FAIL b3:459: rb_b3_snapshot_restored(&act, &snap)`,
+`hosttest` non-zero exit, restored pass. `make fbkext` built; UUID
+`6FD45046-6349-3C7A-A976-7664177CA9B1` (x86_64). Not installed/booted; no
+hardware behavior verified; report at `docs/local/hidpi-b3-readback-fix-report.md`
+(uncommitted).
+

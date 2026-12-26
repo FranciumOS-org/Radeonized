@@ -444,19 +444,11 @@ int b3_tests(void)
         act.dscl_recout_size = w.dscl_recout_size;
         act.dscl_lb_memory_ctrl = w.dscl_lb_memory_ctrl | 0x03030000u;
         act.dscl_scl_mode = w.dscl_scl_mode | 0x100u;
-        act.dscl_coef_select = 0x00010000u;
-        act.dscl_coef_data = 0x80008000u;
-        A(rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
-                            0x00010000u, 0x80008000u));
+        A(rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u));
         act.hubp_pitch ^= 1u;
-        A(!rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
-                             0x00010000u, 0x80008000u));
+        A(!rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u));
         act.hubp_pitch ^= 1u;
-        A(rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
-                            0x00010000u, 0x80008000u));
-        act.dscl_coef_data ^= 1u;
-        A(!rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
-                             0x00010000u, 0x80008000u));
+        A(rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u));
 
         A(rb_b3_snapshot_restored(&snap, &snap));
         act = snap;
