@@ -80134,3 +80134,32 @@ comparison) produced `FAIL b3:459: rb_b3_snapshot_restored(&act, &snap)`,
 hardware behavior verified; report at `docs/local/hidpi-b3-readback-fix-report.md`
 (uncommitted).
 
+
+## 3bnd-hx (2026-12-26): HiDPI B3 cursor clipping — backing to scanout coordinates
+
+**Root cause:** in a B3 scaled mode `getPixelInformation()` reports the slot's
+backing dimensions (`scaled_w` x `scaled_h`, e.g. 3200x2000) so IOGraphics
+passes cursor x/y in backing pixels. `setCursorState()` handed those straight
+to `rb_cursor_place(..., geoW, geoH, ...)`, which treats them as scanout pixels
+and refuses anything at or beyond 2560x1600. The hardware cursor plane is
+positioned in scanout pixels, so on 1600x1000 logical the cursor vanished past
+backing 2560x1600 = logical 1280x800 while clicks still worked.
+
+**Fix:** `rb_cursor_scan_coord(v, scan, backing)` in `src/common/rb_cursor.h`
+maps one coordinate (`v * scan / backing`, truncating toward zero so negative
+coordinates round like positive; identity for zero/equal dims).
+`RBAMDFramebuffer::setCursorState()` uses it when `scaledActive` (reading the
+active slot's `scaled_w/h`) before `rb_cursor_place()`, so both the screen
+bounds and `src_x` (the `CURSOR_DST_OFFSET` source) are scanout coordinates.
+Native/no-scaled paths are byte-identical; cursor image size/class and
+HUBP/DPP write paths are unchanged.
+
+**Tests:** `tools/hosttest/cursor_test.c` pins exact positive/negative scaling,
+0.8x (3200x2000 -> 2560x1600) and 1.125x (2880x1800 -> 2560x1600), edge and
+clamp boundaries, identity when unscaled, and scaled place results.
+
+**Verification:** `make hosttest` all passed; break-it (helper returned `v`)
+produced 7 `FAIL cursor:` lines and `hosttest: 7 FAILED`, restored pass.
+`make fbkext` built; UUID `9DF3CCD4-197F-3407-8C32-3778D43A8DC7` (x86_64).
+Not installed/booted; no hardware behavior verified; report at
+`docs/local/hidpi-b3-cursor-fix-report.md` (uncommitted).

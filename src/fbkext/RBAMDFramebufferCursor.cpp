@@ -144,8 +144,16 @@ IOReturn RBAMDFramebuffer::setCursorState(SInt32 x, SInt32 y, bool visible)
     curStates++;
     if (!curOn || !curImageOk) { curHwOff(); return kIOReturnUnsupported; }
 
+    /* 3bnd-hx: a B3 scaled mode makes IOGraphics report cursor coordinates in
+     * the slot's backing pixels; the plane itself sits in scanout pixels. */
+    int32_t scan_x = x, scan_y = y;
+    if (scaledActive && scaledActiveSlot < RB_B3_MAX_MODES) {
+        const struct rb_b3_slot *slot = &scaledSlots[scaledActiveSlot];
+        scan_x = rb_cursor_scan_coord(x, geoW, slot->scaled_w);
+        scan_y = rb_cursor_scan_coord(y, geoH, slot->scaled_h);
+    }
     const struct rb_cursor_pos p =
-        rb_cursor_place(x, y, curCls, curCls, geoW, geoH, visible ? 1 : 0);
+        rb_cursor_place(scan_x, scan_y, curCls, curCls, geoW, geoH, visible ? 1 : 0);
     if (!p.enable) { curHwOff(); return kIOReturnSuccess; }
 
     /* The chip forgets across a sleep; the image in video memory does not. */
