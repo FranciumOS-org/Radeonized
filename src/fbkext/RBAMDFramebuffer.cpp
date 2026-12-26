@@ -676,6 +676,7 @@ bool RBAMDFramebuffer::start(IOService *provider)
     scaledTimingArmed = false;
     scalerArmed = false;
     scalerPublished = false;
+    scaledWriteArmed = false;
     scalerMaxW = RB_B2_SCALER_MAX_W;
     scalerMaxH = RB_B2_SCALER_MAX_H;
     validateCalls = 0;
@@ -693,6 +694,12 @@ bool RBAMDFramebuffer::start(IOService *provider)
     {
         scaledTimingArmed = argOn("-rbgpufbscaledtiming");
         scalerArmed = argOn("-rbgpufbscaler");
+        /* B3: explicit opt-in write arm, never default-on. Rule 30: it
+         * differs from -rbgpufbscaledtiming at w/t and -rbgpufbscaler at
+         * w/r, and prefixes/extends neither. Its derived negative is not
+         * used because opt-in tokens have no default table entry. */
+        scaledWriteArmed = argOn("-rbgpufbscaledwrite") &&
+                           !argOn("-rbgpustock") && !argOn("-rbgpuoff");
     }
 
     /* #13 (3iss-d): rule 30 - -rbgpufbedid has no prefix neighbour in the
@@ -1121,6 +1128,7 @@ bool RBAMDFramebuffer::start(IOService *provider)
     hubpSetup();
     drrReset();       /* 2y5: before anything can publish it */
     modeReset();      /* 2y6: and before getDisplayModeCount can be asked */
+    b3Reset();        /* B3: scaled slots/counters, before enumeration */
     vblPeriodNs = kVBLPeriodNsSafe;
     vblRetunes = 0;
     otgTimingReset(); /* 2y4: before blSetup, which may not run at all */
@@ -1819,6 +1827,9 @@ void RBAMDFramebuffer::stop(IOService *provider)
     OSSafeReleaseNULL(nvram);
     OSSafeReleaseNULL(aperture);
     curTeardown();                 /* 3bnd-gj: before the map it writes through goes */
+    if (scaledActive) {
+        (void)b3RestoreNative();
+    }
     hubpTeardown();
     /* 2y6: both of these put OTG timing back and both need blSetup's BAR5
      * map, so they run BEFORE blTeardown() unmaps it. drrTeardown() cancels its
@@ -1877,7 +1888,8 @@ const char *RBAMDFramebuffer::getPixelFormats(void)
  * deliver. */
 IOItemCount RBAMDFramebuffer::getDisplayModeCount(void)
 {
-    return modeArmed ? (IOItemCount)modeCount : 1;
+    return (modeArmed ? (IOItemCount)modeCount : 1) +
+           (IOItemCount)scaledCount;
 }
 
 IOReturn RBAMDFramebuffer::getDisplayModes(IODisplayModeID *allDisplayModes)
@@ -1885,9 +1897,12 @@ IOReturn RBAMDFramebuffer::getDisplayModes(IODisplayModeID *allDisplayModes)
     if (!allDisplayModes) {
         return kIOReturnBadArgument;
     }
-    const IOItemCount n = getDisplayModeCount();
-    for (IOItemCount i = 0; i < n; i++) {
+    const IOItemCount base = modeArmed ? (IOItemCount)modeCount : 1;
+    for (IOItemCount i = 0; i < base; i++) {
         allDisplayModes[i] = kModeIDBase + (IODisplayModeID)i;
+    }
+    for (uint32_t i = 0; i < scaledCount && i < RB_B3_MAX_MODES; i++) {
+        allDisplayModes[base + i] = (IODisplayModeID)rb_b3_mode_id(i);
     }
     return kIOReturnSuccess;
 }
@@ -1896,7 +1911,7 @@ IOReturn RBAMDFramebuffer::getDisplayModes(IODisplayModeID *allDisplayModes)
  * cannot disagree about it. */
 bool RBAMDFramebuffer::modeKnown(IODisplayModeID id) const
 {
-    return modeIndexOf(id) >= 0;
+    return modeIndexOf(id) >= 0 || scaledIndexOf(id) >= 0;
 }
 
 IOReturn RBAMDFramebuffer::getInformationForDisplayMode(IODisplayModeID displayMode,
@@ -1904,6 +1919,22 @@ IOReturn RBAMDFramebuffer::getInformationForDisplayMode(IODisplayModeID displayM
 {
     if (!modeKnown(displayMode) || !info) {
         return kIOReturnBadArgument;
+    }
+    const int sidx = scaledIndexOf(displayMode);
+    if (sidx >= 0) {
+        const struct rb_b3_slot *slot = &scaledSlots[sidx];
+        bzero(info, sizeof(*info));
+        info->nominalWidth = slot->scaled_w;
+        info->nominalHeight = slot->scaled_h;
+        info->refreshRate = rb_b3_refresh1616(slot->v2);
+        info->maxDepthIndex = 0;
+        if (panelWmm && panelHmm) {
+            info->imageWidth = panelWmm;
+            info->imageHeight = panelHmm;
+        }
+        info->flags = rb_b3_mode_flags(hidpiArmed ? 1 : 0,
+                                       kDisplayModeValidForHiResFlag);
+        return kIOReturnSuccess;
     }
     bzero(info, sizeof(*info));
     info->nominalWidth  = geoW;
@@ -1949,6 +1980,24 @@ IOReturn RBAMDFramebuffer::getInformationForDisplayMode(IODisplayModeID displayM
 IOReturn RBAMDFramebuffer::getTimingInfoForDisplayMode(
     IODisplayModeID displayMode, IOTimingInformation *info)
 {
+    const int sidx = scaledIndexOf(displayMode);
+    if (sidx >= 0) {
+        const int why = rb_timing_fill(1, 1, 1, scaledSlots[sidx].v2, info,
+                                       info ? sizeof(*info) : (size_t)0,
+                                       (uint32_t)displayMode);
+        timingAsks++;
+        timingWhy = (uint32_t)why;
+        setProperty("RBFBTimingAsks", timingAsks, 64);
+        setProperty("RBFBTimingWhy", (uint64_t)timingWhy, 32);
+        if (why == RB_TIMING_OK) {
+            timingValid++;
+            setProperty("RBFBTimingValid", timingValid, 64);
+            return kIOReturnSuccess;
+        }
+        setProperty("RBFBTimingValid", timingValid, 64);
+        return (why == RB_TIMING_E_ARGS) ? kIOReturnBadArgument
+                                         : kIOReturnUnsupported;
+    }
     const int nativeMode = (displayMode == kModeIDFast) ? 1 : 0;
     const int why = rb_timing_fill(timingArmed ? 1 : 0, timingReady ? 1 : 0,
                                    nativeMode, timingV2, info,
@@ -1978,7 +2027,11 @@ IOReturn RBAMDFramebuffer::validateDetailedTiming(void *description,
 {
     int installDecision = 0;
     const uint8_t *v2 = NULL;
+    struct rb_b3_slot vslot;
+    uint32_t b3PlanOk = 0;
+    uint32_t b3SrcW = 0, b3SrcH = 0, b3DstW = 0, b3DstH = 0;
 
+    bzero(&vslot, sizeof(vslot));
     validateCalls++;
     if (description) {
         v2 = rb_b2_description_v2(description, (size_t)descripSize);
@@ -2004,13 +2057,55 @@ IOReturn RBAMDFramebuffer::validateDetailedTiming(void *description,
     validateWhy = rb_b2_validate_policy(
         scaledTimingArmed ? 1 : 0, timingReady ? 1 : 0, timingV2,
         description, (size_t)descripSize, &installDecision);
+    if (validateWhy == RB_B2_DRY_RUN && scaledWriteArmed) {
+        const uint32_t b3why = v2
+            ? rb_b3_slot_validate(timingV2, timingReady ? 1 : 0, 1, v2,
+                                  &vslot)
+            : RB_B3_E_SHAPE;
+        if (b3why == RB_B3_OK) {
+            b3PlanOk = 1;
+            b3SrcW = vslot.scaled_w;
+            b3SrcH = vslot.scaled_h;
+            b3DstW = vslot.plan.dst_w;
+            b3DstH = vslot.plan.dst_h;
+            validateWhy = rb_b3_validate_gate(1, 1);
+        } else if (b3why == RB_B3_E_PLAN) {
+            validateWhy = RB_B3_VALIDATE_E_PLAN;
+        } else {
+            validateWhy = RB_B3_VALIDATE_E_SHAPE;
+        }
+        if (validateWhy == RB_B2_OK &&
+            descripSize == (IOByteCount)RB_B2_DESC_FULL_SIZE &&
+            description) {
+            IOFBDisplayModeDescription *desc =
+                (IOFBDisplayModeDescription *)description;
+            IODisplayModeInformation *mi = &desc->info;
+            bzero(mi, sizeof(*mi));
+            mi->nominalWidth = vslot.scaled_w;
+            mi->nominalHeight = vslot.scaled_h;
+            mi->refreshRate = rb_b3_refresh1616(vslot.v2);
+            mi->maxDepthIndex = 0;
+            mi->flags = rb_b3_mode_flags(hidpiArmed ? 1 : 0,
+                                         kDisplayModeValidForHiResFlag);
+            if (panelWmm && panelHmm) {
+                mi->imageWidth = panelWmm;
+                mi->imageHeight = panelHmm;
+            }
+        }
+        installDecision = (validateWhy == RB_B2_OK) ? 1 : 0;
+    }
     if (validateWhy == RB_B2_DRY_RUN) {
         validateDryRuns++;
-    } else {
+    } else if (validateWhy != RB_B2_OK) {
         validateRefused++;
     }
 
     setProperty("RBFBValidateArmed", scaledTimingArmed);
+    setProperty("RBFBValidatePlanOk", (uint64_t)b3PlanOk, 32);
+    setProperty("RBFBValidatePlanSrcW", (uint64_t)b3SrcW, 32);
+    setProperty("RBFBValidatePlanSrcH", (uint64_t)b3SrcH, 32);
+    setProperty("RBFBValidatePlanDstW", (uint64_t)b3DstW, 32);
+    setProperty("RBFBValidatePlanDstH", (uint64_t)b3DstH, 32);
     setProperty("RBFBValidateCalls", validateCalls, 64);
     setProperty("RBFBValidateRefused", validateRefused, 64);
     setProperty("RBFBValidateDryRuns", validateDryRuns, 64);
@@ -2024,7 +2119,8 @@ IOReturn RBAMDFramebuffer::validateDetailedTiming(void *description,
     setProperty("RBFBValidateInsetV", (uint64_t)validateInsetV, 32);
     setProperty("RBFBValidateFlags", (uint64_t)validateFlags, 32);
     setProperty("RBFBValidateInstall", (uint64_t)(installDecision ? 1 : 0), 32);
-    return kIOReturnUnsupported;
+    return (validateWhy == RB_B2_OK) ? kIOReturnSuccess
+                                     : kIOReturnUnsupported;
 }
 
 UInt64 RBAMDFramebuffer::getPixelFormatsForDisplayMode(IODisplayModeID, IOIndex)
@@ -2041,8 +2137,17 @@ IOReturn RBAMDFramebuffer::getPixelInformation(IODisplayModeID displayMode, IOIn
     if (!modeKnown(displayMode) || depth != 0 || aperture_ != kIOFBSystemAperture || !info) {
         return kIOReturnBadArgument;
     }
+    const int sidx = scaledIndexOf(displayMode);
     bzero(info, sizeof(*info));
-    info->bytesPerRow      = geoRow;
+    if (sidx >= 0) {
+        info->bytesPerRow = scaledSlots[sidx].scaled_w * 4u;
+        info->activeWidth = scaledSlots[sidx].scaled_w;
+        info->activeHeight = scaledSlots[sidx].scaled_h;
+    } else {
+        info->bytesPerRow  = geoRow;
+        info->activeWidth  = geoW;
+        info->activeHeight = geoH;
+    }
     info->bitsPerPixel     = 32;
     info->pixelType        = kIORGBDirectPixels;
     info->componentCount   = 3;
@@ -2050,8 +2155,6 @@ IOReturn RBAMDFramebuffer::getPixelInformation(IODisplayModeID displayMode, IOIn
     info->componentMasks[0] = 0x00ff0000;
     info->componentMasks[1] = 0x0000ff00;
     info->componentMasks[2] = 0x000000ff;
-    info->activeWidth      = geoW;
-    info->activeHeight     = geoH;
     strlcpy(info->pixelFormat, IO32BitDirectPixels, sizeof(info->pixelFormat));
     return kIOReturnSuccess;
 }
@@ -2059,7 +2162,9 @@ IOReturn RBAMDFramebuffer::getPixelInformation(IODisplayModeID displayMode, IOIn
 IOReturn RBAMDFramebuffer::getCurrentDisplayMode(IODisplayModeID *displayMode, IOIndex *depth)
 {
     if (displayMode) {
-        *displayMode = modeArmed ? modeCur : kModeIDFast;
+        *displayMode = scaledActive
+            ? (IODisplayModeID)rb_b3_mode_id(scaledActiveSlot)
+            : (modeArmed ? modeCur : kModeIDFast);
     }
     if (depth) {
         *depth = 0;
@@ -2069,10 +2174,38 @@ IOReturn RBAMDFramebuffer::getCurrentDisplayMode(IODisplayModeID *displayMode, I
 
 IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex depth)
 {
-    if (depth != 0 || !modeKnown(displayMode)) {
+    const int sidx = scaledIndexOf(displayMode);
+    if (depth != 0 || (!modeKnown(displayMode))) {
         LOG("setDisplayMode(%d, %d) refused; depth 0 and modes %d..%d",
             displayMode, (int)depth, kModeIDBase,
             kModeIDBase + (modeArmed ? (int)modeCount : 1) - 1);
+        return kIOReturnUnsupported;
+    }
+
+    modeLastAsked = (uint32_t)displayMode;
+    if (sidx >= 0) {
+        if (!scaledWriteArmed) {
+            scaledWhy = RB_B3_E_NOT_ARMED;
+            b3Publish();
+            return kIOReturnUnsupported;
+        }
+        if (scaledActive && scaledActiveSlot == (uint32_t)sidx) {
+            modeApplies++;
+            return kIOReturnSuccess;
+        }
+        if (scaledActive && !b3RestoreNative()) {
+            return kIOReturnUnsupported;
+        }
+        if (!b3ApplySlot((unsigned)sidx)) {
+            LOG("setDisplayMode(%d) scaled apply refused why %u",
+                (int)displayMode, (unsigned)scaledWhy);
+            return kIOReturnUnsupported;
+        }
+        modeSwitches++;
+        return kIOReturnSuccess;
+    }
+
+    if (scaledActive && !b3RestoreNative()) {
         return kIOReturnUnsupported;
     }
 
@@ -2082,7 +2215,6 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
         return kIOReturnSuccess;
     }
 
-    modeLastAsked = (uint32_t)displayMode;
     if (displayMode == modeCur) {
         /* Not a no-op worth skipping silently: the compositor asks for the
          * current mode on wake and on every display reconfigure, and counting

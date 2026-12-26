@@ -79974,4 +79974,30 @@ HUBP viewport + DPP DSCL) are deliberately not implemented here.
 - B3 (setDetailedTimings success, HUBP viewport/pitch, DPP DSCL) remains
   intentionally unimplemented.
 
+## 3bnd-hr (2026-12-26): HiDPI Phase 3 (B3) — opt-in scaled mode path
+
+**B3 is opt-in (`-rbgpufbscaledwrite`) and default-off.** B1/B2 behavior with
+the token off is unchanged; no default mode list, ATY or panel state changes.
+
+- New pure headers `src/common/rb_dscl.h`, `rb_dscl_regs.h`, `rb_b3.h`:
+  DCN3.1.2 HUBP viewport/pitch + DPP DSCL scale plan/words, coefficient
+  program, readback/rollback predicates, preflight gate, and scaled slot
+  validation against the captured native V2. Offsets/masks are asserted
+  against the pinned Linux v6.6 DCN 3.1.2 headers in `tools/hosttest/b3_test.c`.
+- `src/fbkext/RBAMDFramebufferB3.cpp`: snapshot/apply/restore HUBP + DPP DSCL
+  registers, read-back verification, rollback counters and B3 diagnostics
+  (`RBFBScaledWriteArmed/Count/Active/Writes/WriteOk/Restores/Rollbacks/
+  RollbackFails/Why/Id0..3`, `RBFBSetTiming*`).
+- `RBAMDFramebuffer`: `setDetailedTimings()` override, scaled mode IDs
+  (`RB_B3_MODE_ID_BASE=200`), mode-list/getInformation/getPixelInformation/
+  getTimingInfoForDisplayMode integration, and validate success only when
+  `-rbgpufbscaledwrite` is armed, the plan is valid and the preflight gate
+  passes. Every failed validation/install leaves the existing table unchanged.
+- **Verification:** `make hosttest` all passed; break-it on the B3 armed check
+  produced `FAIL b3:177 rb_b3_slot_validate(...) == RB_B3_E_NOT_ARMED`, restored
+  pass. `make fbkext` built; UUID `81F5E73F-7CC1-3D98-AB38-1D2DFD9B0EE9`
+  (x86_64). Not booted on hardware; B3 requires a separate hardware test with
+  the opt-in write token and rollback observation.
+
+
 

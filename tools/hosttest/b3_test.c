@@ -1,0 +1,328 @@
+/* SPDX-License-Identifier: MIT */
+/* B3 pure-layer hosttest: offsets/masks against the pinned Linux v6.6
+ * headers, scaled plan/words, slot validation, coefficient program,
+ * readback/rollback predicates and preflight ordering. No hardware I/O. */
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "dcn_3_1_2_offset.h"
+#include "dcn_3_1_2_sh_mask.h"
+#include "rb_b3.h"
+
+static int fails;
+#define A(c) do { if (!(c)) { printf("FAIL b3:%d: %s\n", __LINE__, #c); fails++; } } while (0)
+
+_Static_assert(RB_DSCL_REG_SEG == 2u, "base idx");
+_Static_assert(RB_DSCL_REG_HUBP_PITCH_OFF == regHUBPREQ0_DCSURF_SURFACE_PITCH, "pitch");
+_Static_assert(RB_DSCL_REG_HUBP_VP_START_OFF == regHUBP0_DCSURF_PRI_VIEWPORT_START, "vp start");
+_Static_assert(RB_DSCL_REG_HUBP_VP_DIM_OFF == regHUBP0_DCSURF_PRI_VIEWPORT_DIMENSION, "vp dim");
+_Static_assert(RB_DSCL_REG_HUBP_VP_START_C_OFF == regHUBP0_DCSURF_PRI_VIEWPORT_START_C, "vp start c");
+_Static_assert(RB_DSCL_REG_HUBP_VP_DIM_C_OFF == regHUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_C, "vp dim c");
+_Static_assert(RB_DSCL_REG_DPP_MPC_SIZE_OFF == regDSCL0_MPC_SIZE, "mpc size");
+_Static_assert(RB_DSCL_REG_DSCL_SCL_MODE_OFF == regDSCL0_SCL_MODE, "scl mode");
+_Static_assert(RB_DSCL_REG_DSCL_TAP_CONTROL_OFF == regDSCL0_SCL_TAP_CONTROL, "tap control");
+_Static_assert(RB_DSCL_REG_DSCL_CONTROL_OFF == regDSCL0_DSCL_CONTROL, "control");
+_Static_assert(RB_DSCL_REG_DSCL_H_RATIO_OFF == regDSCL0_SCL_HORZ_FILTER_SCALE_RATIO, "h ratio");
+_Static_assert(RB_DSCL_REG_DSCL_H_INIT_OFF == regDSCL0_SCL_HORZ_FILTER_INIT, "h init");
+_Static_assert(RB_DSCL_REG_DSCL_H_RATIO_C_OFF == regDSCL0_SCL_HORZ_FILTER_SCALE_RATIO_C, "h ratio c");
+_Static_assert(RB_DSCL_REG_DSCL_H_INIT_C_OFF == regDSCL0_SCL_HORZ_FILTER_INIT_C, "h init c");
+_Static_assert(RB_DSCL_REG_DSCL_V_RATIO_OFF == regDSCL0_SCL_VERT_FILTER_SCALE_RATIO, "v ratio");
+_Static_assert(RB_DSCL_REG_DSCL_V_INIT_OFF == regDSCL0_SCL_VERT_FILTER_INIT, "v init");
+_Static_assert(RB_DSCL_REG_DSCL_V_INIT_BOT_OFF == regDSCL0_SCL_VERT_FILTER_INIT_BOT, "v init bot");
+_Static_assert(RB_DSCL_REG_DSCL_V_RATIO_C_OFF == regDSCL0_SCL_VERT_FILTER_SCALE_RATIO_C, "v ratio c");
+_Static_assert(RB_DSCL_REG_DSCL_V_INIT_C_OFF == regDSCL0_SCL_VERT_FILTER_INIT_C, "v init c");
+_Static_assert(RB_DSCL_REG_DSCL_V_INIT_BOT_C_OFF == regDSCL0_SCL_VERT_FILTER_INIT_BOT_C, "v init bot c");
+_Static_assert(RB_DSCL_REG_DSCL_COEF_SELECT_OFF == regDSCL0_SCL_COEF_RAM_TAP_SELECT, "coef sel");
+_Static_assert(RB_DSCL_REG_DSCL_COEF_DATA_OFF == regDSCL0_SCL_COEF_RAM_TAP_DATA, "coef data");
+_Static_assert(RB_DSCL_REG_DSCL_RECOUT_START_OFF == regDSCL0_RECOUT_START, "recout start");
+_Static_assert(RB_DSCL_REG_DSCL_RECOUT_SIZE_OFF == regDSCL0_RECOUT_SIZE, "recout size");
+_Static_assert(RB_DSCL_REG_DSCL_LB_MEMORY_CTRL_OFF == regDSCL0_LB_MEMORY_CTRL, "lb ctrl");
+
+_Static_assert(RB_DSCL_HUBP_PITCH__PITCH_MASK == HUBPREQ0_DCSURF_SURFACE_PITCH__PITCH_MASK, "pitch mask");
+_Static_assert(RB_DSCL_HUBP_VP__X_SHIFT == HUBP0_DCSURF_PRI_VIEWPORT_START__PRI_VIEWPORT_X_START__SHIFT, "vp x sh");
+_Static_assert(RB_DSCL_HUBP_VP__X_MASK == HUBP0_DCSURF_PRI_VIEWPORT_START__PRI_VIEWPORT_X_START_MASK, "vp x mask");
+_Static_assert(RB_DSCL_HUBP_VP__Y_SHIFT == HUBP0_DCSURF_PRI_VIEWPORT_START__PRI_VIEWPORT_Y_START__SHIFT, "vp y sh");
+_Static_assert(RB_DSCL_HUBP_VP__Y_MASK == HUBP0_DCSURF_PRI_VIEWPORT_START__PRI_VIEWPORT_Y_START_MASK, "vp y mask");
+_Static_assert(RB_DSCL_HUBP_VP__W_SHIFT == HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_WIDTH__SHIFT, "vp w sh");
+_Static_assert(RB_DSCL_HUBP_VP__W_MASK == HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_WIDTH_MASK, "vp w mask");
+_Static_assert(RB_DSCL_HUBP_VP__H_SHIFT == HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_HEIGHT__SHIFT, "vp h sh");
+_Static_assert(RB_DSCL_HUBP_VP__H_MASK == HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_HEIGHT_MASK, "vp h mask");
+_Static_assert(RB_DSCL_MPC_SIZE__W_SHIFT == DSCL0_MPC_SIZE__MPC_WIDTH__SHIFT, "mpc w sh");
+_Static_assert(RB_DSCL_MPC_SIZE__W_MASK == DSCL0_MPC_SIZE__MPC_WIDTH_MASK, "mpc w mask");
+_Static_assert(RB_DSCL_MPC_SIZE__H_SHIFT == DSCL0_MPC_SIZE__MPC_HEIGHT__SHIFT, "mpc h sh");
+_Static_assert(RB_DSCL_MPC_SIZE__H_MASK == DSCL0_MPC_SIZE__MPC_HEIGHT_MASK, "mpc h mask");
+_Static_assert(RB_DSCL_SCL_MODE__DSCL_MODE_SHIFT == DSCL0_SCL_MODE__DSCL_MODE__SHIFT, "mode sh");
+_Static_assert(RB_DSCL_SCL_MODE__DSCL_MODE_MASK == DSCL0_SCL_MODE__DSCL_MODE_MASK, "mode mask");
+_Static_assert(RB_DSCL_SCL_MODE__COEF_SELECT_SHIFT == DSCL0_SCL_MODE__SCL_COEF_RAM_SELECT__SHIFT, "sel sh");
+_Static_assert(RB_DSCL_SCL_MODE__COEF_SELECT_MASK == DSCL0_SCL_MODE__SCL_COEF_RAM_SELECT_MASK, "sel mask");
+_Static_assert(RB_DSCL_SCL_MODE__COEF_CURRENT_SHIFT == DSCL0_SCL_MODE__SCL_COEF_RAM_SELECT_CURRENT__SHIFT, "cur sh");
+_Static_assert(RB_DSCL_SCL_MODE__COEF_CURRENT_MASK == DSCL0_SCL_MODE__SCL_COEF_RAM_SELECT_CURRENT_MASK, "cur mask");
+_Static_assert(RB_DSCL_TAP__V_SHIFT == DSCL0_SCL_TAP_CONTROL__SCL_V_NUM_TAPS__SHIFT, "tap v sh");
+_Static_assert(RB_DSCL_TAP__V_MASK == DSCL0_SCL_TAP_CONTROL__SCL_V_NUM_TAPS_MASK, "tap v mask");
+_Static_assert(RB_DSCL_TAP__H_SHIFT == DSCL0_SCL_TAP_CONTROL__SCL_H_NUM_TAPS__SHIFT, "tap h sh");
+_Static_assert(RB_DSCL_TAP__H_MASK == DSCL0_SCL_TAP_CONTROL__SCL_H_NUM_TAPS_MASK, "tap h mask");
+_Static_assert(RB_DSCL_TAP__V_C_SHIFT == DSCL0_SCL_TAP_CONTROL__SCL_V_NUM_TAPS_C__SHIFT, "tap vc sh");
+_Static_assert(RB_DSCL_TAP__V_C_MASK == DSCL0_SCL_TAP_CONTROL__SCL_V_NUM_TAPS_C_MASK, "tap vc mask");
+_Static_assert(RB_DSCL_TAP__H_C_SHIFT == DSCL0_SCL_TAP_CONTROL__SCL_H_NUM_TAPS_C__SHIFT, "tap hc sh");
+_Static_assert(RB_DSCL_TAP__H_C_MASK == DSCL0_SCL_TAP_CONTROL__SCL_H_NUM_TAPS_C_MASK, "tap hc mask");
+_Static_assert(RB_DSCL_CONTROL__BOUNDARY_SHIFT == DSCL0_DSCL_CONTROL__SCL_BOUNDARY_MODE__SHIFT, "ctl sh");
+_Static_assert(RB_DSCL_CONTROL__BOUNDARY_MASK == DSCL0_DSCL_CONTROL__SCL_BOUNDARY_MODE_MASK, "ctl mask");
+_Static_assert(RB_DSCL_RATIO__RATIO_MASK == DSCL0_SCL_HORZ_FILTER_SCALE_RATIO__SCL_H_SCALE_RATIO_MASK, "ratio mask");
+_Static_assert(RB_DSCL_INIT__FRAC_MASK == DSCL0_SCL_HORZ_FILTER_INIT__SCL_H_INIT_FRAC_MASK, "init frac");
+_Static_assert(RB_DSCL_INIT__INT_SHIFT == DSCL0_SCL_HORZ_FILTER_INIT__SCL_H_INIT_INT__SHIFT, "init int sh");
+_Static_assert(RB_DSCL_INIT__INT_MASK == DSCL0_SCL_HORZ_FILTER_INIT__SCL_H_INIT_INT_MASK, "init int mask");
+_Static_assert(RB_DSCL_COEF_SEL__PAIR_MASK == DSCL0_SCL_COEF_RAM_TAP_SELECT__SCL_COEF_RAM_TAP_PAIR_IDX_MASK, "pair mask");
+_Static_assert(RB_DSCL_COEF_SEL__PHASE_SHIFT == DSCL0_SCL_COEF_RAM_TAP_SELECT__SCL_COEF_RAM_PHASE__SHIFT, "phase sh");
+_Static_assert(RB_DSCL_COEF_SEL__PHASE_MASK == DSCL0_SCL_COEF_RAM_TAP_SELECT__SCL_COEF_RAM_PHASE_MASK, "phase mask");
+_Static_assert(RB_DSCL_COEF_SEL__TYPE_SHIFT == DSCL0_SCL_COEF_RAM_TAP_SELECT__SCL_COEF_RAM_FILTER_TYPE__SHIFT, "type sh");
+_Static_assert(RB_DSCL_COEF_SEL__TYPE_MASK == DSCL0_SCL_COEF_RAM_TAP_SELECT__SCL_COEF_RAM_FILTER_TYPE_MASK, "type mask");
+_Static_assert(RB_DSCL_COEF_DATA__EVEN_MASK == DSCL0_SCL_COEF_RAM_TAP_DATA__SCL_COEF_RAM_EVEN_TAP_COEF_MASK, "even mask");
+_Static_assert(RB_DSCL_COEF_DATA__EVEN_EN_MASK == DSCL0_SCL_COEF_RAM_TAP_DATA__SCL_COEF_RAM_EVEN_TAP_COEF_EN_MASK, "even en mask");
+_Static_assert(RB_DSCL_COEF_DATA__ODD_MASK == DSCL0_SCL_COEF_RAM_TAP_DATA__SCL_COEF_RAM_ODD_TAP_COEF_MASK, "odd mask");
+_Static_assert(RB_DSCL_COEF_DATA__ODD_EN_MASK == DSCL0_SCL_COEF_RAM_TAP_DATA__SCL_COEF_RAM_ODD_TAP_COEF_EN_MASK, "odd en mask");
+_Static_assert(RB_DSCL_RECOUT_START__X_MASK == DSCL0_RECOUT_START__RECOUT_START_X_MASK, "recout x");
+_Static_assert(RB_DSCL_RECOUT_START__Y_SHIFT == DSCL0_RECOUT_START__RECOUT_START_Y__SHIFT, "recout y sh");
+_Static_assert(RB_DSCL_RECOUT_SIZE__W_MASK == DSCL0_RECOUT_SIZE__RECOUT_WIDTH_MASK, "recout w");
+_Static_assert(RB_DSCL_RECOUT_SIZE__H_MASK == DSCL0_RECOUT_SIZE__RECOUT_HEIGHT_MASK, "recout h");
+_Static_assert(RB_DSCL_LB__MEMORY_CONFIG_MASK == DSCL0_LB_MEMORY_CTRL__MEMORY_CONFIG_MASK, "lb cfg mask");
+_Static_assert(RB_DSCL_LB__MAX_PARTITIONS_SHIFT == DSCL0_LB_MEMORY_CTRL__LB_MAX_PARTITIONS__SHIFT, "lb max sh");
+_Static_assert(RB_DSCL_LB__MAX_PARTITIONS_MASK == DSCL0_LB_MEMORY_CTRL__LB_MAX_PARTITIONS_MASK, "lb max mask");
+_Static_assert(RB_DSCL_LB__NUM_PARTITIONS_MASK == DSCL0_LB_MEMORY_CTRL__LB_NUM_PARTITIONS_MASK, "lb num mask");
+_Static_assert(RB_DSCL_LB__NUM_PARTITIONS_C_MASK == DSCL0_LB_MEMORY_CTRL__LB_NUM_PARTITIONS_C_MASK, "lb num c mask");
+
+static void make_v2(uint8_t *v2)
+{
+    memset(v2, 0, RB_V2_SIZE);
+    rb_timing_put32(v2 + RB_V2_HACTIVE, 2560);
+    rb_timing_put32(v2 + RB_V2_VACTIVE, 1600);
+    rb_timing_put32(v2 + RB_V2_HBLANKING, 160);
+    rb_timing_put32(v2 + RB_V2_VBLANKING, 40);
+    rb_otg_put64(v2 + RB_V2_PIXELCLOCK, 537381110ull);
+}
+
+int timing_tests(void);
+int b3_tests(void);
+
+int b3_tests(void)
+{
+    struct rb_dscl_plan p, pbad;
+    struct rb_dscl_words w;
+    uint8_t native[RB_V2_SIZE];
+
+    fails = 0;
+    make_v2(native);
+    memset(&p, 0, sizeof(p));
+
+    A(rb_dscl_plan_build(2880, 1800, 2560, 1600, &p) == RB_DSCL_OK);
+    A(p.h_ratio_q19 == 0x90000u && p.v_ratio_q19 == 0x90000u);
+    A(p.h_init_q19 == 1605632u && p.v_init_q19 == 1343488u);
+    A(p.h_taps == 4u && p.v_taps == 3u);
+    A(p.lb_config == RB_DSCL_LB_2);
+    A(rb_dscl_plan_check(&p) == RB_DSCL_OK);
+    A(rb_dscl_words_build(&p, &w) == RB_DSCL_OK);
+    A(w.hubp_pitch == 0x0b3fu);
+    A(w.hubp_vp_start == 0u);
+    A(w.hubp_vp_dim == 0x07080b40u);
+    A(w.dpp_mpc_size == 0x06400a00u);
+    A(w.dscl_scl_mode == 1u);
+    A(w.dscl_tap_control == 0x3232u);
+    A(w.dscl_control == 0u);
+    A(w.dscl_h_ratio == 0x01200000u && w.dscl_v_ratio == 0x01200000u);
+    A(w.dscl_h_init == 0x03100000u && w.dscl_v_init == 0x02900000u);
+    A(w.dscl_v_init_bot == 0x03b00000u);
+    A(w.dscl_recout_start == 0u && w.dscl_recout_size == 0x06400a00u);
+    A(w.dscl_lb_memory_ctrl == 0x00003f02u);
+    A(w.dscl_h_ratio_c == w.dscl_h_ratio && w.dscl_v_init_bot_c == w.dscl_v_init_bot);
+    A(w.hubp_vp_dim_c == w.hubp_vp_dim && w.hubp_vp_start_c == w.hubp_vp_start);
+
+    /* Out-of-table and invalid dimensions leave *out untouched. */
+    memset(&pbad, 0x5a, sizeof(pbad));
+    A(rb_dscl_plan_build(3840, 2400, 2560, 1600, &pbad) == RB_DSCL_E_TABLE);
+    A(pbad.src_w == 0x5a5a5a5au);
+    A(rb_dscl_plan_build(2560, 1600, 2880, 1800, &pbad) == RB_DSCL_E_RATIO);
+    A(rb_dscl_plan_build(0, 1800, 2560, 1600, &pbad) == RB_DSCL_E_ARGS);
+    A(rb_dscl_plan_build(6000, 4000, 2560, 1600, &pbad) == RB_DSCL_E_RANGE);
+    A(rb_dscl_plan_build(2880, 1800, 2560, 1600, NULL) == RB_DSCL_E_ARGS);
+
+    /* A hand-altered plan is refused. */
+    {
+        struct rb_dscl_plan bad = p;
+        bad.h_ratio_q19 = 0x71c71u;
+        A(rb_dscl_plan_check(&bad) != RB_DSCL_OK);
+        A(rb_dscl_words_build(&bad, &w) != RB_DSCL_OK);
+        bad = p;
+        bad.lb_config = RB_DSCL_LB_0;
+        A(rb_dscl_plan_check(&bad) != RB_DSCL_OK);
+    }
+
+    /* Slot validation: valid scaled entry accepted; partial failures leave
+     * the slot untouched and use distinct codes. */
+    {
+        uint8_t cand[RB_V2_SIZE];
+        struct rb_b3_slot slot, before;
+        memcpy(cand, native, sizeof(cand));
+        rb_timing_put32(cand + RB_V2_HSCALED, 2880);
+        rb_timing_put32(cand + RB_V2_VSCALED, 1800);
+        memset(&slot, 0, sizeof(slot));
+        A(rb_b3_slot_validate(native, 1, 1, cand, &slot) == RB_B3_OK);
+        A(slot.scaled_w == 2880 && slot.scaled_h == 1800);
+        A(slot.plan.h_taps == 4 && slot.plan.v_taps == 3);
+        A(rb_b3_slot_plan_ok(&slot, 2560, 1600));
+        A(!rb_b3_slot_plan_ok(&slot, 2561, 1600));
+
+        memset(&before, 0x33, sizeof(before));
+        slot = before;
+        A(rb_b3_slot_validate(native, 1, 0, cand, &slot) == RB_B3_E_NOT_ARMED);
+        A(memcmp(&slot, &before, sizeof(slot)) == 0);
+
+        uint8_t bad[RB_V2_SIZE];
+        memcpy(bad, cand, sizeof(bad));
+        rb_timing_put32(bad + RB_V2_HACTIVE, 2561);
+        A(rb_b3_slot_validate(native, 1, 1, bad, &slot) == RB_B3_E_SHAPE);
+        A(memcmp(&slot, &before, sizeof(slot)) == 0);
+
+        memcpy(bad, cand, sizeof(bad));
+        rb_timing_put32(bad + RB_V2_HSCALED_INSET, 1);
+        A(rb_b3_slot_validate(native, 1, 1, bad, &slot) == RB_B3_E_SHAPE);
+
+        memcpy(bad, cand, sizeof(bad));
+        rb_timing_put32(bad + RB_V2_HSCALED, 3840);
+        rb_timing_put32(bad + RB_V2_VSCALED, 2400);
+        A(rb_b3_slot_validate(native, 1, 1, bad, &slot) == RB_B3_E_PLAN);
+        A(rb_b3_slot_validate(native, 0, 1, cand, &slot) == RB_B3_E_SHAPE);
+        A(rb_b3_slot_validate(native, 1, 1, NULL, &slot) == RB_B3_E_SHAPE);
+    }
+
+    /* Mode flags and refresh. */
+    A(rb_b3_mode_flags(0, 0x00800000u) == 0x203u);
+    A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800203u);
+    A(rb_b3_refresh1616(native) ==
+      (uint32_t)((537381110ull << 16) / ((uint64_t)(2560 + 160) * (1600 + 40))));
+    A(rb_b3_refresh1616(NULL) == 0);
+    A(rb_b3_mode_id(0) == 200 && rb_b3_mode_id(3) == 203);
+
+    /* Coefficient program: 264 writes, V/H/Vc/Hc order, 3-tap odd disabled. */
+    {
+        static struct rb_b3_coef_write cw[RB_B3_COEF_WRITES];
+        A(rb_b3_coef_program(cw, 10) == 0);
+        A(rb_b3_coef_program(cw, RB_B3_COEF_WRITES) == 264);
+        A((cw[0].select >> 16) == 0u && ((cw[0].select >> 8) & 0x3f) == 0u);
+        A((cw[0].data & 0x3fff) == 0x0804u);
+        A((cw[1].select >> 16) == 0u && ((cw[1].data >> 15) & 1) == 1);
+        A((cw[1].data & 0x80000000u) == 0u); /* 3-tap pair1 odd disabled */
+        A((cw[1].data & 0x8000u) != 0u);     /* pair1 even enabled */
+        A((cw[66].select >> 16) == 1u);  /* HORZ after 66 V writes */
+        A((cw[132].select >> 16) == 2u);
+        A((cw[198].select >> 16) == 3u);
+    }
+
+    /* SCL_MODE banking words. */
+    {
+        uint32_t w1 = 0, w2 = 0;
+        const uint32_t snap = 0x00001000u | 0x00000100u | 0x00000002u; /* current 1, select 1 */
+        rb_b3_scl_mode_words(snap, rb_b3_current_bank(snap), &w1, &w2);
+        A((w1 & 0x7u) == 1u);
+        A((w1 & 0x100u) != 0u);
+        A((w2 & 0x100u) == 0u);
+        A((w1 & 0x1000u) == (snap & 0x1000u));
+        A((w2 & 0x1000u) == (snap & 0x1000u));
+    }
+
+    /* Snapshot read and readback / restore predicates. */
+    {
+        uint32_t regs[0x34c0u + 0x0e00u];
+        struct rb_dscl_snapshot snap, act;
+        memset(regs, 0, sizeof(regs));
+        regs[RB_DSCL_REG_SEG + RB_DSCL_REG_HUBP_PITCH_OFF] = 0x9ffu;
+        regs[RB_DSCL_REG_SEG + RB_DSCL_REG_DSCL_SCL_MODE_OFF] = 0x00001002u;
+        A(rb_dscl_snapshot_read(regs, RB_DSCL_REG_SEG, &snap) == 0);
+        A(snap.hubp_pitch == 0x9ffu && snap.dscl_scl_mode == 0x00001002u);
+        A(rb_dscl_snapshot_read(NULL, RB_DSCL_REG_SEG, &snap) != 0);
+        A(rb_dscl_snapshot_read(regs, RB_DSCL_REG_SEG, NULL) != 0);
+
+        /* Fill actual from target words and verify readback. */
+        memset(&act, 0, sizeof(act));
+        act.hubp_pitch = w.hubp_pitch;
+        act.hubp_vp_start = w.hubp_vp_start;
+        act.hubp_vp_dim = w.hubp_vp_dim;
+        act.hubp_vp_start_c = w.hubp_vp_start_c;
+        act.hubp_vp_dim_c = w.hubp_vp_dim_c;
+        act.dpp_mpc_size = w.dpp_mpc_size;
+        act.dscl_tap_control = w.dscl_tap_control;
+        act.dscl_control = w.dscl_control;
+        act.dscl_h_ratio = w.dscl_h_ratio;
+        act.dscl_h_init = w.dscl_h_init;
+        act.dscl_v_ratio = w.dscl_v_ratio;
+        act.dscl_v_init = w.dscl_v_init;
+        act.dscl_v_init_bot = w.dscl_v_init_bot;
+        act.dscl_h_ratio_c = w.dscl_h_ratio_c;
+        act.dscl_h_init_c = w.dscl_h_init_c;
+        act.dscl_v_ratio_c = w.dscl_v_ratio_c;
+        act.dscl_v_init_c = w.dscl_v_init_c;
+        act.dscl_v_init_bot_c = w.dscl_v_init_bot_c;
+        act.dscl_recout_start = w.dscl_recout_start;
+        act.dscl_recout_size = w.dscl_recout_size;
+        act.dscl_lb_memory_ctrl = w.dscl_lb_memory_ctrl | 0x03030000u;
+        act.dscl_scl_mode = w.dscl_scl_mode | 0x100u;
+        act.dscl_coef_select = 0x00010000u;
+        act.dscl_coef_data = 0x80008000u;
+        A(rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
+                            0x00010000u, 0x80008000u));
+        act.hubp_pitch ^= 1u;
+        A(!rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
+                             0x00010000u, 0x80008000u));
+        act.hubp_pitch ^= 1u;
+        A(rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
+                            0x00010000u, 0x80008000u));
+        act.dscl_coef_data ^= 1u;
+        A(!rb_b3_readback_ok(&act, &w, w.dscl_scl_mode | 0x100u,
+                             0x00010000u, 0x80008000u));
+
+        A(rb_b3_snapshot_restored(&snap, &snap));
+        act = snap;
+        act.hubp_vp_dim ^= 1u;
+        A(!rb_b3_snapshot_restored(&act, &snap));
+        act = snap;
+        act.dscl_lb_memory_ctrl |= 0x03030000u; /* hardware partition bits */
+        A(rb_b3_snapshot_restored(&act, &snap));
+    }
+
+    /* Preflight: each missing term has its own code. */
+    {
+        struct rb_b3_preflight q;
+        const struct rb_b3_preflight good = {
+            1, 1, 1, 1, 1, 1, 1, 1
+        };
+        q = good;
+        A(rb_b3_preflight_why(&q) == RB_B3_OK);
+        q = good; q.write_armed = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_NOT_ARMED);
+        q = good; q.timing_ready = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_NO_TIMING);
+        q = good; q.at_native = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_NOT_NATIVE);
+        q = good; q.slot_valid = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_MODE);
+        q = good; q.plan_ok = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_PLAN);
+        q = good; q.bar_ready = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_NO_BAR);
+        q = good; q.snapshot_ok = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_SNAPSHOT);
+        q = good; q.flip_safe = 0;
+        A(rb_b3_preflight_why(&q) == RB_B3_E_UNSAFE_FLIP);
+        A(rb_b3_preflight_why(NULL) == RB_B3_E_READ);
+    }
+
+    /* Flip safety and validate gate. */
+    A(rb_b3_flip_safe(0x04100000u, 0x40u));
+    A(!rb_b3_flip_safe(0x04100002u, 0x40u));
+    A(!rb_b3_flip_safe(0x04100000u, 0x440u));
+    A(rb_b3_validate_gate(0, 1) == RB_B2_DRY_RUN);
+    A(rb_b3_validate_gate(1, 0) == RB_B3_VALIDATE_E_PLAN);
+    A(rb_b3_validate_gate(1, 1) == RB_B2_OK);
+
+    return fails;
+}

@@ -60,6 +60,7 @@ extern "C" {
 #include "rb_frametime.h"
 #include "rb_gpuname.h"
 #include "rb_ddc.h"
+#include "rb_b3.h"
 }
 
 #include <IOKit/graphics/IOFramebuffer.h>
@@ -129,6 +130,7 @@ public:
      * publish the OS's requested scaled fields and refusal code. */
     IOReturn validateDetailedTiming(void *description,
                                     IOByteCount descripSize) APPLE_KEXT_OVERRIDE;
+    IOReturn setDetailedTimings(OSArray *array) APPLE_KEXT_OVERRIDE;
     UInt64 getPixelFormatsForDisplayMode(IODisplayModeID displayMode,
                                          IOIndex depth) APPLE_KEXT_OVERRIDE;
     IOReturn getPixelInformation(IODisplayModeID displayMode, IOIndex depth,
@@ -1255,6 +1257,28 @@ private:
     uint32_t           validateInsetV;
     uint32_t           validateFlags;
 
+    /* B3 (Phase 3): opt-in scaled tier. -rbgpufbscaledwrite is default off
+     * and gates setDetailedTimings/validate success and every HUBP/DPP
+     * write. The mode table additions exist only after an accepted array. */
+    bool               scaledWriteArmed;
+    uint32_t           scaledCount;
+    uint32_t           scaledActiveSlot;
+    bool               scaledActive;
+    struct rb_b3_slot  scaledSlots[RB_B3_MAX_MODES];
+    struct rb_dscl_snapshot scaledSnap;
+    bool               scaledSnapValid;
+    uint64_t           setTimingCalls;
+    uint64_t           setTimingModes;
+    uint32_t           setTimingWhy;
+    uint32_t           setTimingBaseRet;
+    uint64_t           scaledWriteCalls;
+    uint64_t           scaledWriteOk;
+    uint64_t           scaledReadbackOk;
+    uint64_t           scaledRestores;
+    uint64_t           scaledRollbacks;
+    uint64_t           scaledRollbackFails;
+    uint32_t           scaledWhy;
+
     bool               modeArmed;
     uint32_t           modeRefuse;
     IODisplayModeID    modeCur;
@@ -1571,6 +1595,11 @@ private:
     bool modeApply(IODisplayModeID want);
     UInt32 modeRate1616(IODisplayModeID id) const;
     int modeIndexOf(IODisplayModeID id) const;
+    int scaledIndexOf(IODisplayModeID id) const;
+    void b3Reset(void);
+    bool b3ApplySlot(unsigned index);
+    bool b3RestoreNative(void);
+    void b3Publish(void);
     void vblRetune(uint64_t periodNs);
     bool blParamsSetup(void);
     void blParamsTeardown(void);
