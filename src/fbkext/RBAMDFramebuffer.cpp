@@ -1929,15 +1929,15 @@ IOReturn RBAMDFramebuffer::getInformationForDisplayMode(IODisplayModeID displayM
     if (sidx >= 0) {
         const struct rb_b3_slot *slot = &scaledSlots[sidx];
         bzero(info, sizeof(*info));
-        info->nominalWidth = slot->scaled_w / 2u;
-        info->nominalHeight = slot->scaled_h / 2u;
+        info->nominalWidth = slot->scaled_w;
+        info->nominalHeight = slot->scaled_h;
         info->refreshRate = rb_b3_refresh1616(slot->v2);
         info->maxDepthIndex = 0;
         if (panelWmm && panelHmm) {
             info->imageWidth = panelWmm;
             info->imageHeight = panelHmm;
         }
-        info->flags = rb_b3_mode_flags(1,
+        info->flags = rb_b3_mode_flags(hidpiArmed ? 1 : 0,
                                        kDisplayModeValidForHiResFlag);
         return kIOReturnSuccess;
     }
@@ -2086,11 +2086,11 @@ IOReturn RBAMDFramebuffer::validateDetailedTiming(void *description,
                 (IOFBDisplayModeDescription *)description;
             IODisplayModeInformation *mi = &desc->info;
             bzero(mi, sizeof(*mi));
-            mi->nominalWidth = vslot.scaled_w / 2u;
-            mi->nominalHeight = vslot.scaled_h / 2u;
+            mi->nominalWidth = vslot.scaled_w;
+            mi->nominalHeight = vslot.scaled_h;
             mi->refreshRate = rb_b3_refresh1616(vslot.v2);
             mi->maxDepthIndex = 0;
-            mi->flags = rb_b3_mode_flags(1,
+            mi->flags = rb_b3_mode_flags(hidpiArmed ? 1 : 0,
                                          kDisplayModeValidForHiResFlag);
             if (panelWmm && panelHmm) {
                 mi->imageWidth = panelWmm;
