@@ -79995,9 +79995,15 @@ the token off is unchanged; no default mode list, ATY or panel state changes.
   passes. Every failed validation/install leaves the existing table unchanged.
 - **Verification:** `make hosttest` all passed; break-it on the B3 armed check
   produced `FAIL b3:177 rb_b3_slot_validate(...) == RB_B3_E_NOT_ARMED`, restored
-  pass. `make fbkext` built; UUID `81F5E73F-7CC1-3D98-AB38-1D2DFD9B0EE9`
-  (x86_64). Not booted on hardware; B3 requires a separate hardware test with
-  the opt-in write token and rollback observation.
+  pass. `make fbkext` built; initial UUID `81F5E73F-7CC1-3D98-AB38-1D2DFD9B0EE9`
+  was superseded by the safety fix below. Not booted on hardware.
+- **Safety re-audit fix (same day):** the first B3 build passed
+  `RB_DSCL_REG_SEG` (Linux BASE_IDX 2) directly as a `blRegs` dword index;
+  correct BAR5 segment base is `kB3Seg2 = 0x34c0u`. Without this fix B3 would
+  write 0x0607 etc. (wrong registers) - not hardware-safe. Fixed in
+  `RBAMDFramebufferB3.cpp` (`b3ApplySlot` and `b3RestoreNative`); rebuilt UUID
+  `17282481-AA65-3456-B3AB-45F099F8D685`. `make hosttest` all passed. This is
+  still a write path and requires an explicit opt-in hardware test.
 
 
 

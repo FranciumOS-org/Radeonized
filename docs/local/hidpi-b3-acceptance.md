@@ -25,3 +25,21 @@
 在实机验证通过前，不得宣称已支持 1440×900 等额外 HiDPI 档位。
 
 **总指挥签名：Particle-1（总指挥） 2026-12-26**
+
+## 3. 安全复核补记（2026-12-26，第二次核验）
+
+第二次安全审计发现并修复了一个会导致错误 BAR5 写入的问题：初版
+`RBAMDFramebufferB3.cpp` 把 `RB_DSCL_REG_SEG`（Linux BASE_IDX 2）直接当作
+`blRegs` 的 dword 下标（值为 2），正确值应为 DMU segment 2 的 dword 基址
+`0x34c0`（与 `blSetup()` 的 `kRbDmuSeg2Bl` 相同）。初版会写到 0x0607 等
+非目标寄存器，**不可在硬件上运行**。
+
+- 已修复为 `kB3Seg2 = 0x34c0u`（`b3ApplySlot`、`b3RestoreNative` 两处）。
+- 重新验证：`make hosttest` all passed；`make fbkext` 成功，新 UUID
+  `17282481-AA65-3456-B3AB-45F099F8D685`。
+- 修复后写入集合仍严格限于 HUBP0 pitch/viewport 与 DPP0 DSCL 寄存器；
+  未触碰 OTG/PHY/DP link/背光/电压，且仍为 opt-in（`-rbgpufbscaledwrite`）。
+- 仍需按“先装新 UUID、显式 opt-in、失败即回滚”的步骤进行实机验证；
+  本补记不替代运行时验收。
+
+**安全复核签名：Particle-1（总指挥） 2026-12-26**

@@ -40,7 +40,7 @@
 |---|---|---|
 | hosttest | `make hosttest` | 通过（`hosttest: all passed`，含 b3 纯层测试） |
 | break-it | 把 `rb_b3_slot_validate` 的未 armed 返回改为 OK | FAIL：`b3_test.c:177 rb_b3_slot_validate(...) == RB_B3_E_NOT_ARMED`；恢复后通过 |
-| fbkext 构建 | `make fbkext` | 成功；UUID `81F5E73F-7CC1-3D98-AB38-1D2DFD9B0EE9` |
+| fbkext 构建 | `make fbkext` | 初版 UUID `81F5E73F-7CC1-3D98-AB38-1D2DFD9B0EE9`；安全修复后重新构建 UUID `17282481-AA65-3456-B3AB-45F099F8D685` |
 | 静态布局 | `b3_test.c` 中 Linux v6.6 offset/mask `_Static_assert` | 通过 |
 | 修复的记录 | 初次编译 `setDetailedTimings` stack frame 1208>1024；改为单 slot 临时结构+seen 数组后构建通过 | 已修复 |
 

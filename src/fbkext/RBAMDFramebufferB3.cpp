@@ -16,6 +16,11 @@
 
 #define B3LOG(fmt, ...) IOLog("RBAMDFramebuffer: " fmt "\n", ##__VA_ARGS__)
 
+/* BAR5 dword index of DCN DMU segment 2 (same base blSetup() uses as
+ * kRbDmuSeg2Bl). RB_DSCL_REG_SEG in the pure table is BASE_IDX 2, not a
+ * dword index: passing it directly would write unrelated BAR5 registers. */
+static const uint32_t kB3Seg2 = 0x34c0u;
+
 static struct rb_b3_coef_write b3CoefBuf[RB_B3_COEF_WRITES];
 
 void RBAMDFramebuffer::b3Reset(void)
@@ -80,7 +85,7 @@ bool RBAMDFramebuffer::b3ApplySlot(unsigned index)
     struct rb_dscl_snapshot snap;
     struct rb_b3_preflight q;
     volatile uint32_t *regs = blRegs;
-    const uint32_t seg = RB_DSCL_REG_SEG;
+    const uint32_t seg = kB3Seg2;
 
     scaledWriteCalls++;
     scaledWhy = RB_B3_OK;
@@ -200,7 +205,7 @@ bool RBAMDFramebuffer::b3RestoreNative(void)
         return false;
     }
     volatile uint32_t *regs = blRegs;
-    const uint32_t seg = RB_DSCL_REG_SEG;
+    const uint32_t seg = kB3Seg2;
     const struct rb_dscl_snapshot *s = &scaledSnap;
 
     regs[seg + RB_DSCL_REG_HUBP_PITCH_OFF] = s->hubp_pitch;
