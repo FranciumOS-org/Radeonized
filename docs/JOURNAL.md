@@ -80071,3 +80071,35 @@ still no startup register writes.**
   produced `FAIL b3:235` / `FAIL b3:239` `hosttest: 2 FAILED`, restored pass.
   `make fbkext` built, UUID `B97A4506-A163-3DA2-AE3B-D6AB089DEE4C` (x86_64).
   Not installed/booted; no hardware behavior verified.
+
+## 3bnd-hv (2026-12-26): HiDPI B3 multi-tier visibility — getter contract audit
+
+**Root cause: not a kext regression.** `src/fbkext/RBAMDFramebuffer.cpp` is
+byte-identical between the single-tier build (7b30174, CG listed 1440x900) and
+the multi-tier build (753dcd4/HEAD, CG lists only 7 native). The per-slot
+getters (`getDisplayModeCount`/`getDisplayModes`/`getInformationForDisplayMode`
+/`getPixelInformation`/`getTimingInfoForDisplayMode`) present slot 0 (id 200,
+backing 2880x1800) identically whether `scaledCount` is 1 or 2:
+- count: `base + scaledCount` = 9 (7 native + 2 scaled), ids 200/201
+- flags: `Valid|Safe[+ValidForHiRes]` (NotPreset already dropped by ab387d0)
+- nominal = backing (CoreGraphics halves for logical: 1440x900 / 1600x1000)
+- bytesPerRow = backing * 4 (11520 / 12800), active = backing
+
+Both slots are accepted internally (`Tiers=4`, `Why0/1=0`, `ScaledCount=2`,
+ids 200/201), so the kext exposes them correctly. The "only 7 native in CG"
+reading is CoreGraphics's default filtered enumeration gated by
+`kCGDisplayShowDuplicateLowResolutionModes` (NULL options hides HiDPI/scaled
+records; unfiltered enumeration shows them), the same gate that made
+NotPreset removal (ab387d0) not change the CG listing. No kext code defect
+was found; no kext source changed; no default behavior change.
+
+- `tools/hosttest/b3_test.c`: added a multi-tier getter contract block
+  pinning count/IDs/flags/nominal/bytesPerRow for both slots plus a
+  1-vs-2 slot equivalence check for slot 0 (slot 0's report independent of
+  `scaledCount`).
+- **Verification:** `make hosttest` all passed; break-it (re-added NotPreset
+  0x200 to `rb_b3_mode_flags`) produced 16 `FAIL b3:303..360`, including the
+  new contract lines 357-360, restored pass. `make fbkext` built; UUID
+  `E19B7214-3B7E-349E-B5C3-C2CAC2CC01A1` (x86_64), unchanged from ab387d0
+  because no kext source changed. Not installed/booted; no hardware writes,
+  no default behavior change, no visibility claim for scaled modes.

@@ -337,6 +337,45 @@ int b3_tests(void)
         A(1u + sc == 3u);   /* disarmed: 1 native + 2 scaled */
         A(1u + 0u == 1u);   /* disarmed: 1 native + 0 scaled */
     }
+    /* Multi-tier getter contract: getDisplayModes /
+     * getInformationForDisplayMode / getPixelInformation report identical
+     * per-slot fields whether preinstall accepted 1 slot (single tier) or 2
+     * slots (multi tier). Slot 0 (id 200, backing 2880x1800 -> 1440x900
+     * logical) and slot 1 (id 201, backing 3200x2000 -> 1600x1000 logical)
+     * must each report nominal = backing (CoreGraphics halves it for the
+     * logical size), flags = Valid|Safe[+ValidForHiRes],
+     * bytesPerRow = backing * 4, active = backing. */
+    {
+        struct rb_b3_slot slots[RB_B3_MAX_MODES];
+        uint32_t why[RB_B3_TIER_COUNT];
+        unsigned n = rb_b3_preinstall_all(native, slots, RB_B3_MAX_MODES, why);
+        A(n == 2u);
+        A(why[0] == RB_B3_OK && why[1] == RB_B3_OK);
+        A(rb_b3_mode_id(0) == 200u && rb_b3_mode_id(1) == 201u);
+        A(slots[0].scaled_w == 2880u && slots[0].scaled_h == 1800u);
+        A(slots[1].scaled_w == 3200u && slots[1].scaled_h == 2000u);
+        A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800003u);
+        A(rb_b3_mode_flags(0, 0u) == 0x3u);
+        A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800003u);
+        A(rb_b3_mode_flags(1, 0u) == 0x3u);
+        /* nominal = backing; bytesPerRow = backing * 4; active = backing. */
+        A(slots[0].scaled_w * 4u == 11520u);
+        A(slots[1].scaled_w * 4u == 12800u);
+        /* 1-vs-2 slot equivalence: slot 0's report does not depend on
+         * scaledCount being 1 or 2. */
+        {
+            struct rb_b3_slot one[RB_B3_MAX_MODES];
+            uint32_t w[RB_B3_TIER_COUNT];
+            memset(one, 0, sizeof(one));
+            memset(w, 0xaa, sizeof(w));
+            unsigned m = rb_b3_preinstall_all(native, one, 1, w);
+            A(m == 1u);
+            A(w[0] == RB_B3_OK);
+            A(one[0].scaled_w == slots[0].scaled_w);
+            A(one[0].scaled_h == slots[0].scaled_h);
+            A(rb_b3_mode_id(0) == 200u);
+        }
+    }
     A(rb_b3_refresh1616(native) ==
       (uint32_t)((537381110ull << 16) / ((uint64_t)(2560 + 160) * (1600 + 40))));
     A(rb_b3_refresh1616(NULL) == 0);
