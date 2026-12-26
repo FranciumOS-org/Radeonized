@@ -80,16 +80,6 @@ struct rb_cursor_pos {
     uint32_t src_x;      /* left edge on screen, for the fetch offset */
 };
 
-/* 3bnd-hx: in a B3 scaled mode IOGraphics hands over cursor coordinates in
- * BACKING pixels (the scaled slot's dimensions), while the cursor plane is
- * positioned in SCANOUT pixels (geoW x geoH). Convert with truncation toward
- * zero so positive and negative coordinates round the same way. Zero or
- * equal dimensions mean no scaling and return the input unchanged. */
-static inline int32_t rb_cursor_scan_coord(int32_t v, uint32_t scan, uint32_t backing) {
-    if (backing == 0u || scan == 0u || backing == scan) { return v; }
-    return (int32_t)(((int64_t)v * (int64_t)scan) / (int64_t)backing);
-}
-
 /* IOGraphics hands over the image's TOP-LEFT on screen, possibly negative. The
  * hardware takes an unsigned position and draws at position - hot spot. */
 static inline struct rb_cursor_pos rb_cursor_place(int32_t x, int32_t y, uint32_t w, uint32_t h,

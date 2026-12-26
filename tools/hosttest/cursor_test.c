@@ -111,50 +111,5 @@ int cursor_tests(void) {
         ck(rb_aty_offset_above(0x2000000, resv) == 0x2000000,
            "an already-clear ATY offset is left alone");
     }
-
-    /* 3bnd-hx: backing-pixel cursor coordinates map to scanout pixels. */
-    ck(rb_cursor_scan_coord(1600, 2560, 3200) == 1280 &&
-       rb_cursor_scan_coord(1000, 1600, 2000) == 800,
-       "1600x1000 backing scales by 0.8 to 2560x1600 scanout");
-    ck(rb_cursor_scan_coord(3200, 2560, 3200) == 2560 &&
-       rb_cursor_scan_coord(2000, 1600, 2000) == 1600,
-       "backing edge maps to the scanout edge");
-    ck(rb_cursor_scan_coord(3199, 2560, 3200) == 2559 &&
-       rb_cursor_scan_coord(1999, 1600, 2000) == 1599,
-       "one before the backing edge stays inside the scanout");
-    ck(rb_cursor_scan_coord(2880, 2560, 2880) == 2560 &&
-       rb_cursor_scan_coord(1800, 1600, 1800) == 1600,
-       "2880x1800 backing scales to 2560x1600 scanout");
-    ck(rb_cursor_scan_coord(-1600, 2560, 3200) == -1280 &&
-       rb_cursor_scan_coord(-1000, 1600, 2000) == -800 &&
-       rb_cursor_scan_coord(-1, 2560, 3200) == 0 &&
-       rb_cursor_scan_coord(-79, 2560, 3200) == -63,
-       "negative backing coordinates truncate toward zero");
-    ck(rb_cursor_scan_coord(123, 2560, 0) == 123 &&
-       rb_cursor_scan_coord(-5, 2560, 0) == -5 &&
-       rb_cursor_scan_coord(123, 0, 3200) == 123,
-       "missing backing or scanout dimension leaves the coordinate alone");
-    ck(rb_cursor_scan_coord(123, 2560, 2560) == 123 &&
-       rb_cursor_scan_coord(-5, 1600, 1600) == -5 &&
-       rb_cursor_scan_coord(999, 2560, 2560) == 999,
-       "no scaled mode is the identity");
-
-    p = rb_cursor_place(rb_cursor_scan_coord(3199, 2560, 3200),
-                        rb_cursor_scan_coord(1999, 1600, 2000), 64, 64, 2560, 1600, 1);
-    ck(p.enable && p.position == ((2559u << 16) | 1599u) && p.hot_spot == 0 &&
-       p.src_x == 2559, "last scaled backing pixel lands inside the scanout");
-    p = rb_cursor_place(rb_cursor_scan_coord(3200, 2560, 3200),
-                        rb_cursor_scan_coord(2000, 1600, 2000), 64, 64, 2560, 1600, 1);
-    ck(!p.enable, "the backing edge clamps out at the scanout edge");
-    p = rb_cursor_place(rb_cursor_scan_coord(-80, 2560, 3200), 0, 64, 64, 2560, 1600, 1);
-    ck(!p.enable, "scaled clamp boundary: -64 scanout is wholly left");
-    p = rb_cursor_place(rb_cursor_scan_coord(-79, 2560, 3200), 0, 64, 64, 2560, 1600, 1);
-    ck(p.enable && p.position == 0 && p.hot_spot == (63u << 16) && p.src_x == 0,
-       "scaled clamp boundary: -63 scanout keeps one column");
-    p = rb_cursor_place(rb_cursor_scan_coord(-1600, 2560, 3200),
-                        rb_cursor_scan_coord(-1000, 1600, 2000), 64, 64, 2560, 1600, 1);
-    ck(!p.enable, "far negative scaled coordinates stay disabled");
-    p = rb_cursor_place(1600, 1000, 64, 64, 2560, 1600, 0);
-    ck(!p.enable, "hidden is refused after scaling");
     return fails;
 }
