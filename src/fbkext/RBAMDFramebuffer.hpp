@@ -125,6 +125,10 @@ public:
                                           IODisplayModeInformation *info) APPLE_KEXT_OVERRIDE;
     IOReturn getTimingInfoForDisplayMode(IODisplayModeID displayMode,
                                          IOTimingInformation *info) APPLE_KEXT_OVERRIDE;
+    /* B2: dry-run validation only. NEVER returns success; implemented to
+     * publish the OS's requested scaled fields and refusal code. */
+    IOReturn validateDetailedTiming(void *description,
+                                    IOByteCount descripSize) APPLE_KEXT_OVERRIDE;
     UInt64 getPixelFormatsForDisplayMode(IODisplayModeID displayMode,
                                          IOIndex depth) APPLE_KEXT_OVERRIDE;
     IOReturn getPixelInformation(IODisplayModeID displayMode, IOIndex depth,
@@ -1226,6 +1230,30 @@ private:
     uint64_t           timingAsks;
     uint64_t           timingValid;
     uint8_t            timingV2[RB_V2_SIZE];
+
+    /* B2 (Phase 2): validateDetailedTiming() dry-run. Both tokens are
+     * opt-in and default off. -rbgpufbscaledtiming enables observation;
+     * -rbgpufbscaler additionally publishes the declaration-only
+     * kIOFBScalerInfoKey (downsample, max 5120x3200). Neither token
+     * authorizes a register write or a mode install, and the method always
+     * returns kIOReturnUnsupported. */
+    bool               scaledTimingArmed;
+    bool               scalerArmed;
+    bool               scalerPublished;
+    uint32_t           scalerMaxW;
+    uint32_t           scalerMaxH;
+    uint64_t           validateCalls;
+    uint64_t           validateRefused;
+    uint64_t           validateDryRuns;
+    uint32_t           validateWhy;
+    uint32_t           validateLayout;
+    uint32_t           validateReqW;
+    uint32_t           validateReqH;
+    uint32_t           validateScaledW;
+    uint32_t           validateScaledH;
+    uint32_t           validateInsetH;
+    uint32_t           validateInsetV;
+    uint32_t           validateFlags;
 
     bool               modeArmed;
     uint32_t           modeRefuse;

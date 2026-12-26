@@ -79948,3 +79948,30 @@ HUBP viewport + DPP DSCL) are deliberately not implemented here.
   B2/B3 require the unknown items in `docs/local/hidpi-scaled-tiers-design.md`
   to be resolved first.
 
+## 3bnd-hq (2026-12-25): HiDPI Phase 2 (B2) — validateDetailedTiming dry-run
+
+**B2 only. No register is written and no mode is installed.**
+
+- `src/common/rb_timing.h`: B2 pure helpers. Accepts direct V2 (0xa0) or
+  IOFBDisplayModeDescription (0xcc, V2 at 0x2c); checks token/base readiness,
+  non-scaled V2 bytes equal native (only 0x00..0x1f may differ), scaled
+  dimensions must be non-zero, 2560x1600..5120x3200 and within a 4x per-axis
+  ratio; distinct refusal codes; `rb_b2_validate_policy()` always forces
+  `install_decision=0` and maps all-checks-passed to `RB_B2_DRY_RUN=101`.
+- `RBAMDFramebuffer.cpp/.hpp`: `validateDetailedTiming()` override. Publishes
+  `RBFBValidateArmed/Calls/Refused/DryRuns/Why/Layout/ReqW/ReqH/ScaledW/
+  ScaledH/InsetH/InsetV/Flags/Install`. Always returns
+  `kIOReturnUnsupported` (so no mode can be installed).
+- Opt-in tokens (not default): `-rbgpufbscaledtiming` for observation and
+  `-rbgpufbscaler` for the declaration-only `kIOFBScalerInfoKey`
+  (downsample, max 5120x3200). No HUBP/DPP/DCN write path.
+- `tools/hosttest/timing_test.c`: B2 cases for 0xa0/0xcc layouts, base-field
+  mutation, zero/range/small/ratio scaled dimensions, NULL/short size,
+  disarmed/no-base refusals, and policy never authorizing install.
+- **Verification:** `make hosttest` passed; break-it (B2 base-field comparison
+  disabled) produced 2 FAILs then restored pass; `make fbkext` UUID
+  `579AD91A-8098-34C8-99C2-65CD408F0026` (x86_64). Not booted on hardware.
+- B3 (setDetailedTimings success, HUBP viewport/pitch, DPP DSCL) remains
+  intentionally unimplemented.
+
+

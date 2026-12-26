@@ -19,6 +19,43 @@ static_assert(sizeof(IOTimingInformation) == RB_TIMING_INFO_SIZE,
               "B1 layout: IOTimingInformation must be 0xa8");
 static_assert(sizeof(IODetailedTimingInformationV2) == RB_V2_SIZE,
               "B1 layout: IODetailedTimingInformationV2 must be 0xa0");
+
+/* B2: both description layouts and the scalar region are build facts. */
+static_assert(offsetof(IODetailedTimingInformationV2, horizontalScaledInset) ==
+                  RB_V2_HSCALED_INSET,
+              "B2: horizontalScaledInset is not at 0x0c");
+static_assert(offsetof(IODetailedTimingInformationV2, verticalScaledInset) ==
+                  RB_V2_VSCALED_INSET,
+              "B2: verticalScaledInset is not at 0x10");
+static_assert(offsetof(IODetailedTimingInformationV2, scalerFlags) ==
+                  RB_V2_SCALER_FLAGS,
+              "B2: scalerFlags is not at 0x14");
+static_assert(offsetof(IODetailedTimingInformationV2, horizontalScaled) ==
+                  RB_V2_HSCALED,
+              "B2: horizontalScaled is not at 0x18");
+static_assert(offsetof(IODetailedTimingInformationV2, verticalScaled) ==
+                  RB_V2_VSCALED,
+              "B2: verticalScaled is not at 0x1c");
+static_assert(sizeof(IODisplayModeInformation) == 0x24,
+              "B2: IODisplayModeInformation must be 0x24");
+static_assert(sizeof(IOFBDisplayModeDescription) == RB_B2_DESC_FULL_SIZE,
+              "B2: IOFBDisplayModeDescription must be 0xcc");
+static_assert(offsetof(IOFBDisplayModeDescription, info) == 0,
+              "B2: IOFBDisplayModeDescription.info is not at 0x00");
+static_assert(offsetof(IOFBDisplayModeDescription, timingInfo) == 0x24,
+              "B2: IOFBDisplayModeDescription.timingInfo is not at 0x24");
+static_assert(offsetof(IOFBDisplayModeDescription,
+                       timingInfo.detailedInfo.v2) == RB_B2_DESC_V2_OFFSET,
+              "B2: the V2 body is not at 0x2c in IOFBDisplayModeDescription");
+static_assert(sizeof(IODisplayScalerInformation) == 0x30,
+              "B2: IODisplayScalerInformation must be 48 bytes");
+static_assert(offsetof(IODisplayScalerInformation, scalerFeatures) == 0x10,
+              "B2: scalerFeatures is not at 0x10");
+static_assert(offsetof(IODisplayScalerInformation, maxHorizontalPixels) ==
+                  0x14,
+              "B2: maxHorizontalPixels is not at 0x14");
+static_assert(offsetof(IODisplayScalerInformation, maxVerticalPixels) == 0x18,
+              "B2: maxVerticalPixels is not at 0x18");
 #include "rb_aux.h"     /* #13: RB_AUX_COUNT */
 #include "rb_osver.h"
 #include <libkern/version.h>
@@ -628,6 +665,36 @@ bool RBAMDFramebuffer::start(IOService *provider)
         timingArmed = argOn("-rbgpufbtiming");
     }
 
+    /* B2: validateDetailedTiming() dry-run, opt-in and default off.
+     *   -rbgpufbscaledtiming  observe/validate calls; never installs.
+     *   -rbgpufbscaler         publish declaration-only IOFBScalerInfo
+     *                          (downsample, max 5120x3200) so the OS may
+     *                          reach the validate preflight.
+     * Rule 30: both differ from -rbgpufbtiming at the first character after
+     * "-rbgpufb" (s vs t), from each other after "-rbgpufbscale" (d vs r),
+     * and from -rbgpufbsleep/-rbgpufbstrm after "-rbgpufbs". */
+    scaledTimingArmed = false;
+    scalerArmed = false;
+    scalerPublished = false;
+    scalerMaxW = RB_B2_SCALER_MAX_W;
+    scalerMaxH = RB_B2_SCALER_MAX_H;
+    validateCalls = 0;
+    validateRefused = 0;
+    validateDryRuns = 0;
+    validateWhy = 0;
+    validateLayout = 0;
+    validateReqW = 0;
+    validateReqH = 0;
+    validateScaledW = 0;
+    validateScaledH = 0;
+    validateInsetH = 0;
+    validateInsetV = 0;
+    validateFlags = 0;
+    {
+        scaledTimingArmed = argOn("-rbgpufbscaledtiming");
+        scalerArmed = argOn("-rbgpufbscaler");
+    }
+
     /* #13 (3iss-d): rule 30 - -rbgpufbedid has no prefix neighbour in the
      * token table. Opt-in until measured on hardware; when disarmed, DDC
      * stays declined and the panel keeps the existing fallback behaviour. */
@@ -1221,6 +1288,30 @@ bool RBAMDFramebuffer::start(IOService *provider)
         setProperty("RBFBTimingClock",
                     rb_timing_get64(timingV2 + RB_V2_PIXELCLOCK), 64);
     }
+
+    /* B2: DECLARATION ONLY. Publishing kIOFBScalerInfoKey lets CoreDisplay
+     * consider a scaled detailed timing; it programs nothing. Gated on its
+     * own opt-in token so a default boot is byte-for-byte the B1 behaviour.
+     * No register is read or written here. */
+    scalerPublished = false;
+    if (scalerArmed) {
+        IODisplayScalerInformation si;
+        bzero(&si, sizeof(si));
+        si.scalerFeatures = kIOScaleCanDownSamplePixels;
+        si.maxHorizontalPixels = scalerMaxW;
+        si.maxVerticalPixels = scalerMaxH;
+        setProperty(kIOFBScalerInfoKey, &si, (unsigned int)sizeof(si));
+        scalerPublished = true;
+        LOG("B2: IOFBScalerInfo published (declaration only): features %#x "
+            "max %ux%u - no scaler programmed",
+            (unsigned)si.scalerFeatures, (unsigned)si.maxHorizontalPixels,
+            (unsigned)si.maxVerticalPixels);
+    }
+    setProperty("RBFBValidateArmed", scaledTimingArmed);
+    setProperty("RBFBScalerArmed", scalerArmed);
+    setProperty("RBFBScalerPublished", scalerPublished);
+    setProperty("RBFBScalerMaxW", (uint64_t)scalerMaxW, 32);
+    setProperty("RBFBScalerMaxH", (uint64_t)scalerMaxH, 32);
 
     /* #13 (3iss-d): AFTER hubpSetup (so BAR5/HPD/AUX are mapped) and BEFORE
      * IOFramebuffer::start() below, which attaches IODisplayConnect and asks
@@ -1875,6 +1966,65 @@ IOReturn RBAMDFramebuffer::getTimingInfoForDisplayMode(
     setProperty("RBFBTimingValid", timingValid, 64);
     return (why == RB_TIMING_E_ARGS) ? kIOReturnBadArgument
                                      : kIOReturnUnsupported;
+}
+
+/* B2: dry-run validation of an OS scaled detailed timing. Parses either the
+ * direct V2 (0xa0) or IOFBDisplayModeDescription (0xcc), runs the pure B2
+ * check, publishes counters and the requested fields, and ALWAYS returns
+ * kIOReturnUnsupported so no programmable mode can be installed. Nothing
+ * here writes a register or changes the mode list. */
+IOReturn RBAMDFramebuffer::validateDetailedTiming(void *description,
+                                                  IOByteCount descripSize)
+{
+    int installDecision = 0;
+    const uint8_t *v2 = NULL;
+
+    validateCalls++;
+    if (description) {
+        v2 = rb_b2_description_v2(description, (size_t)descripSize);
+    }
+    validateLayout = v2 ? rb_b2_layout((size_t)descripSize) : RB_B2_LAYOUT_NONE;
+    validateReqW = 0;
+    validateReqH = 0;
+    validateScaledW = 0;
+    validateScaledH = 0;
+    validateInsetH = 0;
+    validateInsetV = 0;
+    validateFlags = 0;
+    if (v2) {
+        validateReqW = rb_timing_get32(v2 + RB_V2_HACTIVE);
+        validateReqH = rb_timing_get32(v2 + RB_V2_VACTIVE);
+        validateScaledW = rb_timing_get32(v2 + RB_V2_HSCALED);
+        validateScaledH = rb_timing_get32(v2 + RB_V2_VSCALED);
+        validateInsetH = rb_timing_get32(v2 + RB_V2_HSCALED_INSET);
+        validateInsetV = rb_timing_get32(v2 + RB_V2_VSCALED_INSET);
+        validateFlags = rb_timing_get32(v2 + RB_V2_SCALER_FLAGS);
+    }
+
+    validateWhy = rb_b2_validate_policy(
+        scaledTimingArmed ? 1 : 0, timingReady ? 1 : 0, timingV2,
+        description, (size_t)descripSize, &installDecision);
+    if (validateWhy == RB_B2_DRY_RUN) {
+        validateDryRuns++;
+    } else {
+        validateRefused++;
+    }
+
+    setProperty("RBFBValidateArmed", scaledTimingArmed);
+    setProperty("RBFBValidateCalls", validateCalls, 64);
+    setProperty("RBFBValidateRefused", validateRefused, 64);
+    setProperty("RBFBValidateDryRuns", validateDryRuns, 64);
+    setProperty("RBFBValidateWhy", (uint64_t)validateWhy, 32);
+    setProperty("RBFBValidateLayout", (uint64_t)validateLayout, 32);
+    setProperty("RBFBValidateReqW", (uint64_t)validateReqW, 32);
+    setProperty("RBFBValidateReqH", (uint64_t)validateReqH, 32);
+    setProperty("RBFBValidateScaledW", (uint64_t)validateScaledW, 32);
+    setProperty("RBFBValidateScaledH", (uint64_t)validateScaledH, 32);
+    setProperty("RBFBValidateInsetH", (uint64_t)validateInsetH, 32);
+    setProperty("RBFBValidateInsetV", (uint64_t)validateInsetV, 32);
+    setProperty("RBFBValidateFlags", (uint64_t)validateFlags, 32);
+    setProperty("RBFBValidateInstall", (uint64_t)(installDecision ? 1 : 0), 32);
+    return kIOReturnUnsupported;
 }
 
 UInt64 RBAMDFramebuffer::getPixelFormatsForDisplayMode(IODisplayModeID, IOIndex)
