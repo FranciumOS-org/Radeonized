@@ -80007,3 +80007,40 @@ the token off is unchanged; no default mode list, ATY or panel state changes.
 
 
 
+
+## 3bnd-hs (2026-12-26): HiDPI B3 next step — startup preinstall, no late-only mode
+
+**Why the accepted `setDetailedTimings` entry was invisible:** the OS had
+already enumerated and built its mode list before its late
+`setDetailedTimings()` call; filling a slot at that point cannot add a visible
+CoreGraphics mode. The base `IOFramebuffer::setDetailedTimings()` is an empty
+stub on this kernel (returns `kIOReturnUnsupported`), so calling it was inert
+(`RBFBSetTimingBaseRet=0xE00002C7`); the subclass's own mode table is the
+authority exposed through `getDisplayModes()`.
+
+- `src/common/rb_b3.h`: `rb_b3_preinstall_why()` (write arm, scaledtiming,
+  timing ready, scaler published; distinct refusal codes) and
+  `rb_b3_preinstall_candidate()` (copy native V2, set 2880x1800 scaled,
+  rerun the exact `rb_b3_slot_validate()`/plan path). Pure only.
+- `RBAMDFramebuffer`: `b3Preinstall()` called in `start()` before
+  `IOFramebuffer::start()` (before enumeration). Gated on all opt-in
+  conditions; on success sets `scaledSlots[0]`/`scaledCount=1` (ID 200) and
+  publishes `RBFBPreinstallDone/Why`. It writes **no register**. Removed the
+  dead base `IOFramebuffer::setDetailedTimings()` call from the override and
+  publish `RBFBSetTimingBaseCalled=false`; `RBFBSetTimingBaseRet` stays 0
+  and is not a result.
+- Scaled getters unchanged in value and now reachable before enumeration:
+  `getInformationForDisplayMode` nominal/backing 2880x1800, refresh from V2;
+  `getPixelInformation` active 2880x1800, pitch 11520; 
+  `getTimingInfoForDisplayMode` active 2560x1600 / scaled 2880x1800 with mode
+  ID 200; native modes untouched. `validateDetailedTiming` still succeeds
+  only with the write arm on and a valid plan; a 1:1 native request stays
+  refused with `RB_B3_VALIDATE_E_PLAN=14`.
+- `tools/hosttest/b3_test.c`: preinstall gate codes, candidate build/validate,
+  plan dimensions, NULL handling, and explicit 1:1 refusal.
+- **Verification:** `make hosttest` all passed; break-it (`rb_b3_preinstall_why`
+  write-arm refusal changed to OK) produced
+  `FAIL b3:201 rb_b3_preinstall_why(0,1,1,1) == RB_B3_PREINSTALL_E_WRITE`,
+  restored pass. `make fbkext` built, UUID
+  `0CA9A228-B0B8-3CF0-8FD5-E72C0404F4DF` (x86_64). **Not installed/booted;
+  no hardware verification and no register writes exercised.**

@@ -1271,6 +1271,9 @@ private:
     uint64_t           setTimingModes;
     uint32_t           setTimingWhy;
     uint32_t           setTimingBaseRet;
+    bool               setTimingBaseCalled;
+    bool               preinstallDone;
+    uint32_t           preinstallWhy;
     uint64_t           scaledWriteCalls;
     uint64_t           scaledWriteOk;
     uint64_t           scaledReadbackOk;
@@ -1597,6 +1600,7 @@ private:
     int modeIndexOf(IODisplayModeID id) const;
     int scaledIndexOf(IODisplayModeID id) const;
     void b3Reset(void);
+    bool b3Preinstall(void);
     bool b3ApplySlot(unsigned index);
     bool b3RestoreNative(void);
     void b3Publish(void);

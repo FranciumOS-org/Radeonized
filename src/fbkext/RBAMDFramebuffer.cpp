@@ -1327,6 +1327,11 @@ bool RBAMDFramebuffer::start(IOService *provider)
     ddcSetup(provider);
     panelSizeSetup();   /* 2.0.1: from the DDC cache; before IOFramebuffer::start() */
 
+    /* B3 preinstall: place the first validated scaled candidate in the mode
+     * table BEFORE IOFramebuffer::start() enumerates it. Gated inside on the
+     * opt-in write/timing/scaler tokens; writes no register. */
+    b3Preinstall();
+
     /* 2t0: the breadcrumb target. Opened once and retained, because crumb()
      * is also called from the VBL thread_call and fromPath there would be a
      * registry walk per milestone. A failure is reported, not fatal - rule 14,

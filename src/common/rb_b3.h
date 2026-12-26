@@ -22,6 +22,16 @@
 
 #define RB_B3_MAX_MODES       4u
 #define RB_B3_MODE_ID_BASE    200u
+#define RB_B3_FIRST_SRC_W     2880u
+#define RB_B3_FIRST_SRC_H     1800u
+
+enum rb_b3_preinstall_err {
+    RB_B3_PREINSTALL_OK             = 0,
+    RB_B3_PREINSTALL_E_WRITE        = 1,
+    RB_B3_PREINSTALL_E_SCALEDTIMING = 2,
+    RB_B3_PREINSTALL_E_TIMING       = 3,
+    RB_B3_PREINSTALL_E_SCALER       = 4
+};
 
 enum rb_b3_err {
     RB_B3_OK             = 0,
@@ -153,6 +163,57 @@ static inline uint32_t rb_b3_slot_validate(const uint8_t *native,
     }
     *out = s;
     return RB_B3_OK;
+}
+
+/* Startup preinstall gate. Every token/readiness term is opt-in; a false
+ * term publishes its own code and leaves the mode list untouched. The
+ * preinstall itself writes no register: it only exposes one candidate id
+ * before IOFramebuffer::start() enumerates the mode list. */
+static inline uint32_t rb_b3_preinstall_why(int write_armed,
+                                            int scaled_timing_armed,
+                                            int timing_ready,
+                                            int scaler_published)
+{
+    if (!write_armed) {
+        return RB_B3_PREINSTALL_E_WRITE;
+    }
+    if (!scaled_timing_armed) {
+        return RB_B3_PREINSTALL_E_SCALEDTIMING;
+    }
+    if (!timing_ready) {
+        return RB_B3_PREINSTALL_E_TIMING;
+    }
+    if (!scaler_published) {
+        return RB_B3_PREINSTALL_E_SCALER;
+    }
+    return RB_B3_PREINSTALL_OK;
+}
+
+/* Build the first scaled candidate from the captured native V2 and run the
+ * exact same slot validation the OS path uses. Returns 1 only when the
+ * candidate and plan are valid; *out is written only on success. */
+static inline int rb_b3_preinstall_candidate(const uint8_t *native,
+                                             uint8_t *cand,
+                                             struct rb_b3_slot *out)
+{
+    struct rb_b3_slot tmp;
+
+    if (!native || !cand || !out) {
+        return 0;
+    }
+    for (size_t i = 0; i < RB_V2_SIZE; i++) {
+        cand[i] = native[i];
+    }
+    rb_timing_put32(cand + RB_V2_HSCALED_INSET, 0u);
+    rb_timing_put32(cand + RB_V2_VSCALED_INSET, 0u);
+    rb_timing_put32(cand + RB_V2_SCALER_FLAGS, 0u);
+    rb_timing_put32(cand + RB_V2_HSCALED, RB_B3_FIRST_SRC_W);
+    rb_timing_put32(cand + RB_V2_VSCALED, RB_B3_FIRST_SRC_H);
+    if (rb_b3_slot_validate(native, 1, 1, cand, &tmp) != RB_B3_OK) {
+        return 0;
+    }
+    *out = tmp;
+    return 1;
 }
 
 static inline int rb_b3_slot_plan_ok(const struct rb_b3_slot *s,

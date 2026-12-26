@@ -195,6 +195,37 @@ int b3_tests(void)
         A(rb_b3_slot_validate(native, 1, 1, NULL, &slot) == RB_B3_E_SHAPE);
     }
 
+    /* Startup preinstall gate: every missing term has its own code, and the
+     * synthesized candidate runs the same validation as the OS path. */
+    A(rb_b3_preinstall_why(1, 1, 1, 1) == RB_B3_PREINSTALL_OK);
+    A(rb_b3_preinstall_why(0, 1, 1, 1) == RB_B3_PREINSTALL_E_WRITE);
+    A(rb_b3_preinstall_why(1, 0, 1, 1) == RB_B3_PREINSTALL_E_SCALEDTIMING);
+    A(rb_b3_preinstall_why(1, 1, 0, 1) == RB_B3_PREINSTALL_E_TIMING);
+    A(rb_b3_preinstall_why(1, 1, 1, 0) == RB_B3_PREINSTALL_E_SCALER);
+    {
+        uint8_t cand[RB_V2_SIZE];
+        struct rb_b3_slot slot, before;
+        memset(&slot, 0, sizeof(slot));
+        memset(&before, 0x77, sizeof(before));
+        A(rb_b3_preinstall_candidate(native, cand, &slot) == 1);
+        A(rb_timing_get32(cand + RB_V2_HSCALED) == RB_B3_FIRST_SRC_W);
+        A(rb_timing_get32(cand + RB_V2_VSCALED) == RB_B3_FIRST_SRC_H);
+        A(slot.scaled_w == 2880 && slot.scaled_h == 1800);
+        A(slot.plan.dst_w == 2560 && slot.plan.dst_h == 1600);
+        A(rb_b3_slot_plan_ok(&slot, 2560, 1600));
+        slot = before;
+        A(rb_b3_preinstall_candidate(NULL, cand, &slot) == 0);
+        A(memcmp(&slot, &before, sizeof(slot)) == 0);
+        A(rb_b3_preinstall_candidate(native, NULL, &slot) == 0);
+        A(rb_b3_preinstall_candidate(native, cand, NULL) == 0);
+
+        /* A 1:1 native request remains refused (runtime Why=14). */
+        memcpy(cand, native, sizeof(cand));
+        rb_timing_put32(cand + RB_V2_HSCALED, 2560);
+        rb_timing_put32(cand + RB_V2_VSCALED, 1600);
+        A(rb_b3_slot_validate(native, 1, 1, cand, &slot) == RB_B3_E_PLAN);
+    }
+
     /* Mode flags and refresh. */
     A(rb_b3_mode_flags(0, 0x00800000u) == 0x203u);
     A(rb_b3_mode_flags(1, 0x00800000u) == 0x00800203u);

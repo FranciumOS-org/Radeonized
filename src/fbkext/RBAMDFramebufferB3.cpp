@@ -35,6 +35,9 @@ void RBAMDFramebuffer::b3Reset(void)
     setTimingModes = 0;
     setTimingWhy = 0;
     setTimingBaseRet = 0;
+    setTimingBaseCalled = false;
+    preinstallDone = false;
+    preinstallWhy = RB_B3_PREINSTALL_OK;
     scaledWriteCalls = 0;
     scaledWriteOk = 0;
     scaledReadbackOk = 0;
@@ -55,6 +58,9 @@ void RBAMDFramebuffer::b3Publish(void)
     setProperty("RBFBSetTimingModes", setTimingModes, 64);
     setProperty("RBFBSetTimingWhy", (uint64_t)setTimingWhy, 32);
     setProperty("RBFBSetTimingBaseRet", (uint64_t)setTimingBaseRet, 32);
+    setProperty("RBFBSetTimingBaseCalled", setTimingBaseCalled);
+    setProperty("RBFBPreinstallDone", preinstallDone);
+    setProperty("RBFBPreinstallWhy", (uint64_t)preinstallWhy, 32);
     setProperty("RBFBScaledWrites", scaledWriteCalls, 64);
     setProperty("RBFBScaledWriteOk", scaledWriteOk, 64);
     setProperty("RBFBReadbackOk", scaledReadbackOk, 64);
@@ -68,6 +74,36 @@ void RBAMDFramebuffer::b3Publish(void)
         setProperty(key, (uint64_t)(i < scaledCount ? rb_b3_mode_id(i) : 0),
                     32);
     }
+}
+
+bool RBAMDFramebuffer::b3Preinstall(void)
+{
+    uint8_t cand[RB_V2_SIZE];
+    struct rb_b3_slot slot;
+
+    preinstallDone = false;
+    preinstallWhy = rb_b3_preinstall_why(
+        scaledWriteArmed ? 1 : 0, scaledTimingArmed ? 1 : 0,
+        timingReady ? 1 : 0, scalerPublished ? 1 : 0);
+    if (preinstallWhy != RB_B3_PREINSTALL_OK) {
+        b3Publish();
+        return false;
+    }
+    if (scaledCount != 0u) {
+        b3Publish();
+        return false;
+    }
+    bzero(&slot, sizeof(slot));
+    if (!rb_b3_preinstall_candidate(timingV2, cand, &slot)) {
+        preinstallWhy = RB_B3_E_PLAN;
+        b3Publish();
+        return false;
+    }
+    scaledSlots[0] = slot;
+    scaledCount = 1u;
+    preinstallDone = true;
+    b3Publish();
+    return true;
 }
 
 int RBAMDFramebuffer::scaledIndexOf(IODisplayModeID id) const
@@ -334,8 +370,11 @@ IOReturn RBAMDFramebuffer::setDetailedTimings(OSArray *array)
     scaledCount = count;
     setTimingModes = count;
     setTimingWhy = 0;
-    setTimingBaseRet =
-        (uint32_t)IOFramebuffer::setDetailedTimings(array);
+    /* IOFramebuffer::setDetailedTimings is an empty stub on this kernel
+     * (returns kIOReturnUnsupported); calling it was inert. Our mode table
+     * is the authority and is exposed through getDisplayModes(). */
+    setTimingBaseRet = 0;
+    setTimingBaseCalled = false;
     b3Publish();
     return kIOReturnSuccess;
 }
