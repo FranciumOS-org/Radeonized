@@ -80134,3 +80134,20 @@ comparison) produced `FAIL b3:459: rb_b3_snapshot_restored(&act, &snap)`,
 hardware behavior verified; report at `docs/local/hidpi-b3-readback-fix-report.md`
 (uncommitted).
 
+## 3bnd-hy (2026-12-26): B3 scaled mode logical size / HiDPI flags
+
+The cursor remained confined to 1280x800 in the 1600x1000 B3 mode after the
+3bnd-hx revert. The scaled-slot getters reported `nominalWidth/Height` as the
+backing size 3200x2000 and flags without `kDisplayModeValidForHiResFlag`
+because `-rbgpufbhidpi` was off (`RBFBHiDpiArmed=No`). This contradicts the
+logical 1600x1000 mode that CoreGraphics/NSScreen already derive.
+
+- `RBAMDFramebuffer.cpp` `getInformationForDisplayMode()` and the
+  `validateDetailedTiming()` full-description path now report
+  `nominalWidth = scaled_w / 2`, `nominalHeight = scaled_h / 2` and use
+  `rb_b3_mode_flags(1, kDisplayModeValidForHiResFlag)` for scaled slots.
+  Backing sizes in `getPixelInformation()` and mode IDs are unchanged.
+- `make hosttest` all passed; `make fbkext` UUID
+  `52DB1F70-3A63-3E89-B4DB-B8C4B326FF8B`. Not installed/booted; hardware
+  validation still required. Report: `docs/local/hidpi-b3-logical-cursor-fix-report.md`.
+
