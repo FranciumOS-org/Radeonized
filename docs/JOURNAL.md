@@ -80273,3 +80273,12 @@ verified scaled tier.
   `make fbkext` built; UUID `52D64E5C-F186-3E2C-8440-21B11BF223E0` (x86_64).
   Not installed/booted; report
   `docs/local/hidpi-b3-1440-diag-recovery-report.md` (uncommitted).
+
+## 3bnd-ih (2026-12-27): controlled HUBP ADDR_CONFIG experiment for 1440 diag
+
+- In `b3ApplySlot`, only when `-rbgpufb1440diag` is active and the slot is
+  2880x1800, write HUBP0 `DCSURF_ADDR_CONFIG = 0x21002` (Linux v6.6-derived
+  requirement; live readback had been 0). `b3RestoreNative` now restores
+  `hubp_addr_config` from the snapshot.
+- 1440 stays off by default; 1600 path unchanged. `make hosttest` passed;
+  `make fbkext` UUID `0597886C-1B98-3944-83EA-AE22C19A390C`. Not booted.

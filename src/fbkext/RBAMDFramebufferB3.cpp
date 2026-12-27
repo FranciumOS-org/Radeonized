@@ -388,6 +388,11 @@ bool RBAMDFramebuffer::b3ApplySlot(unsigned index)
     /* HUBP0 pitch/viewport, then DPP0 DSCL sequence (Linux v6.6
      * dpp1_dscl_set_scaler_manual_scale order). No OTG/PHY writes. */
     regs[seg + RB_DSCL_REG_HUBP_PITCH_OFF] = w.hubp_pitch;
+    if (b3Diag1440 && slot->plan.src_w == 2880u) {
+        /* Controlled 1440 experiment: Linux v6.6 derives DCSURF_ADDR_CONFIG
+         * 0x21002 for this 2880x1800 linear surface; the live value is 0. */
+        regs[seg + RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF] = 0x21002u;
+    }
     regs[seg + RB_DSCL_REG_HUBP_VP_DIM_OFF] = w.hubp_vp_dim;
     regs[seg + RB_DSCL_REG_HUBP_VP_START_OFF] = w.hubp_vp_start;
     regs[seg + RB_DSCL_REG_HUBP_VP_DIM_C_OFF] = w.hubp_vp_dim_c;
@@ -503,6 +508,8 @@ bool RBAMDFramebuffer::b3RestoreNative(void)
                 lastWhy = acq;
             } else {
                 regs[seg + RB_DSCL_REG_HUBP_PITCH_OFF] = s->hubp_pitch;
+                regs[seg + RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF] =
+                    s->hubp_addr_config;
                 regs[seg + RB_DSCL_REG_HUBP_VP_DIM_OFF] = s->hubp_vp_dim;
                 regs[seg + RB_DSCL_REG_HUBP_VP_START_OFF] = s->hubp_vp_start;
                 regs[seg + RB_DSCL_REG_HUBP_VP_DIM_C_OFF] = s->hubp_vp_dim_c;
