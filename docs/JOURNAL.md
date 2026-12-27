@@ -80177,3 +80177,16 @@ produced 7 `FAIL cursor:` lines and `hosttest: 7 FAILED`, restored pass.
 `make fbkext` built; UUID `9DF3CCD4-197F-3407-8C32-3778D43A8DC7` (x86_64).
 Not installed/booted; no hardware behavior verified; report at
 `docs/local/hidpi-b3-cursor-fix-report.md` (uncommitted).
+
+## 3bnd-ia (2026-12-27): restore 3bnd-hx cursor scaling after raw diagnostics
+
+Raw diagnostic `RBFBCurRaw` proved IOGraphics passes cursor coordinates in
+backing pixels (center logical 822,481 -> raw 1636,1018; right-bottom
+1599.98,0.016 -> raw 3188,1988, both ~2x), so the earlier hx revert was wrong.
+Re-applied hx by reverting the revert (`3dfe771`): `setCursorState()` converts
+x/y with `rb_cursor_scan_coord(..., geoW/scaled_w ...)` when a B3 scaled slot
+is active, while keeping the raw diagnostic fields and `RBFBCurRaw`.
+3bnd-hy (logical nominal/HiRes metadata) remains reverted.
+
+- `make hosttest` all passed; `make fbkext` UUID
+  `14953A61-5B69-3CA5-9291-F2B8EC2F37E2` (x86_64). Not booted.
