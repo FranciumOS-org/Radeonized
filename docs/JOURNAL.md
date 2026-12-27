@@ -80200,3 +80200,14 @@ now passes raw x/y to `rb_cursor_place()` and uses the scaled slot's
 2560x1600). `rb_cursor_scan_coord()` and its hx tests are removed; RBFBCurRaw
 diagnostics remain. `make hosttest` all passed; `make fbkext` UUID
 `FBCA0B74-254D-3163-95E7-762F3E59050C`. Not booted.
+
+## 3bnd-ic (2026-12-27): disable 1440x900 tier; only allow verified 5:4 ratio
+
+- Removed 2880x1800 (1440x900) from `rb_b3_tiers`; `RB_B3_FIRST_SRC_W/H`
+  now 3200x2000 and tier count 3.
+- `rb_dscl_plan_build()` now refuses ratios other than exactly 5:4
+  (`src*4 == dst*5`) with `RB_DSCL_E_TABLE`; 2880x1800 previously passed the
+  broad tap check but garbled the display with the vendored `_116` filter.
+- Hosttests updated: 3200x2000 plan accepted, 2880x1800 rejected, preinstall
+  only accepts the 1600x1000 tier; `make hosttest` all passed.
+- `make fbkext` UUID `5C02C8F2-9D00-33BF-A4A5-A88DD4195419` (x86_64). Not booted.
