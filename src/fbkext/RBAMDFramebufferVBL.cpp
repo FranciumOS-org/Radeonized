@@ -929,6 +929,12 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBAmtrFlipSnapped", amtrFlipSnapped);
     if (dbgPtr) { setProperty("RBFBAmtrFlipPtr", amtrFlipPtr, 64); }   /* 3bnd-dz */
     setProperty("RBFBAmtrFlipRefused", amtrFlipRefused, 64);
+#ifndef RBGPU_FB_VBL_HOSTTEST
+    setProperty("RBFBAmtrFlipPitch", (uint64_t)amtrFlipPitch, 32);
+    setProperty("RBFBAmtrFlipPitchExp", (uint64_t)amtrFlipPitchExp, 32);
+    setProperty("RBFBAmtrFlipPitchSets", amtrFlipPitchSets, 64);
+    setProperty("RBFBAmtrFlipPitchBad", amtrFlipPitchBad, 64);
+#endif
     if (amtrFlipSnapped) {
         if (dbgPtr) setProperty("RBFBAmtrFlipSnap", amtrFlipSnap,
                     (unsigned int)sizeof(amtrFlipSnap));

@@ -80282,3 +80282,12 @@ verified scaled tier.
   `hubp_addr_config` from the snapshot.
 - 1440 stays off by default; 1600 path unchanged. `make hosttest` passed;
   `make fbkext` UUID `0597886C-1B98-3944-83EA-AE22C19A390C`. Not booted.
+
+## 3bnd-ii (2026-12-27): read-only flip pitch probe
+
+- Add `RBFBAmtrFlipPitch`/`PitchExp`/`PitchSets`/`PitchBad`, read from
+  `_AMD_PIPE_FLIP+0x14` inside the 'amtr' path whenever a flip transaction is
+  seen. Expected width is the active scaled slot backing width, otherwise
+  `geoW`. No register write or pixel change.
+- `make hosttest` all passed; `make fbkext` UUID
+  `83AEA7DA-2BF4-3E4A-8124-C09FEC58AD3F`. Not installed.

@@ -600,6 +600,10 @@ bool RBAMDFramebuffer::start(IOService *provider)
     amtrFlipPtr = 0;
     amtrFlipRefused = 0;
     bzero(amtrFlipSnap, sizeof(amtrFlipSnap));
+    amtrFlipPitch = 0;
+    amtrFlipPitchExp = 0;
+    amtrFlipPitchSets = 0;
+    amtrFlipPitchBad = 0;
     {
         amtrArmed = argOn("-rbgpufbamtr");
     }
@@ -2733,6 +2737,23 @@ IOReturn RBAMDFramebuffer::setAttribute(IOSelect attribute, uintptr_t value)
                 amtrFlipSnapped = true;
             } else {
                 amtrFlipRefused = ps;
+            }
+        }
+        /* read-only flip pitch probe: flip+0x14 is the resource pitch in
+         * pixels. Expected width is the active scanout, or the scaled slot
+         * backing width while a B3 mode is active. */
+        if (amtrFlipSnapped) {
+            const volatile uint32_t *fp =
+                (const volatile uint32_t *)(uintptr_t)amtrFlipPtr;
+            const uint32_t pitch = fp[5];   /* +0x14 */
+            const uint32_t exp =
+                (scaledActive && scaledActiveSlot < RB_B3_MAX_MODES)
+                    ? scaledSlots[scaledActiveSlot].scaled_w : (uint32_t)geoW;
+            amtrFlipPitch = pitch;
+            amtrFlipPitchExp = exp;
+            amtrFlipPitchSets++;
+            if (pitch != exp) {
+                amtrFlipPitchBad++;
             }
         }
         /* 2wh: and the write. The address is _AMD_PIPE_FLIP +0x08/+0x0c, a

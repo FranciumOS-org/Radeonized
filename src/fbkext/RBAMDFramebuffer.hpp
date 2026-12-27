@@ -345,6 +345,10 @@ private:
     uint64_t amtrFlipPtr;
     uint64_t amtrFlipRefused;
     uint8_t  amtrFlipSnap[kAmtrFlipBytes];
+    uint32_t amtrFlipPitch;
+    uint32_t amtrFlipPitchExp;
+    uint64_t amtrFlipPitchSets;
+    uint64_t amtrFlipPitchBad;
 
     /* 2wh: the first write to the display engine. The decision logic is
      * src/common/rb_hubp.h, proven by the hosttest; these are the mechanism's
