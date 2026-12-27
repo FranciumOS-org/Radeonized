@@ -80226,3 +80226,12 @@ diagnostics remain. `make hosttest` all passed; `make fbkext` UUID
   break-it (5:4 gate multiplier 5->4) produced 39 FAIL, restored and passed;
   `make fbkext` UUID `5C02C8F2-9D00-33BF-A4A5-A88DD4195419` (x86_64).
   Report: `docs/local/hidpi-b3-1440-fix-report.md` (uncommitted).
+
+## 3bnd-ie (2026-12-27): re-enable 1440 tier for failure-state capture
+
+- Reverted 3bnd-ic to restore the 2880x1800 tier and remove the exact-5:4
+  gate, purely to reproduce the 1440x900 failure with an immediate ioreg
+  snapshot of `RBFBScaledActiveIdx`, `RBFBScaledWriteOk`, `RBFBReadbackOk`,
+  `RBFBScaledWhy`, `RBFBScaledId0/1` before switching back.
+- `make hosttest` all passed; `make fbkext` UUID
+  `FBCA0B74-254D-3163-95E7-762F3E59050C`. Not booted.
