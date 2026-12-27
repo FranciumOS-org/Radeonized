@@ -80190,3 +80190,13 @@ is active, while keeping the raw diagnostic fields and `RBFBCurRaw`.
 
 - `make hosttest` all passed; `make fbkext` UUID
   `14953A61-5B69-3CA5-9291-F2B8EC2F37E2` (x86_64). Not booted.
+
+## 3bnd-ib (2026-12-27): cursor clamp uses active backing size, no double scale
+
+Raw data showed IOGraphics sends backing coordinates and DPP also scales the
+cursor plane; the 3bnd-hx 0.8 pre-scale was applied twice. `setCursorState()`
+now passes raw x/y to `rb_cursor_place()` and uses the scaled slot's
+3200x2000 dims as the clamp bounds when scaledActive (native remains
+2560x1600). `rb_cursor_scan_coord()` and its hx tests are removed; RBFBCurRaw
+diagnostics remain. `make hosttest` all passed; `make fbkext` UUID
+`FBCA0B74-254D-3163-95E7-762F3E59050C`. Not booted.
