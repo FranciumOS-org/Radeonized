@@ -80211,3 +80211,18 @@ diagnostics remain. `make hosttest` all passed; `make fbkext` UUID
 - Hosttests updated: 3200x2000 plan accepted, 2880x1800 rejected, preinstall
   only accepts the 1600x1000 tier; `make hosttest` all passed.
 - `make fbkext` UUID `5C02C8F2-9D00-33BF-A4A5-A88DD4195419` (x86_64). Not booted.
+
+## 3bnd-id (2026-12-27): 1440x900 re-enable investigation — no concrete fix, stays disabled
+
+- Reviewed old-branch root-cause docs (`b3-objcc-semantics-report`,
+  `b3-variant-fix-report`, `b3-dscl-latch-report`) and old hosttest: the
+  previous 2880x1800 plan was already valid and its values (`ratio 0x90000`,
+  fields `0x01200000`, init `0x03100000`/`0x02900000`, `v_init_bot 0x03b00000`,
+  taps 4/3, LB_2, pitch `0xb3f`, viewport `0x07080b40`) are what the current
+  builder would produce without the exact-5:4 gate. The vendored `_116` tables
+  cover 1.0 <= ratio < 4/3, so the 5:4 gate was a post-disable policy, not the
+  garble cause. Old docs still record H2880 garble root cause UNKNOWN.
+- No source change; 1440 remains disabled. `make hosttest` passed (665 ok);
+  break-it (5:4 gate multiplier 5->4) produced 39 FAIL, restored and passed;
+  `make fbkext` UUID `5C02C8F2-9D00-33BF-A4A5-A88DD4195419` (x86_64).
+  Report: `docs/local/hidpi-b3-1440-fix-report.md` (uncommitted).
