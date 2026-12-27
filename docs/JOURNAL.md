@@ -80235,3 +80235,13 @@ diagnostics remain. `make hosttest` all passed; `make fbkext` UUID
   `RBFBScaledWhy`, `RBFBScaledId0/1` before switching back.
 - `make hosttest` all passed; `make fbkext` UUID
   `FBCA0B74-254D-3163-95E7-762F3E59050C`. Not booted.
+
+## 3bnd-if (2026-12-27): re-disable 1440x900 after failure capture
+
+Failure capture showed B3 write/readback succeeded for 2880x1800 but visual
+corruption remained and recovering to 1600 froze the display. 1440x900 is
+therefore disabled again by reverting the diagnostic re-enable (`d1249c1`,
+re-applying 3bnd-ic tier/mapping policy: tier table 3200x2000/3840x2400/
+4096x2560 and exact 5:4 plan ratio). `make hosttest` all passed; `make fbkext`
+UUID `5C02C8F2-9D00-33BF-A4A5-A88DD4195419`. 1600x1000 remains the only
+verified scaled tier.
