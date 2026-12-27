@@ -80291,3 +80291,11 @@ verified scaled tier.
   `geoW`. No register write or pixel change.
 - `make hosttest` all passed; `make fbkext` UUID
   `83AEA7DA-2BF4-3E4A-8124-C09FEC58AD3F`. Not installed.
+
+## 3bnd-ij (2026-12-27): reset flip-pitch counters on each scaled apply
+
+The 1440 probe showed pitch/exp 3200 because the values were from the previous
+1600-mode flips; the counters were not reset on mode switch. `b3ApplySlot`
+now clears `amtrFlipPitch/PitchExp/PitchSets/PitchBad` on success so the next
+read measures flips in the new mode only. `make hosttest` passed; `make fbkext`
+UUID `C459A25F-6357-3F6F-B696-60B35855260C`. Not booted.
