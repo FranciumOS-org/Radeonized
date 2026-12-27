@@ -53,6 +53,7 @@ struct rb_dscl_plan {
     uint32_t lb_config;
     uint32_t flags;
     uint32_t why;
+    uint32_t allow_unverified;
 };
 
 /* dc_fixpt_from_fraction() + truncate(19) + dc_fixpt_u3d19(). */
@@ -260,10 +261,30 @@ static inline const uint16_t *rb_dscl_linux_coef_3tap(uint32_t ratio_q19)
     return rb_dscl_coef_3tap_116;
 }
 
+/* 3bnd-ig: only the verified 5:4 ratio is accepted by default. The
+ * diagnostic 1440x900 tier is exact 9:8 and is accepted only when the
+ * caller passes allow_unverified. */
+static inline int rb_dscl_ratio_allowed(uint32_t src_w, uint32_t src_h,
+                                        uint32_t dst_w, uint32_t dst_h,
+                                        int allow_unverified)
+{
+    if ((uint64_t)src_w * 4ull == (uint64_t)dst_w * 5ull &&
+        (uint64_t)src_h * 4ull == (uint64_t)dst_h * 5ull) {
+        return 1;
+    }
+    if (allow_unverified &&
+        (uint64_t)src_w * 8ull == (uint64_t)dst_w * 9ull &&
+        (uint64_t)src_h * 8ull == (uint64_t)dst_h * 9ull) {
+        return 1;
+    }
+    return 0;
+}
+
 /* Build a Linux-direction plan (src/dst). Writes *out only on success. */
-static inline int rb_dscl_plan_build(uint32_t src_w, uint32_t src_h,
-                                     uint32_t dst_w, uint32_t dst_h,
-                                     struct rb_dscl_plan *out)
+static inline int rb_dscl_plan_build_opt(uint32_t src_w, uint32_t src_h,
+                                         uint32_t dst_w, uint32_t dst_h,
+                                         int allow_unverified,
+                                         struct rb_dscl_plan *out)
 {
     struct rb_dscl_plan plan;
     uint32_t ceil_vratio;
@@ -290,15 +311,17 @@ static inline int rb_dscl_plan_build(uint32_t src_w, uint32_t src_h,
         (uint64_t)src_h > 4ull * dst_h) {
         return RB_DSCL_E_RATIO;
     }
-    /* 3bnd-ic: the only vendored coefficient set is the 5:4 ratio
-     * (3200x2000 -> 2560x1600). Other ratios (e.g. 2880x1800 = 9:8) have no
-     * verified table; refuse them here instead of letting preinstall accept
-     * them and produce garbled DSCL output. */
-    if ((uint64_t)src_w * 4ull != (uint64_t)dst_w * 5ull ||
-        (uint64_t)src_h * 4ull != (uint64_t)dst_h * 5ull) {
+    if (!rb_dscl_ratio_allowed(src_w, src_h, dst_w, dst_h,
+                               allow_unverified)) {
         return RB_DSCL_E_TABLE;
     }
 
+    {
+        const int verified =
+            ((uint64_t)src_w * 4ull == (uint64_t)dst_w * 5ull &&
+             (uint64_t)src_h * 4ull == (uint64_t)dst_h * 5ull);
+        plan.allow_unverified = (allow_unverified && !verified) ? 1u : 0u;
+    }
     plan.src_w = src_w;
     plan.src_h = src_h;
     plan.dst_w = dst_w;
@@ -356,6 +379,13 @@ static inline int rb_dscl_plan_build(uint32_t src_w, uint32_t src_h,
     return RB_DSCL_OK;
 }
 
+static inline int rb_dscl_plan_build(uint32_t src_w, uint32_t src_h,
+                                     uint32_t dst_w, uint32_t dst_h,
+                                     struct rb_dscl_plan *out)
+{
+    return rb_dscl_plan_build_opt(src_w, src_h, dst_w, dst_h, 0, out);
+}
+
 /* Recompute from the plan's own dimensions; report the first mismatch. */
 static inline int rb_dscl_plan_check(const struct rb_dscl_plan *p)
 {
@@ -365,10 +395,16 @@ static inline int rb_dscl_plan_check(const struct rb_dscl_plan *p)
     if (!p) {
         return RB_DSCL_E_ARGS;
     }
-    why = rb_dscl_plan_build(p->src_w, p->src_h, p->dst_w, p->dst_h,
-                             &rebuilt);
+    if (p->allow_unverified > 1u) {
+        return RB_DSCL_E_ARGS;
+    }
+    why = rb_dscl_plan_build_opt(p->src_w, p->src_h, p->dst_w, p->dst_h,
+                                 p->allow_unverified ? 1 : 0, &rebuilt);
     if (why != RB_DSCL_OK) {
         return why;
+    }
+    if (p->allow_unverified != rebuilt.allow_unverified) {
+        return RB_DSCL_E_TABLE;
     }
     if (p->h_ratio_q19 != rebuilt.h_ratio_q19 ||
         p->v_ratio_q19 != rebuilt.v_ratio_q19 ||

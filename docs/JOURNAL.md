@@ -80245,3 +80245,31 @@ re-applying 3bnd-ic tier/mapping policy: tier table 3200x2000/3840x2400/
 4096x2560 and exact 5:4 plan ratio). `make hosttest` all passed; `make fbkext`
 UUID `5C02C8F2-9D00-33BF-A4A5-A88DD4195419`. 1600x1000 remains the only
 verified scaled tier.
+
+## 3bnd-ig (2026-12-27): 1440 diag capture and deterministic restore retry (1440 stays disabled)
+
+- Re-examined 1440x900 garble: no concrete fix found; default 1440 remains
+  disabled. The prior `RBFBHubp*` readings (Config=8, Tiling=128, AddrCfg=0,
+  Pitch=2559, ActiveW=2560) are boot-time cached values from `hubpSetup()`,
+  not live B3-applied state, so they do not prove live HUBP equivalence. The
+  2880x1800 plan is formula-valid (ratio 1.125 inside the `_116` range, taps
+  4/3, LB_2) and `WriteOk/ReadbackOk=2` only prove the words read back, not
+  correct scanout. Remaining candidates: DMUB lock path, live surface/tiling
+  or stride mismatch, and post-failure compositor state.
+- `rb_dscl.h`/`rb_b3.h`: the default gate still admits only exact 5:4; opt-in
+  `allow_unverified` admits exactly 9:8. `-rbgpufb1440diag` (requires the
+  scaled write arm) exposes 2880x1800 only when requested; default tiers and
+  mode IDs are unchanged.
+- Diagnostics: `b3ApplySlot` fills `rb_b3_capture` on every attempt with live
+  readback HUBP SURFACE_CONFIG/ADDR_CONFIG/TILING_CONFIG, pitch/viewport and
+  all DSCL plan/actual words, published as `RBFBCap*`; restore never clears it.
+- Recovery: `b3RestoreNative` retries the snapshot restore up to 2 attempts,
+  counts `RBFBScaledRestoreRetries`, and always clears `scaledActive`/slot on
+  both success and failure so a failed restore cannot leave stale active state.
+  HUBP/DPP writes only; no clock/PHY/link/backlight/voltage changes.
+- Tests: `make hosttest` all passed (665 ok); break-it (`rb_b3_restore_next`
+  returning CLEAR instead of RETRY) produced real `FAIL b3:595`
+  (`hosttest: 1 FAILED`, exit 2); restored byte-identical and passed.
+  `make fbkext` built; UUID `52D64E5C-F186-3E2C-8440-21B11BF223E0` (x86_64).
+  Not installed/booted; report
+  `docs/local/hidpi-b3-1440-diag-recovery-report.md` (uncommitted).

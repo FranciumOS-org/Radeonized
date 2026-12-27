@@ -1261,12 +1261,14 @@ private:
      * and gates setDetailedTimings/validate success and every HUBP/DPP
      * write. The mode table additions exist only after an accepted array. */
     bool               scaledWriteArmed;
+    bool               b3Diag1440;      /* -rbgpufb1440diag, default off */
     uint32_t           scaledCount;
     uint32_t           scaledActiveSlot;
     bool               scaledActive;
     struct rb_b3_slot  scaledSlots[RB_B3_MAX_MODES];
     struct rb_dscl_snapshot scaledSnap;
     bool               scaledSnapValid;
+    struct rb_b3_capture b3Cap;
     uint64_t           setTimingCalls;
     uint64_t           setTimingModes;
     uint32_t           setTimingWhy;
@@ -1274,11 +1276,12 @@ private:
     bool               setTimingBaseCalled;
     bool               preinstallDone;
     uint32_t           preinstallWhy;
-    uint32_t           preinstallTierWhy[RB_B3_TIER_COUNT];
+    uint32_t           preinstallTierWhy[RB_B3_MAX_TIERS];
     uint64_t           scaledWriteCalls;
     uint64_t           scaledWriteOk;
     uint64_t           scaledReadbackOk;
     uint64_t           scaledRestores;
+    uint64_t           scaledRestoreRetries;
     uint64_t           scaledRollbacks;
     uint64_t           scaledRollbackFails;
     uint32_t           scaledWhy;

@@ -20,6 +20,9 @@
 #define RB_DSCL_REG_SEG 2u
 
 /* HUBP0 (BASE_IDX 2). */
+#define RB_DSCL_REG_HUBP_SURFACE_CONFIG_OFF   0x05e5u
+#define RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF      0x05e6u
+#define RB_DSCL_REG_HUBP_TILING_CONFIG_OFF    0x05e7u
 #define RB_DSCL_REG_HUBP_PITCH_OFF            0x0607u
 #define RB_DSCL_REG_HUBP_VP_START_OFF         0x05e9u
 #define RB_DSCL_REG_HUBP_VP_DIM_OFF           0x05eau
@@ -200,6 +203,9 @@ static inline uint32_t rb_dscl_lb_memory_ctrl_field(uint32_t lb_config)
 }
 
 struct rb_dscl_snapshot {
+    uint32_t hubp_surface_config;
+    uint32_t hubp_addr_config;
+    uint32_t hubp_tiling_config;
     uint32_t hubp_pitch;
     uint32_t hubp_vp_start;
     uint32_t hubp_vp_dim;
@@ -236,6 +242,9 @@ static inline int rb_dscl_snapshot_read(const volatile uint32_t *regs,
     if (!regs || !out) {
         return 1;
     }
+    s.hubp_surface_config = regs[seg + RB_DSCL_REG_HUBP_SURFACE_CONFIG_OFF];
+    s.hubp_addr_config = regs[seg + RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF];
+    s.hubp_tiling_config = regs[seg + RB_DSCL_REG_HUBP_TILING_CONFIG_OFF];
     s.hubp_pitch = regs[seg + RB_DSCL_REG_HUBP_PITCH_OFF];
     s.hubp_vp_start = regs[seg + RB_DSCL_REG_HUBP_VP_START_OFF];
     s.hubp_vp_dim = regs[seg + RB_DSCL_REG_HUBP_VP_DIM_OFF];

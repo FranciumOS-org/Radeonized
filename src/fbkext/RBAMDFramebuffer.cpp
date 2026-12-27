@@ -677,6 +677,7 @@ bool RBAMDFramebuffer::start(IOService *provider)
     scalerArmed = false;
     scalerPublished = false;
     scaledWriteArmed = false;
+    b3Diag1440 = false;
     scalerMaxW = RB_B2_SCALER_MAX_W;
     scalerMaxH = RB_B2_SCALER_MAX_H;
     validateCalls = 0;
@@ -700,6 +701,11 @@ bool RBAMDFramebuffer::start(IOService *provider)
          * used because opt-in tokens have no default table entry. */
         scaledWriteArmed = argOn("-rbgpufbscaledwrite") &&
                            !argOn("-rbgpustock") && !argOn("-rbgpuoff");
+        /* 3bnd-ig: diagnostic-only 1440x900 exposure, default off. Rule 30:
+         * -rbgpufb1440diag begins with '-rbgpufb1', which no other token
+         * shares; it neither prefixes nor is prefixed by any existing
+         * -rbgpufb* name. It also requires the scaled write arm. */
+        b3Diag1440 = scaledWriteArmed && argOn("-rbgpufb1440diag");
     }
 
     /* #13 (3iss-d): rule 30 - -rbgpufbedid has no prefix neighbour in the

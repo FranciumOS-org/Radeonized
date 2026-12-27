@@ -15,6 +15,9 @@ static int fails;
 #define A(c) do { if (!(c)) { printf("FAIL b3:%d: %s\n", __LINE__, #c); fails++; } } while (0)
 
 _Static_assert(RB_DSCL_REG_SEG == 2u, "base idx");
+_Static_assert(RB_DSCL_REG_HUBP_SURFACE_CONFIG_OFF == regHUBP0_DCSURF_SURFACE_CONFIG, "surface config");
+_Static_assert(RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF == regHUBP0_DCSURF_ADDR_CONFIG, "addr config");
+_Static_assert(RB_DSCL_REG_HUBP_TILING_CONFIG_OFF == regHUBP0_DCSURF_TILING_CONFIG, "tiling config");
 _Static_assert(RB_DSCL_REG_HUBP_PITCH_OFF == regHUBPREQ0_DCSURF_SURFACE_PITCH, "pitch");
 _Static_assert(RB_DSCL_REG_HUBP_VP_START_OFF == regHUBP0_DCSURF_PRI_VIEWPORT_START, "vp start");
 _Static_assert(RB_DSCL_REG_HUBP_VP_DIM_OFF == regHUBP0_DCSURF_PRI_VIEWPORT_DIMENSION, "vp dim");
@@ -469,6 +472,129 @@ int b3_tests(void)
     A(rb_b3_validate_gate(0, 1) == RB_B2_DRY_RUN);
     A(rb_b3_validate_gate(1, 0) == RB_B3_VALIDATE_E_PLAN);
     A(rb_b3_validate_gate(1, 1) == RB_B2_OK);
+
+
+    /* 3bnd-ig: diagnostic 1440x900 tier is opt-in only. The default plan
+     * builder still refuses 9:8; the diagnostic flag allows exactly 9:8. */
+    A(rb_dscl_ratio_allowed(3200, 2000, 2560, 1600, 0));
+    A(rb_dscl_ratio_allowed(3200, 2000, 2560, 1600, 1));
+    A(!rb_dscl_ratio_allowed(2880, 1800, 2560, 1600, 0));
+    A(rb_dscl_ratio_allowed(2880, 1800, 2560, 1600, 1));
+    A(!rb_dscl_ratio_allowed(3840, 2400, 2560, 1600, 1));
+    {
+        struct rb_dscl_plan pd, pdiag;
+        struct rb_dscl_words wd;
+        memset(&pd, 0x5a, sizeof(pd));
+        memset(&pdiag, 0, sizeof(pdiag));
+        A(rb_dscl_plan_build_opt(2880, 1800, 2560, 1600, 1, &pdiag) ==
+          RB_DSCL_OK);
+        A(pdiag.allow_unverified == 1u);
+        A(pdiag.h_ratio_q19 == 0x90000u && pdiag.v_ratio_q19 == 0x90000u);
+        A(pdiag.h_init_q19 == 0x188000u && pdiag.v_init_q19 == 0x148000u);
+        A(pdiag.h_taps == 4u && pdiag.v_taps == 3u);
+        A(pdiag.lb_config == RB_DSCL_LB_2);
+        A(rb_dscl_plan_check(&pdiag) == RB_DSCL_OK);
+        A(rb_dscl_words_build(&pdiag, &wd) == RB_DSCL_OK);
+        A(wd.hubp_pitch == 0x0b3fu);
+        A(wd.hubp_vp_dim == 0x07080b40u);
+        A(wd.dscl_h_ratio == 0x01200000u);
+        A(wd.dscl_h_init == 0x03100000u);
+        A(wd.dscl_v_init == 0x02900000u);
+        A(wd.dscl_v_init_bot == 0x03b00000u);
+        /* A plan built without the flag cannot be silently reused. */
+        A(rb_dscl_plan_build_opt(2880, 1800, 2560, 1600, 0, &pd) ==
+          RB_DSCL_E_TABLE);
+        A(pd.src_w == 0x5a5a5a5au);
+        A(rb_dscl_plan_build(2880, 1800, 2560, 1600, &pd) ==
+          RB_DSCL_E_TABLE);
+    }
+    A(rb_b3_tier_count(0) == 3u);
+    A(rb_b3_tier_count(1) == 4u);
+    {
+        struct rb_b3_tier t;
+        A(rb_b3_tier_at(0, 0, &t) && t.w == 3200u && t.h == 2000u);
+        A(!rb_b3_tier_at(0, 3, &t));
+        A(rb_b3_tier_at(1, 0, &t) && t.w == 2880u && t.h == 1800u);
+        A(rb_b3_tier_at(1, 1, &t) && t.w == 3200u && t.h == 2000u);
+        A(!rb_b3_tier_at(1, 4, &t));
+        A(!rb_b3_tier_at(1, 0, NULL));
+    }
+    {
+        uint8_t cand[RB_V2_SIZE];
+        struct rb_b3_slot slot;
+        memset(&slot, 0, sizeof(slot));
+        A(rb_b3_slot_validate(native, 1, 1, cand, &slot) == RB_B3_E_SHAPE);
+        memcpy(cand, native, sizeof(cand));
+        rb_timing_put32(cand + RB_V2_HSCALED, 2880);
+        rb_timing_put32(cand + RB_V2_VSCALED, 1800);
+        A(rb_b3_slot_validate(native, 1, 1, cand, &slot) == RB_B3_E_PLAN);
+        A(rb_b3_slot_validate_opt(native, 1, 1, cand, 1, &slot) == RB_B3_OK);
+        A(slot.plan.allow_unverified == 1u);
+        A(rb_b3_slot_plan_ok(&slot, 2560, 1600));
+        A(rb_b3_preinstall_candidate_wh(native, cand, 2880, 1800, &slot) ==
+          RB_B3_E_PLAN);
+        A(rb_b3_preinstall_candidate_wh_opt(native, cand, 2880, 1800, 1,
+                                            &slot) == RB_B3_OK);
+    }
+    {
+        struct rb_b3_slot built[RB_B3_MAX_MODES];
+        uint32_t why[RB_B3_MAX_TIERS];
+        unsigned n;
+
+        memset(why, 0xaa, sizeof(why));
+        memset(built, 0, sizeof(built));
+        n = rb_b3_preinstall_all_opt(native, 1, built, RB_B3_MAX_MODES, why);
+        A(n == 2u);
+        A(why[0] == RB_B3_OK && why[1] == RB_B3_OK &&
+          why[2] == RB_B3_E_PLAN && why[3] == RB_B3_E_PLAN);
+        A(built[0].scaled_w == 2880 && built[0].scaled_h == 1800);
+        A(built[1].scaled_w == 3200 && built[1].scaled_h == 2000);
+        A(built[0].plan.allow_unverified == 1u);
+        A(built[1].plan.allow_unverified == 0u);
+    }
+    /* HUBP0 surface config/tiling diagnostics offsets agree with the old
+     * canonical HUBP table, and the snapshot reader captures all three. */
+    A(rb_hubp_dw(0u, RB_HUBP_REG_CONFIG) ==
+      RB_DSCL_REG_HUBP_SURFACE_CONFIG_OFF);
+    A(rb_hubp_dw(0u, RB_HUBP_REG_ADDR_CFG) ==
+      RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF);
+    A(rb_hubp_dw(0u, RB_HUBP_REG_TILING) ==
+      RB_DSCL_REG_HUBP_TILING_CONFIG_OFF);
+    {
+        uint32_t regs[0x34c0u + 0x0e00u];
+        struct rb_dscl_snapshot snap, act;
+        struct rb_dscl_words planw;
+        struct rb_b3_capture cap;
+        memset(regs, 0, sizeof(regs));
+        regs[RB_DSCL_REG_SEG + RB_DSCL_REG_HUBP_SURFACE_CONFIG_OFF] = 0x00000008u;
+        regs[RB_DSCL_REG_SEG + RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF] = 0x00110100u;
+        regs[RB_DSCL_REG_SEG + RB_DSCL_REG_HUBP_TILING_CONFIG_OFF] = 0x00000010u;
+        regs[RB_DSCL_REG_SEG + RB_DSCL_REG_HUBP_PITCH_OFF] = 0x0b3fu;
+        regs[RB_DSCL_REG_SEG + RB_DSCL_REG_HUBP_VP_DIM_OFF] = 0x07080b40u;
+        A(rb_dscl_snapshot_read(regs, RB_DSCL_REG_SEG, &snap) == 0);
+        A(snap.hubp_surface_config == 0x8u);
+        A(snap.hubp_addr_config == 0x00110100u);
+        A(snap.hubp_tiling_config == 0x10u);
+        memset(&planw, 0, sizeof(planw));
+        memset(&act, 0, sizeof(act));
+        act = snap;
+        act.dscl_scl_mode = 1u;
+        rb_b3_capture_fill(&cap, 3u, RB_B3_E_READBACK, 1, 0, &planw, &act);
+        A(cap.valid == 1);
+        A(cap.idx == 3u && cap.why == RB_B3_E_READBACK);
+        A(cap.write_ok == 1u && cap.readback_ok == 0u);
+        A(cap.hubp_surf_cfg == 0x8u);
+        A(cap.hubp_addr_cfg == 0x00110100u);
+        A(cap.hubp_tiling == 0x10u);
+        A(cap.pitch == 0x0b3fu && cap.vp_dim == 0x07080b40u);
+        rb_b3_capture_fill(NULL, 3u, 0, 0, 0, NULL, NULL);
+    }
+    /* Restore retry policy: one retry, then clear active state regardless. */
+    A(rb_b3_restore_max_attempts() == 2u);
+    A(rb_b3_restore_next(0u, 1) == RB_B3_RESTORE_DONE);
+    A(rb_b3_restore_next(0u, 0) == RB_B3_RESTORE_RETRY);
+    A(rb_b3_restore_next(1u, 1) == RB_B3_RESTORE_DONE);
+    A(rb_b3_restore_next(1u, 0) == RB_B3_RESTORE_CLEAR);
 
     return fails;
 }

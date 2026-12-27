@@ -27,6 +27,9 @@
 #define RB_B3_FIRST_SRC_W     3200u
 #define RB_B3_FIRST_SRC_H     2000u
 #define RB_B3_TIER_COUNT      3u
+#define RB_B3_MAX_TIERS       4u
+#define RB_B3_DIAG1440_SRC_W  2880u
+#define RB_B3_DIAG1440_SRC_H  1800u
 
 struct rb_b3_tier {
     uint32_t w;
@@ -37,16 +40,48 @@ struct rb_b3_tier {
  * Every entry is <= the 5120x3200 scaler declaration; each is validated by
  * the same slot/plan path before it is exposed. */
 static const struct rb_b3_tier rb_b3_tiers[RB_B3_TIER_COUNT] = {
-    /* 1440x900 (2880x1800) is deliberately disabled: the vendored DSCL
-     * coefficient table is only proven for the 5:4 ratio used by 1600x1000;
-     * 2880x1800 (9:8) garbled the display. Do not re-add without a matching
-     * coefficient table and hosttest. */
     { 3200u, 2000u }, /* 1600x1000 logical */
     { 3840u, 2400u }, /* 1920x1200 logical */
     { 4096u, 2560u }  /* 2048x1280 logical */
 };
 
-#if RB_B3_TIER_COUNT > RB_B3_MAX_MODES
+/* 3bnd-ig: 1440x900 (2880x1800) remains disabled by default. It is exposed
+ * only for a single diagnostic capture when -rbgpufb1440diag is set (and the
+ * scaled write arm is on), because its 9:8 ratio is still unverified. */
+static const struct rb_b3_tier rb_b3_diag1440_tier = {
+    RB_B3_DIAG1440_SRC_W, RB_B3_DIAG1440_SRC_H
+};
+
+static inline unsigned rb_b3_tier_count(int diag1440)
+{
+    return diag1440 ? (RB_B3_TIER_COUNT + 1u) : RB_B3_TIER_COUNT;
+}
+
+static inline int rb_b3_tier_at(int diag1440, unsigned i,
+                                struct rb_b3_tier *out)
+{
+    if (!out) {
+        return 0;
+    }
+    if (diag1440) {
+        if (i == 0u) {
+            *out = rb_b3_diag1440_tier;
+            return 1;
+        }
+        if (i > RB_B3_TIER_COUNT) {
+            return 0;
+        }
+        *out = rb_b3_tiers[i - 1u];
+        return 1;
+    }
+    if (i >= RB_B3_TIER_COUNT) {
+        return 0;
+    }
+    *out = rb_b3_tiers[i];
+    return 1;
+}
+
+#if RB_B3_MAX_TIERS > RB_B3_MAX_MODES
 #error "preinstall tier table exceeds the mode slot table"
 #endif
 
@@ -89,6 +124,78 @@ struct rb_b3_slot {
     uint32_t scaled_h;
     struct rb_dscl_plan plan;
 };
+
+/* 3bnd-ig: read-only capture of the most recent scaled apply attempt. It is
+ * filled only by the apply path, never by a native switch, so a failed
+ * 1440 attempt remains legible after returning to 1600/native. */
+struct rb_b3_capture {
+    int valid;
+    uint32_t idx;
+    uint32_t why;
+    uint32_t write_ok;
+    uint32_t readback_ok;
+    uint32_t hubp_surf_cfg;
+    uint32_t hubp_addr_cfg;
+    uint32_t hubp_tiling;
+    uint32_t pitch;
+    uint32_t vp_start;
+    uint32_t vp_dim;
+    struct rb_dscl_words plan;
+    struct rb_dscl_snapshot act;
+};
+
+static inline void rb_b3_capture_fill(struct rb_b3_capture *c, unsigned idx,
+                                      uint32_t why, int write_ok,
+                                      int readback_ok,
+                                      const struct rb_dscl_words *plan,
+                                      const struct rb_dscl_snapshot *act)
+{
+    if (!c) {
+        return;
+    }
+    memset(c, 0, sizeof(*c));
+    c->valid = 1;
+    c->idx = idx;
+    c->why = why;
+    c->write_ok = write_ok ? 1u : 0u;
+    c->readback_ok = readback_ok ? 1u : 0u;
+    if (plan) {
+        c->plan = *plan;
+    }
+    if (act) {
+        c->act = *act;
+        c->hubp_surf_cfg = act->hubp_surface_config;
+        c->hubp_addr_cfg = act->hubp_addr_config;
+        c->hubp_tiling = act->hubp_tiling_config;
+        c->pitch = act->hubp_pitch;
+        c->vp_start = act->hubp_vp_start;
+        c->vp_dim = act->hubp_vp_dim;
+    }
+}
+
+enum rb_b3_restore_step {
+    RB_B3_RESTORE_DONE = 0,
+    RB_B3_RESTORE_RETRY = 1,
+    RB_B3_RESTORE_CLEAR = 2
+};
+
+#define RB_B3_RESTORE_ATTEMPTS 2u
+
+static inline unsigned rb_b3_restore_max_attempts(void)
+{
+    return RB_B3_RESTORE_ATTEMPTS;
+}
+
+static inline unsigned rb_b3_restore_next(unsigned attempt, int ok)
+{
+    if (ok) {
+        return RB_B3_RESTORE_DONE;
+    }
+    if (attempt + 1u < RB_B3_RESTORE_ATTEMPTS) {
+        return RB_B3_RESTORE_RETRY;
+    }
+    return RB_B3_RESTORE_CLEAR;
+}
 
 struct rb_b3_preflight {
     int write_armed;
@@ -149,10 +256,11 @@ static inline uint32_t rb_b3_validate_gate(int write_armed, int plan_ok)
 /* Validate one OSData V2 for the scaled tier. On refusal *out is untouched.
  * Requires the write path to be armed (write_armed) and the captured native
  * timing to be the B2 base. The plan itself must build. */
-static inline uint32_t rb_b3_slot_validate(const uint8_t *native,
-                                           int base_ready, int armed,
-                                           const uint8_t *v2,
-                                           struct rb_b3_slot *out)
+static inline uint32_t rb_b3_slot_validate_opt(const uint8_t *native,
+                                               int base_ready, int armed,
+                                               const uint8_t *v2,
+                                               int allow_unverified,
+                                               struct rb_b3_slot *out)
 {
     struct rb_b3_slot s;
     uint32_t why;
@@ -186,11 +294,20 @@ static inline uint32_t rb_b3_slot_validate(const uint8_t *native,
     for (size_t i = 0; i < RB_V2_SIZE; i++) {
         s.v2[i] = v2[i];
     }
-    if (rb_dscl_plan_build(sw, sh, aw, ah, &s.plan) != RB_DSCL_OK) {
+    if (rb_dscl_plan_build_opt(sw, sh, aw, ah, allow_unverified,
+                               &s.plan) != RB_DSCL_OK) {
         return RB_B3_E_PLAN;
     }
     *out = s;
     return RB_B3_OK;
+}
+
+static inline uint32_t rb_b3_slot_validate(const uint8_t *native,
+                                           int base_ready, int armed,
+                                           const uint8_t *v2,
+                                           struct rb_b3_slot *out)
+{
+    return rb_b3_slot_validate_opt(native, base_ready, armed, v2, 0, out);
 }
 
 /* Startup preinstall gate. Every token/readiness term is opt-in; a false
@@ -221,11 +338,9 @@ static inline uint32_t rb_b3_preinstall_why(int write_armed,
  * captured native V2 and run the exact same slot validation the OS path
  * uses. Returns RB_B3_OK only when the candidate and plan are valid; *out is
  * written only on success. */
-static inline uint32_t rb_b3_preinstall_candidate_wh(const uint8_t *native,
-                                                     uint8_t *cand,
-                                                     uint32_t src_w,
-                                                     uint32_t src_h,
-                                                     struct rb_b3_slot *out)
+static inline uint32_t rb_b3_preinstall_candidate_wh_opt(
+    const uint8_t *native, uint8_t *cand, uint32_t src_w, uint32_t src_h,
+    int allow_unverified, struct rb_b3_slot *out)
 {
     struct rb_b3_slot tmp;
 
@@ -240,7 +355,8 @@ static inline uint32_t rb_b3_preinstall_candidate_wh(const uint8_t *native,
     rb_timing_put32(cand + RB_V2_SCALER_FLAGS, 0u);
     rb_timing_put32(cand + RB_V2_HSCALED, src_w);
     rb_timing_put32(cand + RB_V2_VSCALED, src_h);
-    const uint32_t why = rb_b3_slot_validate(native, 1, 1, cand, &tmp);
+    const uint32_t why = rb_b3_slot_validate_opt(native, 1, 1, cand,
+                                                 allow_unverified, &tmp);
     if (why != RB_B3_OK) {
         return why;
     }
@@ -248,8 +364,18 @@ static inline uint32_t rb_b3_preinstall_candidate_wh(const uint8_t *native,
     return RB_B3_OK;
 }
 
-/* Boolean wrapper for the first tier (2880x1800). Kept for callers that
- * only need the first candidate; *out is written only on success. */
+static inline uint32_t rb_b3_preinstall_candidate_wh(const uint8_t *native,
+                                                     uint8_t *cand,
+                                                     uint32_t src_w,
+                                                     uint32_t src_h,
+                                                     struct rb_b3_slot *out)
+{
+    return rb_b3_preinstall_candidate_wh_opt(native, cand, src_w, src_h, 0,
+                                             out);
+}
+
+/* Boolean wrapper for the first default tier (3200x2000). Kept for callers
+ * that only need the first candidate; *out is written only on success. */
 static inline int rb_b3_preinstall_candidate(const uint8_t *native,
                                              uint8_t *cand,
                                              struct rb_b3_slot *out)
@@ -263,39 +389,54 @@ static inline int rb_b3_preinstall_candidate(const uint8_t *native,
  * code (RB_B3_OK for an accepted slot). A refusal never stops later entries.
  * Entries past max_slots are refused with RB_B3_E_MODE. Returns the number
  * accepted. */
-static inline unsigned rb_b3_preinstall_all(const uint8_t *native,
-                                            struct rb_b3_slot *slots,
-                                            unsigned max_slots,
-                                            uint32_t *why)
+static inline unsigned rb_b3_preinstall_all_opt(const uint8_t *native,
+                                                int diag1440,
+                                                struct rb_b3_slot *slots,
+                                                unsigned max_slots,
+                                                uint32_t *why)
 {
     uint8_t cand[RB_V2_SIZE];
     unsigned accepted = 0u;
+    const unsigned tiers = rb_b3_tier_count(diag1440);
 
     if (!why) {
         return 0u;
     }
-    for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+    for (unsigned i = 0; i < tiers; i++) {
         why[i] = RB_B3_E_SHAPE;
     }
     if (!native || !slots) {
         return 0u;
     }
-    for (unsigned i = 0; i < RB_B3_TIER_COUNT; i++) {
+    for (unsigned i = 0; i < tiers; i++) {
+        struct rb_b3_tier t;
         struct rb_b3_slot tmp;
 
+        if (!rb_b3_tier_at(diag1440, i, &t)) {
+            why[i] = RB_B3_E_MODE;
+            continue;
+        }
         if (accepted >= max_slots) {
             why[i] = RB_B3_E_MODE;
             continue;
         }
         memset(&tmp, 0, sizeof(tmp));
-        why[i] = rb_b3_preinstall_candidate_wh(
-            native, cand, rb_b3_tiers[i].w, rb_b3_tiers[i].h, &tmp);
+        why[i] = rb_b3_preinstall_candidate_wh_opt(
+            native, cand, t.w, t.h, diag1440 ? 1 : 0, &tmp);
         if (why[i] == RB_B3_OK) {
             slots[accepted] = tmp;
             accepted++;
         }
     }
     return accepted;
+}
+
+static inline unsigned rb_b3_preinstall_all(const uint8_t *native,
+                                            struct rb_b3_slot *slots,
+                                            unsigned max_slots,
+                                            uint32_t *why)
+{
+    return rb_b3_preinstall_all_opt(native, 0, slots, max_slots, why);
 }
 
 static inline int rb_b3_slot_plan_ok(const struct rb_b3_slot *s,
@@ -314,12 +455,14 @@ static inline int rb_b3_slot_plan_ok(const struct rb_b3_slot *s,
     if (rb_dscl_plan_check(&s->plan) != RB_DSCL_OK) {
         return 0;
     }
-    if (rb_dscl_plan_build(s->plan.src_w, s->plan.src_h,
-                           s->plan.dst_w, s->plan.dst_h,
-                           &rebuild) != RB_DSCL_OK) {
+    if (rb_dscl_plan_build_opt(s->plan.src_w, s->plan.src_h,
+                               s->plan.dst_w, s->plan.dst_h,
+                               s->plan.allow_unverified ? 1 : 0,
+                               &rebuild) != RB_DSCL_OK) {
         return 0;
     }
-    if (rebuild.h_ratio_q19 != s->plan.h_ratio_q19 ||
+    if (rebuild.allow_unverified != s->plan.allow_unverified ||
+        rebuild.h_ratio_q19 != s->plan.h_ratio_q19 ||
         rebuild.v_ratio_q19 != s->plan.v_ratio_q19 ||
         rebuild.h_taps != s->plan.h_taps ||
         rebuild.v_taps != s->plan.v_taps ||
