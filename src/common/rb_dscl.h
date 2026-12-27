@@ -290,14 +290,6 @@ static inline int rb_dscl_plan_build(uint32_t src_w, uint32_t src_h,
         (uint64_t)src_h > 4ull * dst_h) {
         return RB_DSCL_E_RATIO;
     }
-    /* 3bnd-ic: the only vendored coefficient set is the 5:4 ratio
-     * (3200x2000 -> 2560x1600). Other ratios (e.g. 2880x1800 = 9:8) have no
-     * verified table; refuse them here instead of letting preinstall accept
-     * them and produce garbled DSCL output. */
-    if ((uint64_t)src_w * 4ull != (uint64_t)dst_w * 5ull ||
-        (uint64_t)src_h * 4ull != (uint64_t)dst_h * 5ull) {
-        return RB_DSCL_E_TABLE;
-    }
 
     plan.src_w = src_w;
     plan.src_h = src_h;

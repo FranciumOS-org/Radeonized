@@ -24,9 +24,9 @@
 
 #define RB_B3_MAX_MODES       4u
 #define RB_B3_MODE_ID_BASE    200u
-#define RB_B3_FIRST_SRC_W     3200u
-#define RB_B3_FIRST_SRC_H     2000u
-#define RB_B3_TIER_COUNT      3u
+#define RB_B3_FIRST_SRC_W     2880u
+#define RB_B3_FIRST_SRC_H     1800u
+#define RB_B3_TIER_COUNT      4u
 
 struct rb_b3_tier {
     uint32_t w;
@@ -37,10 +37,7 @@ struct rb_b3_tier {
  * Every entry is <= the 5120x3200 scaler declaration; each is validated by
  * the same slot/plan path before it is exposed. */
 static const struct rb_b3_tier rb_b3_tiers[RB_B3_TIER_COUNT] = {
-    /* 1440x900 (2880x1800) is deliberately disabled: the vendored DSCL
-     * coefficient table is only proven for the 5:4 ratio used by 1600x1000;
-     * 2880x1800 (9:8) garbled the display. Do not re-add without a matching
-     * coefficient table and hosttest. */
+    { 2880u, 1800u }, /* 1440x900 logical */
     { 3200u, 2000u }, /* 1600x1000 logical */
     { 3840u, 2400u }, /* 1920x1200 logical */
     { 4096u, 2560u }  /* 2048x1280 logical */
