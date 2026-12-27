@@ -80134,3 +80134,17 @@ comparison) produced `FAIL b3:459: rb_b3_snapshot_restored(&act, &snap)`,
 hardware behavior verified; report at `docs/local/hidpi-b3-readback-fix-report.md`
 (uncommitted).
 
+## 3bnd-hz (2026-12-27): B3 raw cursor coordinate diagnostics
+
+Diagnostic-only change to identify the cursor coordinate space in the
+1600x1000 scaled mode: `setCursorState()` now records the raw x/y received from
+IOGraphics plus the current scaled/active geometry, and `curPublish()` exposes
+`RBFBCurRaw="raw=<x>,<y> scaled=<0|1> active=<W>x<H> scan=<W>x<H>"`. No cursor
+positioning behavior changed and no register write path was added.
+
+- Verified `make hosttest` all passed; `make fbkext` UUID
+  `A0CEC2AE-CC29-3FA1-A5BF-169B58108062`; not installed/booted.
+- Next: install, select 1600x1000, move pointer inside/outside 1280x800 and
+  compare `RBFBCurRaw` with `NSEvent.mouseLocation` to establish whether the
+  coordinate space is logical 1600x1000 or backing 3200x2000.
+

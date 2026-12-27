@@ -144,6 +144,16 @@ IOReturn RBAMDFramebuffer::setCursorState(SInt32 x, SInt32 y, bool visible)
     curStates++;
     if (!curOn || !curImageOk) { curHwOff(); return kIOReturnUnsupported; }
 
+    curLastX = x;
+    curLastY = y;
+    curLastScaled = scaledActive;
+    curLastActiveW = geoW;
+    curLastActiveH = geoH;
+    if (scaledActive && scaledActiveSlot < RB_B3_MAX_MODES) {
+        curLastActiveW = scaledSlots[scaledActiveSlot].scaled_w;
+        curLastActiveH = scaledSlots[scaledActiveSlot].scaled_h;
+    }
+
     const struct rb_cursor_pos p =
         rb_cursor_place(x, y, curCls, curCls, geoW, geoH, visible ? 1 : 0);
     if (!p.enable) { curHwOff(); return kIOReturnSuccess; }
@@ -226,6 +236,11 @@ void RBAMDFramebuffer::curPublish(void)
              curOn, curReserved, curLive, curWhy, curImages, curWritten, curRefused,
              curStates, curCls, curSig, curSigChanges);
     setProperty("RBFBCurState", s);
+    snprintf(s, sizeof(s), "raw=%d,%d scaled=%d active=%ux%u scan=%ux%u",
+             (int)curLastX, (int)curLastY, curLastScaled ? 1 : 0,
+             (unsigned)curLastActiveW, (unsigned)curLastActiveH,
+             (unsigned)geoW, (unsigned)geoH);
+    setProperty("RBFBCurRaw", s);
     snprintf(s, sizeof(s), "ctl=%08x addr=%08x hi=%x size=%08x pos=%08x hot=%08x dst=%x "
              "set=%x ttu0=%08x ttu1=%08x cnvc=%08x hubp=%08x",
              curRead(RB_CUR_CONTROL), curRead(RB_CUR_ADDR), curRead(RB_CUR_ADDR_HI),

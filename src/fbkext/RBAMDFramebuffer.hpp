@@ -1474,6 +1474,11 @@ private:
     int                curWhy;
     uint32_t           curCls, curBuf, curRefKHz, curPixKHz, curSig, curSigChanges;
     uint64_t           curMc, curImages, curWritten, curRefused, curStates;
+    /* diagnostic only: raw IOGraphics cursor coords and the scaled-mode slot
+     * geometry seen by this callback; published by curPublish() */
+    SInt32             curLastX, curLastY;
+    uint32_t           curLastActiveW, curLastActiveH;
+    bool               curLastScaled;
     IOMemoryMap       *curMap;
     volatile uint32_t *curVram;
     uint32_t          *curScratch;
