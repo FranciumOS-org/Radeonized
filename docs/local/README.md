@@ -41,6 +41,9 @@
   flip 面宽度 2879（2880 档）/ 3199（3200 档），`FlipPitchBad=0`。
 - 已知未解决（下一步诊断）：切换分辨率瞬时花屏；关机阶段切回 1280x800；
   开机锁屏先以 1280x800 花屏后切换。
+- 最新诊断构建（3bnd-ip，只读切换记录）：UUID
+  `37015963-3C27-372D-8B27-4EA3D75AF079`，尚未由用户安装；采集步骤见
+  `docs/local/hidpi-b3-switch-glitch-diagnosis-report.md` 第 5 节。
 
 ## 4. 文档索引
 
@@ -62,6 +65,7 @@
 | `hidpi-b3-actual-pitch-success-report.md` / `-acceptance.md` | 3bnd-in 对齐 bytesPerRow + 实际 pitch 1440 成功实机报告与验收 |
 | `hidpi-b3-1440-promotion-report.md` / `-acceptance.md` | 3bnd-io 1440 提升为默认 B3 档报告与验收 |
 | `hidpi-b3-1440-default-runtime-report.md` / `-acceptance.md` | 1440 默认档运行时验收（UUID `512E6678…`） |
+| `hidpi-b3-switch-glitch-diagnosis-report.md` / `-acceptance.md` | 3bnd-ip 切换瞬态花屏静态诊断、只读切换记录与用户采集方案（UUID `37015963…`，待实机采集） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -75,6 +79,7 @@
 | `ca1a1f9` | 3bnd-in：保留 512B 对齐 bytesPerRow，HUBP pitch 改用实际 2880 | `src/common/rb_dscl_regs.h`、`src/fbkext/RBAMDFramebuffer.cpp`、`tools/hosttest/b3_test.c`、`docs/JOURNAL.md` | `hidpi-b3-actual-pitch-*.md` |
 | `c369143` | 3bnd-io：将 1440x900 提升为默认 B3 档 | `src/fbkext/RBAMDFramebuffer.cpp`、`docs/JOURNAL.md` | `hidpi-b3-1440-promotion-*.md` |
 | `10150e3` | 1440 默认档运行时检查与验收文档 | 无代码 | `hidpi-b3-1440-default-runtime-*.md` |
+| `f3ba1c4` | 3bnd-ip：只读切换记录 `rb_b3_switch_record` / `RBFBSwitch*` 与 `RBFBSnapHubpPitch`（诊断花屏） | `src/common/rb_b3.h`、`src/fbkext/RBAMDFramebuffer.{hpp,cpp}`、`src/fbkext/RBAMDFramebufferB3.cpp`、`src/fbkext/RBAMDFramebufferVBL.cpp`、`tools/hosttest/b3_test.c`、`docs/JOURNAL.md` | `hidpi-b3-switch-glitch-diagnosis-*.md` |
 
 ## 6. 证据边界
 
@@ -112,7 +117,7 @@ sudo tools/fbinstall.sh
 重启后运行时检查（仅用户执行）：
 
 ```sh
-ioreg -l -w0 -c RBAMDFramebuffer | grep -E 'RBFBAty|RBFBPanelSize|RBFBCurState|RBFBScaled|RBFBAmtrFlipPitch|RBFBModeReq|RBFBCapPlanHubpPitch'
+ioreg -l -w0 -c RBAMDFramebuffer | grep -E 'RBFBAty|RBFBPanelSize|RBFBCurState|RBFBScaled|RBFBAmtrFlipPitch|RBFBModeReq|RBFBCapPlanHubpPitch|RBFBSwitch|RBFBSnapHubpPitch'
 kmutil inspect -B /Library/KernelCollections/AuxiliaryKernelExtensions.kc --show-kext-uuids | grep -i RBAMDFramebuffer
 swift -e 'import CoreGraphics; print(CGDisplayScreenSize(CGMainDisplayID()))'
 ```
