@@ -711,7 +711,10 @@ bool RBAMDFramebuffer::start(IOService *provider)
          * -rbgpufb1440diag begins with '-rbgpufb1', which no other token
          * shares; it neither prefixes nor is prefixed by any existing
          * -rbgpufb* name. It also requires the scaled write arm. */
-        b3Diag1440 = scaledWriteArmed && argOn("-rbgpufb1440diag");
+        /* 3bnd-io: 1440x900 graduated from diagnostic to a normal B3 tier.
+         * The write arm remains the gate; the old diag boot-arg no longer
+         * needs to be present. */
+        b3Diag1440 = scaledWriteArmed;
     }
 
     /* #13 (3iss-d): rule 30 - -rbgpufbedid has no prefix neighbour in the

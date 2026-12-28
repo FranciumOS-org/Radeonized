@@ -80342,3 +80342,12 @@ to `hubp_pitch = src_w - 1` (2879 for 1440, 3199 for 1600) while
 `getPixelInformation` keeps the aligned bytesPerRow so the DisplayPipe
 transaction still passes. Input validation / amtr alignment test unchanged.
 `make hosttest` all passed; `make fbkext` UUID `6622B3B9-7268-38F5-A706-0FE696D9637F`.
+
+## 3bnd-io (2026-12-28): promote 1440x900 to a normal B3 tier
+
+`b3Diag1440` is now armed by `scaledWriteArmed` alone (no `-rbgpufb1440diag`
+needed), so 1440x900 becomes the normal first B3 tier alongside 1600x1000.
+The token is now inert; 1440 still requires the existing four opt-in B3 tokens
+and the alignment/pitch contract that was verified on hardware.
+`make hosttest` passed; `make fbkext` UUID `512E6678-CEB5-3DD4-AB6A-72BA7381530B`.
+Not booted.
