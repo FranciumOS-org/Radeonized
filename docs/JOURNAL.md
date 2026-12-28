@@ -80482,3 +80482,38 @@ Not booted.
   capture, interpretation table, rollback) is in
   `docs/local/hidpi-b3-boot-lockscreen-native-diagnosis-report.md`
   (uncommitted). No user hardware readings exist yet; no mechanism is claimed.
+
+## 3bnd-is (2026-12-28): runtime analysis of user resolution-switch glitch captures
+
+- User hardware captures (read-only, `/var/tmp/rb-*.txt`, `rb-switch.log`,
+  build UUID `FF1C397F-A255-3667-AF2B-9D17CEF8A45B`): four switches
+  1440→1600 (Seq 4), 1600→1440 (Seq 5), 1440→1280 (Seq 6), 1280→1440
+  (Seq 7). All `RBFBSwitchRet=0`; ActiveBefore/After and Writes/Restores
+  deltas match: scaled↔scaled RestoreΔ=1+WriteΔ=1; 1440→1280 RestoreΔ=1,
+  WriteΔ=0; 1280→1440 RestoreΔ=0, WriteΔ=1. All four have
+  `RBFBSwitchFlipsDelta=0` (no amtr flip during setDisplayMode) and
+  `RBFBSwitchFramesDelta` = 4, 4, 2, 2 (≈2 frames per restore/apply lock
+  cycle; ~27.5/55 ms derived at ~72.66 Hz).
+- Steady state after 10 s is correct for every switch: 1440 `RBFBAmtrFlipPitch`
+  2880/2880 Bad=0, 1600 3200/3200 Bad=0, 1280 2560/2560 Bad=0; no rollbacks,
+  no restore retries, Why=0. `RBFBCapPlanHubpPitch` stays 2879 on native and
+  `RBFBAmtrSetsSinceApply` is not reset by native restore (69 after 1440→1280)
+  — stale-value caveats recorded. Write/readback success does not prove visual
+  correctness.
+- `rb-switch.log` covers only the last switch (window 21:53:19.497–34.400):
+  `Reconfiguration started` 33.661, `IOFBSetDisplayModeAndDepth: Setting mode
+  0xc8` (200, 2880x1800) 33.977, `IOAccelDisplayPipe::display_change_handler`
+  event=1 109.6 ms / event=2 0.11 ms, `Reconfiguration finished` 34.258. No
+  flip/fence lines and zero `RBAMDFramebuffer`/`RBFB*` hits (diagnostics are
+  setProperty, not IOLog); earlier switches' logs are absent, not "no event".
+- Read-only interpretation: `FlipsDelta=0` in all four weakens the
+  "flip concurrent with restore/apply" candidate. `FlipsDelta=0` +
+  `FramesDelta>0` supports the post-apply/pre-first-flip mismatch window (B)
+  in all four, plus the restore intermediate window (A) in Seq 4/5/6 and
+  restore-free Seq 7 leaving B (or intra-frame timing C, not excluded) only.
+  No per-switch visual record, so which sub-window produced the visible garble
+  is not proven; no hardware change proposed. Report (uncommitted):
+  `docs/local/hidpi-b3-switch-glitch-runtime-report.md`. Next minimal step is
+  user per-switch visual notes and `/usr/bin/log show --last boot` to cover all
+  four switches; frame-level read-only diagnostics would require a separate
+  stage decision.
