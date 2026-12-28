@@ -286,6 +286,8 @@ private:
     bool     amtrSnapped;
     uint64_t amtrGets;
     uint64_t amtrSets;
+    uint64_t amtrSetsAtApply;
+    bool     amtrApplyMarked;
     /* 2wl: the transaction RATE, not just the count. amtrBucket fills over
      * one 1000-fire window (~7 s at the measured 143.83 Hz) and amtrPeak
      * keeps the fullest window the boot ever saw, so a boot that cannot be
@@ -1300,6 +1302,8 @@ private:
     uint64_t           modeSwitches;
     uint64_t           modeApplies;
     uint32_t           modeLastAsked;
+    uint64_t           modeReqCalls;
+    uint32_t           modeLastRet;
     uint32_t           modeMinRb;
     uint32_t           modeMaxRb;
     uint32_t           modeCtlRb;

@@ -92,6 +92,8 @@ void RBAMDFramebuffer::modeReset(void)
     modeSwitches = 0;
     modeApplies = 0;
     modeLastAsked = 0;
+    modeReqCalls = 0;
+    modeLastRet = 0;
     modeMinRb = 0;
     modeMaxRb = 0;
     modeCtlRb = 0;

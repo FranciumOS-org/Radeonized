@@ -604,6 +604,8 @@ bool RBAMDFramebuffer::start(IOService *provider)
     amtrFlipPitchExp = 0;
     amtrFlipPitchSets = 0;
     amtrFlipPitchBad = 0;
+    amtrSetsAtApply = 0;
+    amtrApplyMarked = false;
     {
         amtrArmed = argOn("-rbgpufbamtr");
     }
@@ -2190,6 +2192,8 @@ IOReturn RBAMDFramebuffer::getCurrentDisplayMode(IODisplayModeID *displayMode, I
 IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex depth)
 {
     const int sidx = scaledIndexOf(displayMode);
+    modeReqCalls++;
+    modeLastRet = (uint32_t)kIOReturnUnsupported;
     if (depth != 0 || (!modeKnown(displayMode))) {
         LOG("setDisplayMode(%d, %d) refused; depth 0 and modes %d..%d",
             displayMode, (int)depth, kModeIDBase,
@@ -2206,6 +2210,7 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
         }
         if (scaledActive && scaledActiveSlot == (uint32_t)sidx) {
             modeApplies++;
+            modeLastRet = (uint32_t)kIOReturnSuccess;
             return kIOReturnSuccess;
         }
         if (scaledActive && !b3RestoreNative()) {
@@ -2217,6 +2222,7 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
             return kIOReturnUnsupported;
         }
         modeSwitches++;
+        modeLastRet = (uint32_t)kIOReturnSuccess;
         return kIOReturnSuccess;
     }
 
@@ -2227,6 +2233,7 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
     /* Unarmed: accept the one mode the firmware already set and write NOTHING
      * to the display engine. This is the pre-2y6 behaviour verbatim. */
     if (!modeArmed) {
+        modeLastRet = (uint32_t)kIOReturnSuccess;
         return kIOReturnSuccess;
     }
 
@@ -2236,14 +2243,17 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
          * it separately from a real switch is what keeps modeSwitches
          * meaningful (rule 33 - an index is not a count). */
         modeApplies++;
+        modeLastRet = (uint32_t)kIOReturnSuccess;
         return kIOReturnSuccess;
     }
 
     if (!modeApply(displayMode)) {
         LOG("setDisplayMode(%d) failed, refuse %u; staying at %d",
             displayMode, modeRefuse, modeCur);
+        modeLastRet = (uint32_t)kIOReturnUnsupported;
         return kIOReturnUnsupported;
     }
+    modeLastRet = (uint32_t)kIOReturnSuccess;
     return kIOReturnSuccess;
 }
 

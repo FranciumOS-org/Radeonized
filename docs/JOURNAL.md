@@ -80299,3 +80299,13 @@ The 1440 probe showed pitch/exp 3200 because the values were from the previous
 now clears `amtrFlipPitch/PitchExp/PitchSets/PitchBad` on success so the next
 read measures flips in the new mode only. `make hosttest` passed; `make fbkext`
 UUID `C459A25F-6357-3F6F-B696-60B35855260C`. Not booted.
+
+## 3bnd-ik (2026-12-28): mode request and amtr-since-apply counters
+
+Added read-only diagnostics: `RBFBModeReqCalls`, `RBFBModeLastRet`,
+`RBFBAmtrSetsSinceApply`, `RBFBAmtrApplyMarked`. `setDisplayMode` records
+request count/return (without changing returns), and `b3ApplySlot` stamps
+`amtrSetsAtApply` so VBL can publish how many 'amtr' transactions arrived
+after the switch. Needed to distinguish "WindowServer never sends flips" from
+"driver rejected the switch". `make hosttest` passed; `make fbkext` UUID
+`028AAE55-6B3A-356D-8FD6-8C656B03ADD5`. Not installed.

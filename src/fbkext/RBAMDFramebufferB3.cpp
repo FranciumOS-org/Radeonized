@@ -468,6 +468,8 @@ bool RBAMDFramebuffer::b3ApplySlot(unsigned index)
     scaledActive = true;
     scaledActiveSlot = index;
     scaledWhy = RB_B3_OK;
+    amtrSetsAtApply = amtrSets;
+    amtrApplyMarked = true;
     /* 3bnd-ij: measure flips in THIS mode, not the previous one. Without the
      * reset a 1440 boot could report the 1600 flip's 3200 pitch and look like
      * WindowServer kept the wrong surface even if no flip happened yet. */

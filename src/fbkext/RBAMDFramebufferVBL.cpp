@@ -798,6 +798,10 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBModeRefuse", (uint64_t)modeRefuse, 32);
     setProperty("RBFBModeCur", (uint64_t)(uint32_t)modeCur, 32);
     setProperty("RBFBModeLastAsked", (uint64_t)modeLastAsked, 32);
+#ifndef RBGPU_FB_VBL_HOSTTEST
+    setProperty("RBFBModeReqCalls", modeReqCalls, 64);
+    setProperty("RBFBModeLastRet", (uint64_t)modeLastRet, 32);
+#endif
     setProperty("RBFBModeCount", (uint64_t)getDisplayModeCount(), 32);
     setProperty("RBFBModeSwitches", modeSwitches, 64);
     setProperty("RBFBModeApplies", modeApplies, 64);
@@ -934,6 +938,13 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBAmtrFlipPitchExp", (uint64_t)amtrFlipPitchExp, 32);
     setProperty("RBFBAmtrFlipPitchSets", amtrFlipPitchSets, 64);
     setProperty("RBFBAmtrFlipPitchBad", amtrFlipPitchBad, 64);
+    if (amtrApplyMarked) {
+        setProperty("RBFBAmtrSetsSinceApply",
+                    (uint64_t)(amtrSets - amtrSetsAtApply), 64);
+    } else {
+        setProperty("RBFBAmtrSetsSinceApply", (uint64_t)0, 64);
+    }
+    setProperty("RBFBAmtrApplyMarked", amtrApplyMarked);
 #endif
     if (amtrFlipSnapped) {
         if (dbgPtr) setProperty("RBFBAmtrFlipSnap", amtrFlipSnap,
