@@ -474,6 +474,14 @@ int b3_tests(void)
     A(rb_b3_validate_gate(1, 1) == RB_B2_OK);
 
 
+    /* 3bnd-im: flip-pitch expectation follows the 512B aligned stride for
+     * scaled modes; 1600 stays 3200 and 1440 becomes 2944. */
+    A(rb_dscl_aligned_stride_px(0) == 0u);
+    A(rb_dscl_aligned_stride_px(3200) == 3200u);
+    A(rb_dscl_aligned_stride_px(2880) == 2944u);
+    A(rb_dscl_aligned_bytes_per_row(3200) == 12800u);
+    A(rb_dscl_aligned_bytes_per_row(2880) == 11776u);
+
     /* 3bnd-ig: diagnostic 1440x900 tier is opt-in only. The default plan
      * builder still refuses 9:8; the diagnostic flag allows exactly 9:8. */
     A(rb_dscl_ratio_allowed(3200, 2000, 2560, 1600, 0));

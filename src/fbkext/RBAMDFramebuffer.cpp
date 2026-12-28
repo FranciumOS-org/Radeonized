@@ -2751,15 +2751,18 @@ IOReturn RBAMDFramebuffer::setAttribute(IOSelect attribute, uintptr_t value)
             }
         }
         /* read-only flip pitch probe: flip+0x14 is the resource pitch in
-         * pixels. Expected width is the active scanout, or the scaled slot
-         * backing width while a B3 mode is active. */
+         * pixels. Expected width is the active scanout, or the aligned
+         * stride of the scaled slot backing width while a B3 mode is
+         * active (WindowServer is told the same aligned bytesPerRow). */
         if (amtrFlipSnapped) {
             const volatile uint32_t *fp =
                 (const volatile uint32_t *)(uintptr_t)amtrFlipPtr;
             const uint32_t pitch = fp[5];   /* +0x14 */
             const uint32_t exp =
                 (scaledActive && scaledActiveSlot < RB_B3_MAX_MODES)
-                    ? scaledSlots[scaledActiveSlot].scaled_w : (uint32_t)geoW;
+                    ? rb_dscl_aligned_stride_px(
+                          scaledSlots[scaledActiveSlot].scaled_w)
+                    : (uint32_t)geoW;
             amtrFlipPitch = pitch;
             amtrFlipPitchExp = exp;
             amtrFlipPitchSets++;

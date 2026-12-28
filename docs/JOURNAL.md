@@ -80319,3 +80319,16 @@ WindowServer failed the 2880x1800 BGRA DisplayPipe transaction while
 `rb_dscl_words_build()` writes HUBP pitch = 2943 while viewport/ratio stay
 2880. 1600 path unchanged. Hosttest updated (`0xb7f`); `make hosttest` passed;
 `make fbkext` UUID `6CB3A0AF-6388-33FD-A24C-3FC4C8D62270`. Not booted.
+
+## 3bnd-im (2026-12-28): flip pitch expectation uses aligned stride for scaled modes
+
+After 3bnd-il, 1440 has `amtr` flips again (29) but the flip pitch probe
+still expected `scaled_w` 2880 while WindowServer is now told the aligned
+bytesPerRow 11776 (2944 px). The read-only probe in `setAttribute('amtr')`
+now compares flip pitch against `rb_dscl_aligned_stride_px(scaled_w)` while
+scaled, leaving native as `geoW`. No register writes. Hosttests assert
+3200 -> 3200 and 2880 -> 2944 (bytesPerRow 12800/11776). `make hosttest` all
+passed; break-it (alignment rounded down) produced 3 real FAILs, restored and
+passed; `make fbkext` UUID `D1225267-73E7-3670-99A9-33FD2666D561`. 1440
+remains disabled by default; not installed/booted. Report
+`docs/local/hidpi-b3-flip-pitch-aligned-report.md` (uncommitted).
