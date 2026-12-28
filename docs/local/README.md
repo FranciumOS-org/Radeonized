@@ -7,7 +7,7 @@
 
 - 机型：MECHREVO WUJIE 14 2023。
 - CPU：AMD Ryzen 7 7735H；GPU：Radeon 680M（1002:1681 rev 0x06），16 GB 内存，
-  2 GB VRAM。
+  2 GB VRAM（UMA）。
 - 系统：macOS Tahoe 26.7.3。
 - 内置面板：BOE NE140QDM-NX2，2560x1600 120 Hz eDP；EDID 30x19 cm
   （300x190 mm，约 14.0"）。
@@ -21,10 +21,28 @@
      更新，解决冲突时保留本目录记录的机器特化改动。
   2. `make hosttest && make fbkext`，核对 UUID 变化。
   3. 由用户（仅用户）执行 `sudo tools/fbinstall.sh` 安装并重启。
-  4. 重启后按第 6 节命令核对运行时读数，把新证据写入 `docs/local/`。
-- 助手不执行安装、不加载 kext、不改 boot-args、不 sudo、不提交、不推送。
+  4. 重启后按第 7 节命令核对运行时读数，把新证据写入 `docs/local/`。
+- 助手不执行安装、不加载 kext、不改 boot-args、不 sudo、不 push。
 
-## 3. 文档索引
+## 3. 当前状态（2026-12-28）
+
+- 分支 HEAD：`10150e3`；最近构建 UUID：
+  `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
+- 可用分辨率：
+  - 1280x800（原生 HiDPI 逻辑）
+  - 1440x900（默认 B3 档，`ActiveIdx=0`）
+  - 1600x1000（默认 B3 档，`ActiveIdx=1`）
+  - 1920x1200 / 2048x1280 仍禁用（DSCL ratio 门拒绝，未支持）
+- B3 必需 boot token：`-rbgpufbtiming -rbgpufbscaledtiming -rbgpufbscaler
+  -rbgpufbscaledwrite`。`-rbgpufb1440diag` 已移除且不再需要
+  （`b3Diag1440 = scaledWriteArmed`）。
+- 1440 成功合同（不得破坏）：`getPixelInformation().bytesPerRow = 11776`
+  （512B 对齐）实现 WindowServer Display Pipe 事务通过；HUBP pitch 使用实际
+  flip 面宽度 2879（2880 档）/ 3199（3200 档），`FlipPitchBad=0`。
+- 已知未解决（下一步诊断）：切换分辨率瞬时花屏；关机阶段切回 1280x800；
+  开机锁屏先以 1280x800 花屏后切换。
+
+## 4. 文档索引
 
 | 文档 | 说明 |
 |---|---|
@@ -34,33 +52,48 @@
 | `edid-panel-size-2.0.1-plan.md` | 2.0.1 EDID 物理面板尺寸修复方案（14 寸误报 42 寸） |
 | `edid-panel-size-2.0.1-acceptance.md` | 2.0.1 EDID 面板尺寸修复方案验收报告 |
 | `edid-panel-size-2.0.1-runtime-report.md` | 2.0.1 EDID 面板尺寸修复运行时验证报告（用户实测 + 构建静态检查） |
+| `hidpi-b1-report.md` / `hidpi-b1-acceptance.md` | B1 detailed timing 方案与验收 |
+| `hidpi-b2-report.md` / `hidpi-b2-acceptance.md` | B2 `validateDetailedTiming` 方案与验收 |
+| `hidpi-b3-report.md` / `hidpi-b3-acceptance.md` | B3 scaled mode 主线方案与验收 |
+| `hidpi-b3-1600x1000-success-runtime-report.md` / `-acceptance.md` | 1600x1000 实机成功记录 |
+| `hidpi-b3-1440-failure-analysis.md` | 1440 早期失败原因分析（PitchBad=23 等） |
+| `hidpi-b3-1440-stride-align-report.md` / `hidpi-b3-1440-stride-result-report.md` | 1440 512B 对齐 stride 实验记录 |
+| `hidpi-b3-flip-aligned-result-report.md` | 对齐 stride 下 flip pitch 探针结果 |
+| `hidpi-b3-actual-pitch-success-report.md` / `-acceptance.md` | 3bnd-in 对齐 bytesPerRow + 实际 pitch 1440 成功实机报告与验收 |
+| `hidpi-b3-1440-promotion-report.md` / `-acceptance.md` | 3bnd-io 1440 提升为默认 B3 档报告与验收 |
+| `hidpi-b3-1440-default-runtime-report.md` / `-acceptance.md` | 1440 默认档运行时验收（UUID `512E6678…`） |
+| `subagent-report-template.md` | 子代理执行报告模板 |
 
-## 4. 变更列表
+## 5. 变更列表
 
 | 提交 | 范围 | 代码/测试 | 文档 |
 |---|---|---|---|
-| `c223d6f` | 3bnd-hn：硬件光标/ATY VRAM 碰撞修复；`rbgpuvblhz` 数值解析修复 | `src/common/rb_cursor.h`（`rb_aty_offset_above`）、`src/fbkext/RBAMDFramebuffer.cpp`（`RBFBAtyResvEnd`/`RBFBAtyShifted`）、`src/plugin/kern_start.cpp`（`rbgpu_boot_argn_u32("rbgpuvblhz", ...)`）、`tools/hosttest/cursor_test.c`、`docs/JOURNAL.md` | `3bnd-hn-wujie14-680m-acceptance.md` |
-| `d75cf18` | 3bnd-ho：从 DDC EDID 缓存发布面板物理尺寸（2.0.1） | `src/common/rb_panel.h`（新增）、`src/common/rb_defaults.h`（默认开启 `-rbgpufbpanelsize`）、`src/fbkext/RBAMDFramebuffer.cpp`/`.hpp`（`panelSizeSetup`、`imageWidth`/`imageHeight`、`RBFBPanelSize*`）、`tools/hosttest/panel_test.c`（新增）、`tools/hosttest/defaults_test.c`、`tools/hosttest/hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `edid-panel-size-2.0.1-plan.md`、`edid-panel-size-2.0.1-acceptance.md`、`edid-panel-size-2.0.1-runtime-report.md` |
-| `97615d6` | 3bnd-hn 后续：DMCUB 启动亮线评估（仅文档，未改代码） | 无代码改动 | `3bnd-hn-dmub-boot-line-proposal.md` |
+| `c223d6f` | 3bnd-hn：硬件光标/ATY VRAM 碰撞修复；`rbgpuvblhz` 数值解析修复 | `src/common/rb_cursor.h`、`src/fbkext/RBAMDFramebuffer.cpp`、`src/plugin/kern_start.cpp`、`tools/hosttest/cursor_test.c`、`docs/JOURNAL.md` | `3bnd-hn-wujie14-680m-acceptance.md` |
+| `d75cf18` | 3bnd-ho：从 DDC EDID 缓存发布面板物理尺寸 | `src/common/rb_panel.h`、`src/common/rb_defaults.h`、`src/fbkext/RBAMDFramebuffer.cpp/.hpp`、`tools/hosttest/panel_test.c`、`tools/hosttest/defaults_test.c`、`tools/hosttest/hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `edid-panel-size-2.0.1-*.md` |
+| `8c81b96` | 3bnd-il：1440 512B 对齐 stride | `src/fbkext/RBAMDFramebuffer.cpp` 等 | `hidpi-b3-1440-stride-*.md` |
+| `d2bbc9c` | 3bnd-im：scaled flip pitch 期望值按对齐 stride 比较 | `src/fbkext/RBAMDFramebufferVBL.cpp` 等 | `hidpi-b3-flip-*.md` |
+| `ca1a1f9` | 3bnd-in：保留 512B 对齐 bytesPerRow，HUBP pitch 改用实际 2880 | `src/common/rb_dscl_regs.h`、`src/fbkext/RBAMDFramebuffer.cpp`、`tools/hosttest/b3_test.c`、`docs/JOURNAL.md` | `hidpi-b3-actual-pitch-*.md` |
+| `c369143` | 3bnd-io：将 1440x900 提升为默认 B3 档 | `src/fbkext/RBAMDFramebuffer.cpp`、`docs/JOURNAL.md` | `hidpi-b3-1440-promotion-*.md` |
+| `10150e3` | 1440 默认档运行时检查与验收文档 | 无代码 | `hidpi-b3-1440-default-runtime-*.md` |
 
-说明：`d75cf18` 的 `-rbgpufbpanelsize` 为默认开启，自动派生负 token
-`-rbgpunofbpanelsize`；失败模式严格等于修复前的 42 寸回退。未使用硬编码
-`kBOE_EDID`。
+## 6. 证据边界
 
-## 5. 证据边界
-
-- **用户实测**：安装 kext、重启、ioreg / 系统设置 / `CGDisplayScreenSize()` 读数
-  均由用户在实机读取；如 `RBFBPanelSizeW=300`、`RBFBPanelSizeH=190`、
-  `RBFBPanelSizeWhy=0`、`CGDisplayScreenSize()` 约 300x190 mm、系统设置 14 寸。
+- **用户实测**：安装 kext、重启、ioreg / 系统设置 / `CGDisplayScreenSize()` /
+  分辨率切换与视觉观察均由用户在实机读取；如 `RBFBPanelSizeW=300`、
+  `RBFBPanelSizeH=190`、`RBFBPanelSizeWhy=0`、`RBFBAmtrFlipPitchBad=0`、
+  `RBFBAmtrSetsSinceApply>0`。
 - **助手构建/静态检查**：`make hosttest`、break-it、`make fbkext`、UUID 核对、
   源码行号核对由助手在仓库内完成，不代表实机运行。
 - 当前仅 WUJIE 14 单机验证；其他面板/EDID 缺失与关闭开关的回退路径仅由
   hosttest 覆盖，未做第二台机器运行时验证。
 - 面板尺寸修复只改 `IODisplayModeInformation.imageWidth/imageHeight` 元数据，
   无硬件寄存器写入；HiDPI detailed-timing/scaler 属于独立工作。
+- 硬件写集仅限已验证的 HUBP0/DPP0 DSCL 与既有 OTG master lock；不写 OTG
+  时钟/光栅、PHY、DP link、背光、电压。
+- 1920x1200 / 2048x1280 未支持，不得宣称可用。
 - DMCUB 启动亮线仅记录评估，未修复，属 cosmetic。
 
-## 6. 验证命令
+## 7. 验证命令
 
 构建与静态（助手/本地可运行，不需要 sudo）：
 
@@ -79,25 +112,27 @@ sudo tools/fbinstall.sh
 重启后运行时检查（仅用户执行）：
 
 ```sh
-ioreg -l -w0 -c RBAMDFramebuffer | grep -E 'RBFBAty|RBFBPanelSize|RBFBDDCPhys|RBFBCurState|RBFBAmtrSets|RBFBHubpWrites'
-ioreg -l -w0 -c RembrandtGPU | grep -E 'vbl_mhz|vblp_us'
+ioreg -l -w0 -c RBAMDFramebuffer | grep -E 'RBFBAty|RBFBPanelSize|RBFBCurState|RBFBScaled|RBFBAmtrFlipPitch|RBFBModeReq|RBFBCapPlanHubpPitch'
 kmutil inspect -B /Library/KernelCollections/AuxiliaryKernelExtensions.kc --show-kext-uuids | grep -i RBAMDFramebuffer
 swift -e 'import CoreGraphics; print(CGDisplayScreenSize(CGMainDisplayID()))'
 ```
 
-期望关键读数：`RBFBPanelSizeW=300`、`RBFBPanelSizeH=190`、
-`RBFBPanelSizeWhy=0`、`RBFBDDCPhysWcm=30`、`RBFBDDCPhysHcm=19`、
-`RBFBCurState` 中 `reserved=1 live=1 refused=0`、`RBFBAmtrSets`/`RBFBHubpWrites`
-持续增长、`RBFBAtyShifted=Yes`；AuxKC 内的 UUID 应等于新构建的 fbkext UUID。
+期望关键读数（1440 档）：`RBFBScaledActive=Yes`、`RBFBScaledActiveIdx=0`、
+`RBFBCapPlanHubpPitch=2879`、`RBFBAmtrFlipPitch=2880`、
+`RBFBAmtrFlipPitchExp=2880`、`RBFBAmtrFlipPitchBad=0`、
+`RBFBAmtrSetsSinceApply>0`、`RBFBScaledWriteOk=1`、`RBFBReadbackOk=1`、
+`RBFBPreinstallTiers=4`、`RBFBPreinstallWhy0/1=0`、`RBFBPreinstallWhy2/3=4`；
+`RBFBPanelSizeW=300`、`RBFBPanelSizeH=190`、`RBFBPanelSizeWhy=0`；
+AuxKC 内的 UUID 应等于新构建的 fbkext UUID。
 
-## 7. 不要做
+## 8. 不要做
 
 - 不要把 `kBOE_EDID` 或任何面板 EDID 常量硬编码进 kext；尺寸只能来自 DDC/EDID
   运行时缓存。
-- 不要把面板尺寸元数据与 HiDPI、scaler、detailed timing 混在同一改动里；它们
-  是独立工作。
+- 不要把面板尺寸元数据与 HiDPI、scaler、detailed timing 混在同一改动里。
 - 不要推送本地提交，也不要修改 `main`；`main` 只跟随 `origin/main`。
-- 不要为启动约 1 秒的 cosmetic 亮线随意移动 DMCUB 区域；必须按
-  `3bnd-hn-dmub-boot-line-proposal.md` 完成主机测试与多机验证后再立项。
-- 不要再依赖已不需要的 boot-arg 规避项（`rbgpufbatymb`、`-rbgpunofbcursor`）；
-  默认路径已由 3bnd-hn 修复。
+- 不要为启动约 1 秒的 cosmetic 亮线随意移动 DMCUB 区域。
+- 不要再依赖已不需要的 boot-arg 规避项（`rbgpufbatymb`、`-rbgpunofbcursor`、
+  `-rbgpufb1440diag`）。
+- 不要修改 1440 成功合同：512B 对齐 bytesPerRow + 实际宽度的 HUBP pitch。
+- 不要声称 1920x1200 / 2048x1280 可用；不要把“写成功/读回一致”当作视觉正确。
