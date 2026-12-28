@@ -80517,3 +80517,42 @@ Not booted.
   user per-switch visual notes and `/usr/bin/log show --last boot` to cover all
   four switches; frame-level read-only diagnostics would require a separate
   stage decision.
+
+## 3bnd-it (2026-12-28): shutdown-stage 1280x800 reversion runtime analysis (capture coverage insufficient)
+
+- Read-only analysis of user captures on build UUID
+  `FF1C397F-A255-3667-AF2B-9D17CEF8A45B`: `/var/tmp/rb-shutdown-poll.log`
+  (21:57:13–21:57:56; 85 snapshots; file mtime 21:57:57; ends with a zsh
+  malloc error), `/var/tmp/rb-shutdown-log.txt` (timestamps
+  21:42:19.000–21:57:13.406; mtime 21:57:16; last line is a WindowServer
+  key event to Terminal pid 644), `/var/tmp/rb-boot-log.txt`
+  (21:42:19–21:43:14; same boot's early log). Current boot is 21:58:44;
+  `last reboot` records shutdown 21:57 and reboot 21:58.
+- Poll time series: only amtr flip counters changed
+  (`RBFBAmtrGets` 20582→23036, `RBFBAmtrFlipPitchSets`/`SetsSinceApply`
+  2640→3432, `RBFBAmtrSets` 6661→7453, `RBFBAmtrHeld` 7251→8121;
+  plateau after 21:57:51). `RBFBSwitchSeq` stayed 7, `SwitchAsked` 200,
+  `ScaledActive=Yes`, `ScaledActiveIdx=0`, `ScaledRestores=3`,
+  `ScaledRollbacks=0`, `ModeReqCalls=7`, `ModeLastAsked=200`,
+  `AmtrFlipPitch=2880/2880 Bad=0` for the whole covered window. The Seq 7
+  baseline is the earlier 21:53:33.977 mode 0xc8 (200) switch, not a new
+  event. `RBFBModeCur=100` was constant and coexists with scaled active.
+- Shutdown log: mode changes only through 21:53:33.977 (mode 0xc8,
+  2880x1800, Reconfiguration finished 21:53:34.258); no further
+  Reconfiguration / IOFBSetDisplayModeAndDepth line to the log end, and no
+  shutdown/logout/WindowServer-exit line. Both capture files predate the
+  shutdown window, so absence is not evidence.
+- Interpretation (diagnosis report 5.3): poll ended at shutdown onset
+  (21:57:56/57) and the log ends at 21:57:13.406; neither covers the
+  "only wallpaper" stage. No `SwitchSeq`+1/`Asked=100` (synthesizer request)
+  and no `ScaledRestores` increase without `SwitchSeq` (`stop()` path) was
+  captured. **Evidence insufficient; no mechanism claimed. Absence of
+  records is not treated as "no reversion".** Only confirmed: 1440 scaled
+  state was intact through 21:57:56.
+- Minimal next step (user-executed, read-only, no kext/boot-args change):
+  poll from a system LaunchDaemon writing to `/var/tmp` to survive Terminal
+  close/logout, and re-run `log show` after reboot with mtime/head/tail
+  verification spanning the shutdown interval (or stream logs via daemon if
+  unified log rolls). Report (uncommitted):
+  `docs/local/hidpi-b3-shutdown-native-runtime-report.md`. No source/test
+  changes; no hardware writes.
