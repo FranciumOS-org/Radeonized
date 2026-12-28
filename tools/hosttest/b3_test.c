@@ -604,5 +604,48 @@ int b3_tests(void)
     A(rb_b3_restore_next(1u, 1) == RB_B3_RESTORE_DONE);
     A(rb_b3_restore_next(1u, 0) == RB_B3_RESTORE_CLEAR);
 
+    /* 3bnd-ip: mode switch record keeps the before snapshot, the pending
+     * sentinel and the after values distinct; deltas are read-only views. */
+    {
+        struct rb_b3_switch_record r;
+        memset(&r, 0x5a, sizeof(r));
+        rb_b3_switch_record_begin(&r, 7u, 201u, 0u, 100u, 5u, 2u, 1000u);
+        A(r.seq == 7u && r.asked == 201u);
+        A(r.ret == RB_B3_SWITCH_RET_PENDING);
+        A(r.active_before == 0u && r.active_after == 0u);
+        A(r.flips_before == 100u && r.flips_after == 100u);
+        A(r.writes_before == 5u && r.writes_after == 5u);
+        A(r.restores_before == 2u && r.restores_after == 2u);
+        A(r.frames_before == 1000u && r.frames_after == 1000u);
+        A(rb_b3_switch_flip_delta(&r) == 0u);
+        A(rb_b3_switch_frame_delta(&r) == 0u);
+        rb_b3_switch_record_end(&r, 0u, 1u, 103u, 6u, 3u, 1004u);
+        A(r.ret == 0u && r.active_after == 1u);
+        A(r.flips_after == 103u && r.writes_after == 6u &&
+          r.restores_after == 3u);
+        A(rb_b3_switch_flip_delta(&r) == 3u);
+        A(rb_b3_switch_frame_delta(&r) == 4u);
+        A(RB_B3_SWITCH_NO_ACTIVE == 0xffffffffu &&
+          RB_B3_SWITCH_NO_ACTIVE != 0u);
+        A(RB_B3_SWITCH_RET_PENDING != 0u);
+
+        /* 24-bit frame counter wraps; native has no active slot. */
+        rb_b3_switch_record_begin(&r, 8u, 100u, 1u, 100u, 5u, 2u, 0xfffffeu);
+        rb_b3_switch_record_end(&r, 0u, RB_B3_SWITCH_NO_ACTIVE, 100u, 5u, 3u,
+                                2u);
+        A(rb_b3_switch_frame_delta(&r) == 4u);
+
+        /* A reset/late flip counter cannot underflow the delta. */
+        rb_b3_switch_record_begin(&r, 9u, 200u, RB_B3_SWITCH_NO_ACTIVE, 50u,
+                                  0u, 0u, 10u);
+        rb_b3_switch_record_end(&r, 0u, 0u, 40u, 1u, 0u, 10u);
+        A(rb_b3_switch_flip_delta(&r) == 0u);
+
+        rb_b3_switch_record_begin(NULL, 1u, 1u, 0u, 0u, 0u, 0u, 0u);
+        rb_b3_switch_record_end(NULL, 0u, 0u, 0u, 0u, 0u, 0u);
+        A(rb_b3_switch_flip_delta(NULL) == 0u);
+        A(rb_b3_switch_frame_delta(NULL) == 0u);
+    }
+
     return fails;
 }

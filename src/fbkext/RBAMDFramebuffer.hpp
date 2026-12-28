@@ -1275,6 +1275,8 @@ private:
     struct rb_dscl_snapshot scaledSnap;
     bool               scaledSnapValid;
     struct rb_b3_capture b3Cap;
+    struct rb_b3_switch_record switchRec;
+    uint32_t           switchSeq;
     uint64_t           setTimingCalls;
     uint64_t           setTimingModes;
     uint32_t           setTimingWhy;
@@ -1620,6 +1622,8 @@ private:
     bool b3Preinstall(void);
     bool b3ApplySlot(unsigned index);
     bool b3RestoreNative(void);
+    void b3SwitchBegin(uint32_t asked);
+    void b3SwitchEnd(uint32_t ret);
     void b3Publish(void);
     void vblRetune(uint64_t periodNs);
     bool blParamsSetup(void);

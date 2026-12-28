@@ -104,6 +104,8 @@ void RBAMDFramebuffer::b3Reset(void)
     bzero(scaledSlots, sizeof(scaledSlots));
     bzero(&scaledSnap, sizeof(scaledSnap));
     bzero(&b3Cap, sizeof(b3Cap));
+    bzero(&switchRec, sizeof(switchRec));
+    switchSeq = 0;
     setTimingCalls = 0;
     setTimingModes = 0;
     setTimingWhy = 0;
@@ -220,6 +222,37 @@ void RBAMDFramebuffer::b3Publish(void)
     setProperty("RBFBCapPlanRecoutSize",
                 (uint64_t)b3Cap.plan.dscl_recout_size, 32);
     setProperty("RBFBCapPlanLbCtrl", (uint64_t)b3Cap.plan.dscl_lb_memory_ctrl, 32);
+    setProperty("RBFBSnapHubpPitch", (uint64_t)scaledSnap.hubp_pitch, 32);
+}
+
+static uint64_t b3FrameCount(volatile uint32_t *regs)
+{
+    if (!regs) {
+        return 0;
+    }
+    return (uint64_t)(regs[kB3Seg2 + RB_OTG_LOCK_REG_STATUS_FRAME_COUNT(0)] &
+                      RB_OTG_LOCK__FRAME_MASK);
+}
+
+/* 3bnd-ip: read-only mode switch record. Only memory reads plus the OTG frame
+ * counter the B3 wait loop already reads; no register write. */
+void RBAMDFramebuffer::b3SwitchBegin(uint32_t asked)
+{
+    switchSeq++;
+    rb_b3_switch_record_begin(
+        &switchRec, switchSeq, asked,
+        scaledActive ? scaledActiveSlot : RB_B3_SWITCH_NO_ACTIVE,
+        amtrSets, scaledWriteCalls, scaledRestores,
+        b3FrameCount((blReady && blRegs) ? blRegs : NULL));
+}
+
+void RBAMDFramebuffer::b3SwitchEnd(uint32_t ret)
+{
+    rb_b3_switch_record_end(
+        &switchRec, ret,
+        scaledActive ? scaledActiveSlot : RB_B3_SWITCH_NO_ACTIVE,
+        amtrSets, scaledWriteCalls, scaledRestores,
+        b3FrameCount((blReady && blRegs) ? blRegs : NULL));
 }
 
 bool RBAMDFramebuffer::b3Preinstall(void)

@@ -2198,10 +2198,12 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
     const int sidx = scaledIndexOf(displayMode);
     modeReqCalls++;
     modeLastRet = (uint32_t)kIOReturnUnsupported;
+    b3SwitchBegin((uint32_t)displayMode);
     if (depth != 0 || (!modeKnown(displayMode))) {
         LOG("setDisplayMode(%d, %d) refused; depth 0 and modes %d..%d",
             displayMode, (int)depth, kModeIDBase,
             kModeIDBase + (modeArmed ? (int)modeCount : 1) - 1);
+        b3SwitchEnd((uint32_t)kIOReturnUnsupported);
         return kIOReturnUnsupported;
     }
 
@@ -2210,27 +2212,33 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
         if (!scaledWriteArmed) {
             scaledWhy = RB_B3_E_NOT_ARMED;
             b3Publish();
+            b3SwitchEnd((uint32_t)kIOReturnUnsupported);
             return kIOReturnUnsupported;
         }
         if (scaledActive && scaledActiveSlot == (uint32_t)sidx) {
             modeApplies++;
             modeLastRet = (uint32_t)kIOReturnSuccess;
+            b3SwitchEnd((uint32_t)kIOReturnSuccess);
             return kIOReturnSuccess;
         }
         if (scaledActive && !b3RestoreNative()) {
+            b3SwitchEnd((uint32_t)kIOReturnUnsupported);
             return kIOReturnUnsupported;
         }
         if (!b3ApplySlot((unsigned)sidx)) {
             LOG("setDisplayMode(%d) scaled apply refused why %u",
                 (int)displayMode, (unsigned)scaledWhy);
+            b3SwitchEnd((uint32_t)kIOReturnUnsupported);
             return kIOReturnUnsupported;
         }
         modeSwitches++;
         modeLastRet = (uint32_t)kIOReturnSuccess;
+        b3SwitchEnd((uint32_t)kIOReturnSuccess);
         return kIOReturnSuccess;
     }
 
     if (scaledActive && !b3RestoreNative()) {
+        b3SwitchEnd((uint32_t)kIOReturnUnsupported);
         return kIOReturnUnsupported;
     }
 
@@ -2238,6 +2246,7 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
      * to the display engine. This is the pre-2y6 behaviour verbatim. */
     if (!modeArmed) {
         modeLastRet = (uint32_t)kIOReturnSuccess;
+        b3SwitchEnd((uint32_t)kIOReturnSuccess);
         return kIOReturnSuccess;
     }
 
@@ -2248,6 +2257,7 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
          * meaningful (rule 33 - an index is not a count). */
         modeApplies++;
         modeLastRet = (uint32_t)kIOReturnSuccess;
+        b3SwitchEnd((uint32_t)kIOReturnSuccess);
         return kIOReturnSuccess;
     }
 
@@ -2255,9 +2265,11 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
         LOG("setDisplayMode(%d) failed, refuse %u; staying at %d",
             displayMode, modeRefuse, modeCur);
         modeLastRet = (uint32_t)kIOReturnUnsupported;
+        b3SwitchEnd((uint32_t)kIOReturnUnsupported);
         return kIOReturnUnsupported;
     }
     modeLastRet = (uint32_t)kIOReturnSuccess;
+    b3SwitchEnd((uint32_t)kIOReturnSuccess);
     return kIOReturnSuccess;
 }
 

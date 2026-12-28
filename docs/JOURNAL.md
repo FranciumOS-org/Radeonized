@@ -80351,3 +80351,39 @@ The token is now inert; 1440 still requires the existing four opt-in B3 tokens
 and the alignment/pitch contract that was verified on hardware.
 `make hosttest` passed; `make fbkext` UUID `512E6678-CEB5-3DD4-AB6A-72BA7381530B`.
 Not booted.
+
+## 3bnd-ip (2026-12-28): resolution-switch transient glitch diagnosis (read-only switch record)
+
+- Static call chain: `getPixelInformation` reports the 512B-aligned bytesPerRow
+  for scaled slots; `validateDetailedTiming` only dry-runs; `setDisplayMode`
+  (RBAMDFramebuffer.cpp:2196) either `b3RestoreNative()` then `b3ApplySlot()`
+  for a scaled->scaled switch, or only `b3RestoreNative()` for scaled->native;
+  both acquire the OTG master update lock, write HUBP0 pitch/viewport and DPP0
+  DSCL, unlock, wait for the 24-bit frame count (+2 frames) and read back.
+  There is no blanking/unblank, no fade, no DSCL_UPDATE, and no pre-write
+  vblank wait; the only sync is the master update lock plus a post-unlock
+  frame wait. Two mismatch windows exist statically: (1) between the separate
+  restore and apply lock cycles, where native pitch/viewport can scan the old
+  scaled front buffer; (2) after apply returns and before WindowServer's
+  first new-mode flip, where the new HUBP pitch/viewport can scan the old
+  surface. Whether flips actually land in either window is not measured yet.
+- Existing diagnostics (`RBFBModeReq*`, `RBFBScaledActiveIdx`,
+  `RBFBAmtrFlipPitch*`, `RBFBAmtrSetsSinceApply`, `RBFBCapPlanHubpPitch`,
+  `RBFBScaledWrites/WriteOk`, `RBFBCap*`) describe the steady state after a
+  switch, not what happened during the request. Added read-only
+  `rb_b3_switch_record` in `rb_b3.h` plus `b3SwitchBegin/End`: records seq,
+  asked mode, ret, active slot before/after, amtr flip count, scaled write
+  count, restore count and OTG frame count before/after, with flip/frame
+  deltas. Published as `RBFBSwitch*` in the existing VBL periodic block and
+  `RBFBSnapHubpPitch` from the pre-apply snapshot. No new hardware writes;
+  the only added hardware access is the OTG frame-count read already used by
+  the B3 wait loop. 1440 aligned bytesPerRow/pitch contract and 1600 path
+  unchanged.
+- Tests: `make hosttest` all passed; break-it (`rb_b3_switch_flip_delta`
+  forced to return 0) produced a real `FAIL b3:626`
+  (`hosttest: 1 FAILED`), restored and passed again. `make fbkext` built;
+  UUID `37015963-3C27-372D-8B27-4EA3D75AF079` (x86_64). Not installed/booted.
+  User collection plan (UUID check, `sudo tools/fbinstall.sh`, switch sequence,
+  `/usr/bin/log` not zsh builtin `log`, ioreg keys, rollback) is in
+  `docs/local/hidpi-b3-switch-glitch-diagnosis-report.md` (uncommitted).
+  No user hardware readings exist yet; no transient mechanism is claimed.

@@ -173,6 +173,93 @@ static inline void rb_b3_capture_fill(struct rb_b3_capture *c, unsigned idx,
     }
 }
 
+/* 3bnd-ip: read-only snapshot of the most recent setDisplayMode() request.
+ * A switch is transient: the steady-state ioreg keys can all be correct while
+ * the transition itself scanned a mismatched pitch. The before/after counters
+ * let one published record answer whether flips, scaled applies, restores or
+ * frames happened while WindowServer was inside the mode request. */
+#define RB_B3_SWITCH_NO_ACTIVE    0xffffffffu
+#define RB_B3_SWITCH_RET_PENDING  0xffffffffu
+
+struct rb_b3_switch_record {
+    uint32_t seq;
+    uint32_t asked;
+    uint32_t ret;
+    uint32_t active_before;
+    uint32_t active_after;
+    uint64_t flips_before;
+    uint64_t flips_after;
+    uint64_t writes_before;
+    uint64_t writes_after;
+    uint64_t restores_before;
+    uint64_t restores_after;
+    uint64_t frames_before;
+    uint64_t frames_after;
+};
+
+static inline void rb_b3_switch_record_begin(struct rb_b3_switch_record *r,
+                                             uint32_t seq, uint32_t asked,
+                                             uint32_t active_before,
+                                             uint64_t flips_before,
+                                             uint64_t writes_before,
+                                             uint64_t restores_before,
+                                             uint64_t frames_before)
+{
+    if (!r) {
+        return;
+    }
+    memset(r, 0, sizeof(*r));
+    r->seq = seq;
+    r->asked = asked;
+    r->ret = RB_B3_SWITCH_RET_PENDING;
+    r->active_before = active_before;
+    r->active_after = active_before;
+    r->flips_before = flips_before;
+    r->flips_after = flips_before;
+    r->writes_before = writes_before;
+    r->writes_after = writes_before;
+    r->restores_before = restores_before;
+    r->restores_after = restores_before;
+    r->frames_before = frames_before;
+    r->frames_after = frames_before;
+}
+
+static inline void rb_b3_switch_record_end(struct rb_b3_switch_record *r,
+                                           uint32_t ret, uint32_t active_after,
+                                           uint64_t flips_after,
+                                           uint64_t writes_after,
+                                           uint64_t restores_after,
+                                           uint64_t frames_after)
+{
+    if (!r) {
+        return;
+    }
+    r->ret = ret;
+    r->active_after = active_after;
+    r->flips_after = flips_after;
+    r->writes_after = writes_after;
+    r->restores_after = restores_after;
+    r->frames_after = frames_after;
+}
+
+static inline uint64_t rb_b3_switch_flip_delta(
+    const struct rb_b3_switch_record *r)
+{
+    if (!r || r->flips_after < r->flips_before) {
+        return 0;
+    }
+    return r->flips_after - r->flips_before;
+}
+
+static inline uint64_t rb_b3_switch_frame_delta(
+    const struct rb_b3_switch_record *r)
+{
+    if (!r) {
+        return 0;
+    }
+    return (r->frames_after - r->frames_before) & RB_OTG_LOCK__FRAME_MASK;
+}
+
 enum rb_b3_restore_step {
     RB_B3_RESTORE_DONE = 0,
     RB_B3_RESTORE_RETRY = 1,

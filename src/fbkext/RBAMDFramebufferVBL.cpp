@@ -801,6 +801,22 @@ void RBAMDFramebuffer::publishVBLState(void)
 #ifndef RBGPU_FB_VBL_HOSTTEST
     setProperty("RBFBModeReqCalls", modeReqCalls, 64);
     setProperty("RBFBModeLastRet", (uint64_t)modeLastRet, 32);
+    /* 3bnd-ip: last setDisplayMode() request, before/after counters. */
+    setProperty("RBFBSwitchSeq", (uint64_t)switchRec.seq, 32);
+    setProperty("RBFBSwitchAsked", (uint64_t)switchRec.asked, 32);
+    setProperty("RBFBSwitchRet", (uint64_t)switchRec.ret, 32);
+    setProperty("RBFBSwitchActiveBefore", (uint64_t)switchRec.active_before, 32);
+    setProperty("RBFBSwitchActiveAfter", (uint64_t)switchRec.active_after, 32);
+    setProperty("RBFBSwitchFlipsBefore", switchRec.flips_before, 64);
+    setProperty("RBFBSwitchFlipsAfter", switchRec.flips_after, 64);
+    setProperty("RBFBSwitchFlipsDelta", rb_b3_switch_flip_delta(&switchRec), 64);
+    setProperty("RBFBSwitchWritesBefore", switchRec.writes_before, 64);
+    setProperty("RBFBSwitchWritesAfter", switchRec.writes_after, 64);
+    setProperty("RBFBSwitchRestoresBefore", switchRec.restores_before, 64);
+    setProperty("RBFBSwitchRestoresAfter", switchRec.restores_after, 64);
+    setProperty("RBFBSwitchFramesBefore", switchRec.frames_before, 64);
+    setProperty("RBFBSwitchFramesAfter", switchRec.frames_after, 64);
+    setProperty("RBFBSwitchFramesDelta", rb_b3_switch_frame_delta(&switchRec), 64);
 #endif
     setProperty("RBFBModeCount", (uint64_t)getDisplayModeCount(), 32);
     setProperty("RBFBModeSwitches", modeSwitches, 64);
