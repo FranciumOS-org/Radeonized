@@ -44,6 +44,9 @@
 - 最新诊断构建（3bnd-ip，只读切换记录）：UUID
   `37015963-3C27-372D-8B27-4EA3D75AF079`，尚未由用户安装；采集步骤见
   `docs/local/hidpi-b3-switch-glitch-diagnosis-report.md` 第 5 节。
+- 关机回退诊断（3bnd-iq，仅静态）：需用户按
+  `docs/local/hidpi-b3-shutdown-native-diagnosis-report.md` 5.1–5.2 采集
+  关机前轮询与 `/usr/bin/log`。
 
 ## 4. 文档索引
 
@@ -66,6 +69,7 @@
 | `hidpi-b3-1440-promotion-report.md` / `-acceptance.md` | 3bnd-io 1440 提升为默认 B3 档报告与验收 |
 | `hidpi-b3-1440-default-runtime-report.md` / `-acceptance.md` | 1440 默认档运行时验收（UUID `512E6678…`） |
 | `hidpi-b3-switch-glitch-diagnosis-report.md` / `-acceptance.md` | 3bnd-ip 切换瞬态花屏静态诊断、只读切换记录与用户采集方案（UUID `37015963…`，待实机采集） |
+| `hidpi-b3-shutdown-native-diagnosis-report.md` / `-acceptance.md` | 3bnd-iq 关机阶段回退 1280x800 静态诊断与采集步骤（无代码改动，待实机采集） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -80,6 +84,7 @@
 | `c369143` | 3bnd-io：将 1440x900 提升为默认 B3 档 | `src/fbkext/RBAMDFramebuffer.cpp`、`docs/JOURNAL.md` | `hidpi-b3-1440-promotion-*.md` |
 | `10150e3` | 1440 默认档运行时检查与验收文档 | 无代码 | `hidpi-b3-1440-default-runtime-*.md` |
 | `f3ba1c4` | 3bnd-ip：只读切换记录 `rb_b3_switch_record` / `RBFBSwitch*` 与 `RBFBSnapHubpPitch`（诊断花屏） | `src/common/rb_b3.h`、`src/fbkext/RBAMDFramebuffer.{hpp,cpp}`、`src/fbkext/RBAMDFramebufferB3.cpp`、`src/fbkext/RBAMDFramebufferVBL.cpp`、`tools/hosttest/b3_test.c`、`docs/JOURNAL.md` | `hidpi-b3-switch-glitch-diagnosis-*.md` |
+| `5743e0c` | 3bnd-iq：关机阶段回退 1280x800 静态诊断（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-shutdown-native-diagnosis-*.md` |
 
 ## 6. 证据边界
 
