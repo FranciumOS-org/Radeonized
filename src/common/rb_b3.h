@@ -260,6 +260,29 @@ static inline uint64_t rb_b3_switch_frame_delta(
     return (r->frames_after - r->frames_before) & RB_OTG_LOCK__FRAME_MASK;
 }
 
+/* 3bnd-ir: boot keeps only the most recent switch record, and every later
+ * setDisplayMode() overwrites it. Preserve the first request that asked for a
+ * B3 scaled mode id so the boot-time native->scaled transition stays readable
+ * after login; later scaled requests never replace it. */
+struct rb_b3_first_switch {
+    uint32_t valid;
+    struct rb_b3_switch_record rec;
+};
+
+static inline void rb_b3_switch_keep_first_scaled(
+    struct rb_b3_first_switch *f, const struct rb_b3_switch_record *r)
+{
+    if (!f || !r || f->valid) {
+        return;
+    }
+    if (r->asked < RB_B3_MODE_ID_BASE ||
+        r->asked >= RB_B3_MODE_ID_BASE + RB_B3_MAX_MODES) {
+        return;
+    }
+    f->rec = *r;
+    f->valid = 1u;
+}
+
 enum rb_b3_restore_step {
     RB_B3_RESTORE_DONE = 0,
     RB_B3_RESTORE_RETRY = 1,

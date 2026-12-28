@@ -817,6 +817,40 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBSwitchFramesBefore", switchRec.frames_before, 64);
     setProperty("RBFBSwitchFramesAfter", switchRec.frames_after, 64);
     setProperty("RBFBSwitchFramesDelta", rb_b3_switch_frame_delta(&switchRec), 64);
+    /* 3bnd-ir: first setDisplayMode() that asked for a B3 scaled mode id;
+     * preserved across later requests for the boot lockscreen diagnosis. */
+    setProperty("RBFBFirstScaledValid",
+                (uint64_t)(firstScaledSwitch.valid ? 1u : 0u), 32);
+    setProperty("RBFBFirstScaledSeq",
+                (uint64_t)firstScaledSwitch.rec.seq, 32);
+    setProperty("RBFBFirstScaledAsked",
+                (uint64_t)firstScaledSwitch.rec.asked, 32);
+    setProperty("RBFBFirstScaledRet",
+                (uint64_t)firstScaledSwitch.rec.ret, 32);
+    setProperty("RBFBFirstScaledActiveBefore",
+                (uint64_t)firstScaledSwitch.rec.active_before, 32);
+    setProperty("RBFBFirstScaledActiveAfter",
+                (uint64_t)firstScaledSwitch.rec.active_after, 32);
+    setProperty("RBFBFirstScaledFlipsBefore",
+                firstScaledSwitch.rec.flips_before, 64);
+    setProperty("RBFBFirstScaledFlipsAfter",
+                firstScaledSwitch.rec.flips_after, 64);
+    setProperty("RBFBFirstScaledFlipsDelta",
+                rb_b3_switch_flip_delta(&firstScaledSwitch.rec), 64);
+    setProperty("RBFBFirstScaledWritesBefore",
+                firstScaledSwitch.rec.writes_before, 64);
+    setProperty("RBFBFirstScaledWritesAfter",
+                firstScaledSwitch.rec.writes_after, 64);
+    setProperty("RBFBFirstScaledRestoresBefore",
+                firstScaledSwitch.rec.restores_before, 64);
+    setProperty("RBFBFirstScaledRestoresAfter",
+                firstScaledSwitch.rec.restores_after, 64);
+    setProperty("RBFBFirstScaledFramesBefore",
+                firstScaledSwitch.rec.frames_before, 64);
+    setProperty("RBFBFirstScaledFramesAfter",
+                firstScaledSwitch.rec.frames_after, 64);
+    setProperty("RBFBFirstScaledFramesDelta",
+                rb_b3_switch_frame_delta(&firstScaledSwitch.rec), 64);
 #endif
     setProperty("RBFBModeCount", (uint64_t)getDisplayModeCount(), 32);
     setProperty("RBFBModeSwitches", modeSwitches, 64);

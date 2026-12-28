@@ -105,6 +105,7 @@ void RBAMDFramebuffer::b3Reset(void)
     bzero(&scaledSnap, sizeof(scaledSnap));
     bzero(&b3Cap, sizeof(b3Cap));
     bzero(&switchRec, sizeof(switchRec));
+    bzero(&firstScaledSwitch, sizeof(firstScaledSwitch));
     switchSeq = 0;
     setTimingCalls = 0;
     setTimingModes = 0;
@@ -253,6 +254,7 @@ void RBAMDFramebuffer::b3SwitchEnd(uint32_t ret)
         scaledActive ? scaledActiveSlot : RB_B3_SWITCH_NO_ACTIVE,
         amtrSets, scaledWriteCalls, scaledRestores,
         b3FrameCount((blReady && blRegs) ? blRegs : NULL));
+    rb_b3_switch_keep_first_scaled(&firstScaledSwitch, &switchRec);
 }
 
 bool RBAMDFramebuffer::b3Preinstall(void)

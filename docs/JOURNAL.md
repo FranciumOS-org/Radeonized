@@ -80427,3 +80427,58 @@ Not booted.
   in `docs/local/hidpi-b3-shutdown-native-diagnosis-report.md` (uncommitted).
   No user hardware readings exist yet; `make hosttest` all passed, `make fbkext`
   rebuilt unchanged UUID `37015963-3C27-372D-8B27-4EA3D75AF079` (x86_64).
+
+## 3bnd-ir (2026-12-28): boot lockscreen native-first 1280x800 glitch static diagnosis
+
+- Boot timeline (static): firmware/GOP lights the panel at native 2560x1600
+  backing (1280x800 logical HiDPI); `start()` runs `b3Reset()` (`RBAMDFramebufferB3.cpp:98`)
+  which sets `scaledActive=false` and `scaledActiveSlot=0` and publishes
+  `RBFBScaledActiveIdx=0`, then `b3Preinstall()` (`RBAMDFramebuffer.cpp:1348`,
+  before `IOFramebuffer::start()` at `:1471`) builds the scaled slots and
+  publishes `RBFBPreinstallDone/Why/Tiers/Why0..3` immediately. The start path
+  fixes `getStartupDisplayMode()` to 100 (`RBAMDFramebuffer.cpp:2276`) and
+  `setStartupDisplayMode()` persists nothing (`:2293`); `getCurrentDisplayMode()`
+  (`:2183`) returns `modeCur`=100 while `scaledActive` is false. Every boot
+  therefore starts native 1280x800 logical / 2560x1600 backing; 1440 requires
+  a later WindowServer/CoreDisplay `setDisplayMode(200)`.
+- First scaled request: `setDisplayMode(200)` (`:2196`) skips
+  `b3RestoreNative()` because `scaledActive` is false and calls
+  `b3ApplySlot(0)` (`:2228`; `B3.cpp:325`). That writes HUBP0 pitch (2879),
+  ADDR_CONFIG 0x21002, viewport and DPP0 DSCL under the OTG master update
+  lock, unlocks, waits 2 frames and reads back (`B3.cpp:405-497`). There is no
+  blanking/unblank, no pre-write vblank wait and no fade. Two static mismatch
+  windows remain: during the apply while native is still scanning, and after
+  apply success before WindowServer's first 1440 `amtr` flip. A native 100
+  no-op request (`modeCur==100`) consumes a `SwitchSeq` too.
+- Existing diagnostics: `RBFBPreinstall*` and `RBFBScaledActive/ActiveIdx/
+  Writes/WriteOk/ReadbackOk/Restores/Rollbacks/Why` are published immediately
+  (preinstall/apply/restore), but `ActiveIdx` initial value is 0 (equals tier0
+  1440) and is only meaningful with `RBFBScaledActive`; `RBFBPreinstallTiers=4`
+  only proves slot creation. `RBFBMode*` and `RBFBSwitch*` are recorded in
+  memory per request (last one wins) and only published by the VBL periodic
+  block (first fire + every 288 vblanks, ~2 s, `VBL.cpp:1339-1349`), so the
+  first request's `ActiveBefore=NO_ACTIVE`, `FlipsDelta` and `FramesDelta` can
+  be overwritten by later `setDisplayMode` calls. Existing keys cannot
+  reliably answer the boot question.
+- Added minimal read-only first-scaled snapshot: `struct rb_b3_first_switch`
+  and `rb_b3_switch_keep_first_scaled()` in `src/common/rb_b3.h`; `b3SwitchEnd`
+  copies the first record whose `asked` is in the B3 mode-id range (200..203)
+  and never replaces it; `b3Reset` clears it; `VBL.cpp` publishes
+  `RBFBFirstScaledValid/Seq/Asked/Ret/ActiveBefore/ActiveAfter/FlipsBefore/
+  After/Delta/WritesBefore/After/RestoresBefore/After/FramesBefore/After/Delta`.
+  No new hardware write (only the OTG frame count already read by the B3 wait
+  path); no IOLog/NVRAM/disk; 1440 bytesPerRow=11776 + HUBP pitch=2879 contract
+  and the 1600 path are unchanged.
+- Alternative candidate: the existing DMCUB boot horizontal line at ~1 s
+  (`docs/local/3bnd-hn-dmub-boot-line-proposal.md`, DMCUB 9 MiB inside the
+  2560x1600 boot picture) is cosmetic and independent of resolution switching;
+  a thin line is not the same observation as full-screen garble.
+- Tests: `make hosttest` all passed; break-it (removed the `f->valid` guard so
+  later scaled requests overwrite the first) produced real `FAIL b3:674`,
+  `FAIL b3:675`, `FAIL b3:678` (`hosttest: 3 FAILED`), restored and passed
+  again. `make fbkext` built; UUID `FF1C397F-A255-3667-AF2B-9D17CEF8A45B`
+  (x86_64). Not installed/booted. User collection plan (UUID/boot check,
+  `/var/tmp` ioreg + `/usr/bin/log --last boot` WindowServer/CoreDisplay/kernel
+  capture, interpretation table, rollback) is in
+  `docs/local/hidpi-b3-boot-lockscreen-native-diagnosis-report.md`
+  (uncommitted). No user hardware readings exist yet; no mechanism is claimed.

@@ -1276,6 +1276,7 @@ private:
     bool               scaledSnapValid;
     struct rb_b3_capture b3Cap;
     struct rb_b3_switch_record switchRec;
+    struct rb_b3_first_switch firstScaledSwitch;
     uint32_t           switchSeq;
     uint64_t           setTimingCalls;
     uint64_t           setTimingModes;

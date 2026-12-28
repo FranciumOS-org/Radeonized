@@ -645,6 +645,37 @@ int b3_tests(void)
         rb_b3_switch_record_end(NULL, 0u, 0u, 0u, 0u, 0u, 0u);
         A(rb_b3_switch_flip_delta(NULL) == 0u);
         A(rb_b3_switch_frame_delta(NULL) == 0u);
+
+        /* 3bnd-ir: first scaled request is preserved across later requests,
+         * and a native request before it is not captured. */
+        struct rb_b3_first_switch f;
+        memset(&f, 0x5a, sizeof(f));
+        bzero(&f, sizeof(f));
+        rb_b3_switch_record_begin(&r, 1u, 100u, RB_B3_SWITCH_NO_ACTIVE,
+                                  10u, 0u, 0u, 5u);
+        rb_b3_switch_record_end(&r, 0u, RB_B3_SWITCH_NO_ACTIVE, 10u, 0u, 0u, 5u);
+        rb_b3_switch_keep_first_scaled(&f, &r);
+        A(f.valid == 0u);
+        rb_b3_switch_record_begin(&r, 2u, 200u, RB_B3_SWITCH_NO_ACTIVE,
+                                  42u, 0u, 0u, 100u);
+        rb_b3_switch_record_end(&r, 0u, 0u, 43u, 1u, 0u, 104u);
+        rb_b3_switch_keep_first_scaled(&f, &r);
+        A(f.valid == 1u);
+        A(f.rec.seq == 2u && f.rec.asked == 200u);
+        A(f.rec.active_before == RB_B3_SWITCH_NO_ACTIVE &&
+          f.rec.active_after == 0u);
+        A(f.rec.flips_before == 42u &&
+          rb_b3_switch_flip_delta(&f.rec) == 1u);
+        A(rb_b3_switch_frame_delta(&f.rec) == 4u);
+        A(f.rec.writes_after == 1u && f.rec.restores_after == 0u);
+        rb_b3_switch_record_begin(&r, 3u, 201u, 0u, 43u, 1u, 0u, 104u);
+        rb_b3_switch_record_end(&r, 0u, 1u, 50u, 2u, 1u, 120u);
+        rb_b3_switch_keep_first_scaled(&f, &r);
+        A(f.rec.seq == 2u && f.rec.asked == 200u);
+        A(f.rec.flips_before == 42u);
+        rb_b3_switch_keep_first_scaled(NULL, &r);
+        rb_b3_switch_keep_first_scaled(&f, NULL);
+        A(f.rec.seq == 2u);
     }
 
     return fails;
