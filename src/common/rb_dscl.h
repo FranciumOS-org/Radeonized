@@ -22,6 +22,25 @@
 #define RB_DSCL_MAX_H 3200u
 #define RB_DSCL_MAX_RATIO_Q19 (4u << 19)
 #define RB_DSCL_FLAG_VALID 0x1u
+#define RB_DSCL_STRIDE_ALIGN_BYTES 512u
+#define RB_DSCL_STRIDE_ALIGN_PX (RB_DSCL_STRIDE_ALIGN_BYTES / 4u)
+
+/* 3bnd-il: padded backing-store stride for scaled modes. 2880 px rounds up
+ * to 2944 px (11776 B, 512 B aligned); already aligned widths are unchanged
+ * (3200 px -> 3200 px, 12800 B). */
+static inline uint32_t rb_dscl_aligned_stride_px(uint32_t width)
+{
+    if (width == 0u) {
+        return 0u;
+    }
+    return ((width + RB_DSCL_STRIDE_ALIGN_PX - 1u) /
+            RB_DSCL_STRIDE_ALIGN_PX) * RB_DSCL_STRIDE_ALIGN_PX;
+}
+
+static inline uint32_t rb_dscl_aligned_bytes_per_row(uint32_t width)
+{
+    return rb_dscl_aligned_stride_px(width) * 4u;
+}
 
 enum rb_dscl_lb_config {
     RB_DSCL_LB_0 = 0,

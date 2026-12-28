@@ -495,7 +495,7 @@ int b3_tests(void)
         A(pdiag.lb_config == RB_DSCL_LB_2);
         A(rb_dscl_plan_check(&pdiag) == RB_DSCL_OK);
         A(rb_dscl_words_build(&pdiag, &wd) == RB_DSCL_OK);
-        A(wd.hubp_pitch == 0x0b3fu);
+        A(wd.hubp_pitch == 0x0b7fu); /* 3bnd-il: 2944px aligned stride */
         A(wd.hubp_vp_dim == 0x07080b40u);
         A(wd.dscl_h_ratio == 0x01200000u);
         A(wd.dscl_h_init == 0x03100000u);

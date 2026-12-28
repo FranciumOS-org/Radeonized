@@ -80309,3 +80309,13 @@ request count/return (without changing returns), and `b3ApplySlot` stamps
 after the switch. Needed to distinguish "WindowServer never sends flips" from
 "driver rejected the switch". `make hosttest` passed; `make fbkext` UUID
 `028AAE55-6B3A-356D-8FD6-8C656B03ADD5`. Not installed.
+
+## 3bnd-il (2026-12-28): 512B-aligned stride experiment for 1440 mock
+
+WindowServer failed the 2880x1800 BGRA DisplayPipe transaction while
+1600x1000 worked; 2880*4=11520 is only 256B aligned, while 3200*4=12800 is
+512B aligned. Added `rb_dscl_aligned_stride_px/bytes_per_row`: 2880 rounds to
+2944px/11776B. `getPixelInformation()` now reports the padded bytesPerRow and
+`rb_dscl_words_build()` writes HUBP pitch = 2943 while viewport/ratio stay
+2880. 1600 path unchanged. Hosttest updated (`0xb7f`); `make hosttest` passed;
+`make fbkext` UUID `6CB3A0AF-6388-33FD-A24C-3FC4C8D62270`. Not booted.

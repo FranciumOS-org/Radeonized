@@ -2157,7 +2157,8 @@ IOReturn RBAMDFramebuffer::getPixelInformation(IODisplayModeID displayMode, IOIn
     const int sidx = scaledIndexOf(displayMode);
     bzero(info, sizeof(*info));
     if (sidx >= 0) {
-        info->bytesPerRow = scaledSlots[sidx].scaled_w * 4u;
+        info->bytesPerRow =
+            rb_dscl_aligned_bytes_per_row(scaledSlots[sidx].scaled_w);
         info->activeWidth = scaledSlots[sidx].scaled_w;
         info->activeHeight = scaledSlots[sidx].scaled_h;
     } else {
