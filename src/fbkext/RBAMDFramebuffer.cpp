@@ -2760,8 +2760,7 @@ IOReturn RBAMDFramebuffer::setAttribute(IOSelect attribute, uintptr_t value)
             const uint32_t pitch = fp[5];   /* +0x14 */
             const uint32_t exp =
                 (scaledActive && scaledActiveSlot < RB_B3_MAX_MODES)
-                    ? rb_dscl_aligned_stride_px(
-                          scaledSlots[scaledActiveSlot].scaled_w)
+                    ? scaledSlots[scaledActiveSlot].scaled_w
                     : (uint32_t)geoW;
             amtrFlipPitch = pitch;
             amtrFlipPitchExp = exp;

@@ -80332,3 +80332,13 @@ passed; break-it (alignment rounded down) produced 3 real FAILs, restored and
 passed; `make fbkext` UUID `D1225267-73E7-3670-99A9-33FD2666D561`. 1440
 remains disabled by default; not installed/booted. Report
 `docs/local/hidpi-b3-flip-pitch-aligned-report.md` (uncommitted).
+
+## 3bnd-in (2026-12-28): keep aligned bytesPerRow but use actual 2880 HUBP pitch
+
+The flip pitch probe proved WindowServer still submits a 2880-px pitch surface
+even when `getPixelInformation` reports the 512B-aligned 11776B row; the aligned
+HUBP pitch (2943) was therefore mismatched. `rb_dscl_words_build()` is restored
+to `hubp_pitch = src_w - 1` (2879 for 1440, 3199 for 1600) while
+`getPixelInformation` keeps the aligned bytesPerRow so the DisplayPipe
+transaction still passes. Input validation / amtr alignment test unchanged.
+`make hosttest` all passed; `make fbkext` UUID `6622B3B9-7268-38F5-A706-0FE696D9637F`.

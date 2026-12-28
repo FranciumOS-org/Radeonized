@@ -325,8 +325,7 @@ static inline int rb_dscl_words_build(const struct rb_dscl_plan *p,
     viewport_h = rb_dscl_linux_viewport_width(p->v_ratio_q19, p->dst_h);
     v_init_bot_q19 = p->v_init_q19 + p->v_ratio_q19;
 
-    w.hubp_pitch = (rb_dscl_aligned_stride_px(p->src_w) - 1u) &
-                   RB_DSCL_HUBP_PITCH__PITCH_MASK;
+    w.hubp_pitch = (p->src_w - 1u) & RB_DSCL_HUBP_PITCH__PITCH_MASK;
     w.hubp_vp_start = 0u;
     w.hubp_vp_dim =
         ((viewport_h << RB_DSCL_HUBP_VP__H_SHIFT) &
