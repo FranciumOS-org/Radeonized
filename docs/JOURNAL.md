@@ -80387,3 +80387,43 @@ Not booted.
   `/usr/bin/log` not zsh builtin `log`, ioreg keys, rollback) is in
   `docs/local/hidpi-b3-switch-glitch-diagnosis-report.md` (uncommitted).
   No user hardware readings exist yet; no transient mechanism is claimed.
+
+## 3bnd-iq (2026-12-28): shutdown-stage revert to 1280x800 static diagnosis (no new code)
+
+- Static HUBP pitch write audit: only `b3ApplySlot` (`RBAMDFramebufferB3.cpp:423`)
+  and `b3RestoreNative` (`:552`) write `RB_DSCL_REG_HUBP_PITCH_OFF`;
+  `hubpSetup` only reads/caches pitch (`RBAMDFramebufferHUBP.cpp:524`) and
+  `hubpProgram` only rewrites the flip surface address. All `b3RestoreNative`
+  callers: `setDisplayMode` scaled->scaled/native (`RBAMDFramebuffer.cpp:2224`,
+  `:2240`), apply rollback (`RBAMDFramebufferB3.cpp:462,472,491`), and `stop`
+  (`RBAMDFramebuffer.cpp:1851`). No other automatic restore path exists.
+- Display sleep/power: `setAttribute(kIOPowerAttribute/kIOPowerStateAttribute)`
+  (`RBAMDFramebuffer.cpp:2704-2712`) and
+  `setAttributeForConnection(kConnectionPower)` (`:2455-2462`) only reach
+  `fbslEvent` (backlight duty, `RBAMDFramebufferBacklight.cpp:540-589`), never
+  `b3RestoreNative`/`setDisplayMode`; `-rbgpufbsleep` is opt-in
+  (`rb_defaults.h:156-159`, `RBAMDFramebuffer.cpp:851`). `enableController`
+  (`:2308-2313`) is a no-op. `modeTeardown` (`RBAMDFramebufferModes.cpp:184-194`)
+  only restores native refresh timing from `stop`.
+- Therefore the wallpaper-only shutdown fallback to 1280x800 is statically most
+  consistent with WindowServer/CoreDisplay actively calling
+  `setDisplayMode(100)` (native `kModeIDFast=100`, `RBAMDFramebuffer.hpp:221-222`;
+  scaled ids 200/201, `rb_b3.h:26,593-595`), which reaches `b3RestoreNative` at
+  `RBAMDFramebuffer.cpp:2240`; `stop()` remains a secondary candidate and normal
+  shutdown reaching it is unmeasured. Manual 1280x800 selection is identical at
+  the driver entry (same `setDisplayMode(100)` path), so driver counters alone
+  cannot distinguish user click from shutdown request; requires user context,
+  timestamps and `/usr/bin/log` WindowServer/CoreDisplay lines.
+- Diagnostic capture: `RBFBScaledActive/ActiveIdx/Restores/Rollbacks/Why` are
+  published immediately by `b3Publish` inside `b3RestoreNative`
+  (`RBAMDFramebufferB3.cpp:135-157,530,596,604`); `RBFBModeReqCalls/LastAsked/
+  LastRet/Cur` and `RBFBSwitch*` are recorded in memory at `setDisplayMode` but
+  only published by the VBL periodic block (~288 vblanks, ~2 s,
+  `RBAMDFramebufferVBL.cpp:799-819,1313-1315`), so shutdown timing may leave
+  them stale. No cross-shutdown persistence exists; no new diagnostic was added
+  (no IOLog, no NVRAM/disk write, no timing change). User collection plan:
+  pre-shutdown ioreg polling to `/var/tmp` with line flush, post-reboot
+  `/usr/bin/log show` over the shutdown window, and an interpretation table are
+  in `docs/local/hidpi-b3-shutdown-native-diagnosis-report.md` (uncommitted).
+  No user hardware readings exist yet; `make hosttest` all passed, `make fbkext`
+  rebuilt unchanged UUID `37015963-3C27-372D-8B27-4EA3D75AF079` (x86_64).
