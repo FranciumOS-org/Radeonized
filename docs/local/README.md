@@ -60,6 +60,9 @@
   逐次快照已核对（3bnd-ix，`/tmp/rb-defer-*.txt`）：1600/1440 稳态 `Bad=0`，
   1440→1280 restore 后 `FlipPitchBad=1`（过渡一次性、稳态不增长），最终 1440
   `Bad=0`；3 APPLY + 1 RESTORE 计数精确对应，无 abort/pending。
+- 最新诊断发布修复（3bnd-iy）：UUID `B7661C3D-C877-3105-9676-6CC13F964903`，
+  在 `b3DeferCommitWithFlip()` 所有退出路径补 `b3Publish()` 刷新
+  `RBFBScaled*`/`RBFBCap*`；待用户安装复测（保持 `-rbgpufb3defer`）。
 
 ## 4. 文档索引
 
@@ -90,6 +93,7 @@
 | `hidpi-b3-switch-fade-fix-report.md` / `-acceptance.md` | 3bnd-iv 切换过渡最小修复原型：opt-in `-rbgpufb3defer` 延迟 B3 写到首个 amtr flip（UUID `5C1A480E…`，待实机验证） |
 | `hidpi-b3-switch-defer-runtime-report.md` / `-acceptance.md` | 3bnd-iw `-rbgpufb3defer` 实机验证：4 次切换无花屏、计数对应、诊断发布缺口 |
 | `hidpi-b3-switch-defer-snapshots-report.md` / `-acceptance.md` | 3bnd-ix `/tmp/rb-defer-*.txt` 逐次快照分析：逐次稳态、`Bad=1` 过渡计数与发布陈旧确认 |
+| `hidpi-b3-defer-publish-fix-report.md` / `-acceptance.md` | 3bnd-iy 诊断发布缺口修复：`b3DeferCommitWithFlip()` 全退出路径 `b3Publish()`（UUID `B7661C3D…`，待实机复测） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -112,6 +116,7 @@
 | `5bc184b` | 3bnd-iv：opt-in `-rbgpufb3defer` 延迟 B3 写至首个 `amtr` flip；新增 `RBFB3Defer*` | `src/common/rb_b3.h`、`src/fbkext/RBAMDFramebuffer.{hpp,cpp}`、`RBAMDFramebufferB3.cpp`、`RBAMDFramebufferHUBP.cpp`、`RBAMDFramebufferVBL.cpp`、`tools/hosttest/b3_test.c`、`defaults_test.c`、`docs/JOURNAL.md` | `hidpi-b3-switch-fade-fix-*.md` |
 | `5856aec` | 3bnd-iw：`-rbgpufb3defer` 实机验证运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-defer-runtime-*.md` |
 | `54b939d` | 3bnd-ix：deferred B3 逐次切换快照分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-defer-snapshots-*.md` |
+| `e5fd5e6` | 3bnd-iy：`b3DeferCommitWithFlip()` 全退出路径补 `b3Publish()` | `src/fbkext/RBAMDFramebufferB3.cpp`、`docs/JOURNAL.md` | `hidpi-b3-defer-publish-fix-*.md` |
 
 ## 6. 证据边界
 
