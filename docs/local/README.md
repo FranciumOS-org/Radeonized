@@ -51,6 +51,11 @@
     1440（间隔 0.82s）；首次 apply 成功、`FlipsDelta=0`、`FramesDelta=2`；
     花屏候选 A/B 窗口尚不能区分；报告
     `docs/local/hidpi-b3-boot-lockscreen-native-runtime-report.md`。
+- 切换过渡原型（3bnd-iv，opt-in 默认关闭）：UUID
+  `5C1A480E-86EA-3D64-BAA4-16D063CD4185`。新 token `-rbgpufb3defer` 将 B3 写
+  延迟到 setDisplayMode 后首个 `amtr` flip 并与新主面地址同锁提交；待用户按
+  `docs/local/hidpi-b3-switch-fade-fix-report.md` 5.1–5.2 做无 token 对照与
+  opt-in 实机验证。该原型不产生变暗/淡入淡出，仅消除几何/内容错配窗口。
 
 ## 4. 文档索引
 
@@ -78,6 +83,7 @@
 | `hidpi-b3-switch-glitch-runtime-report.md` / `-acceptance.md` | 3bnd-is 切换花屏实机数据（4 次切换）运行时分析与验收 |
 | `hidpi-b3-shutdown-native-runtime-report.md` / `-acceptance.md` | 3bnd-it 关机回退运行时分析：采集未覆盖关机窗口、证据不足需用 LaunchDaemon 重采 |
 | `hidpi-b3-boot-lockscreen-native-runtime-report.md` / `-acceptance.md` | 3bnd-iu 开机锁屏 native→1440 运行时分析：native 0x64 在 33.300、1440 0xc8 在 34.121，FlipsBefore=113、FlipsDelta=0、FramesDelta=2 |
+| `hidpi-b3-switch-fade-fix-report.md` / `-acceptance.md` | 3bnd-iv 切换过渡最小修复原型：opt-in `-rbgpufb3defer` 延迟 B3 写到首个 amtr flip（UUID `5C1A480E…`，待实机验证） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -97,6 +103,7 @@
 | `cfbf555` | 3bnd-is：切换花屏实机数据运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-glitch-runtime-*.md` |
 | `ec0636b` | 3bnd-it：关机回退运行时分析（覆盖不足，结论为证据不足；无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-shutdown-native-runtime-*.md` |
 | `a6e2ec2` | 3bnd-iu：开机锁屏 native→1440 运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-lockscreen-native-runtime-*.md` |
+| `5bc184b` | 3bnd-iv：opt-in `-rbgpufb3defer` 延迟 B3 写至首个 `amtr` flip；新增 `RBFB3Defer*` | `src/common/rb_b3.h`、`src/fbkext/RBAMDFramebuffer.{hpp,cpp}`、`RBAMDFramebufferB3.cpp`、`RBAMDFramebufferHUBP.cpp`、`RBAMDFramebufferVBL.cpp`、`tools/hosttest/b3_test.c`、`defaults_test.c`、`docs/JOURNAL.md` | `hidpi-b3-switch-fade-fix-*.md` |
 
 ## 6. 证据边界
 
@@ -134,7 +141,7 @@ sudo tools/fbinstall.sh
 重启后运行时检查（仅用户执行）：
 
 ```sh
-ioreg -l -w0 -c RBAMDFramebuffer | grep -E 'RBFBAty|RBFBPanelSize|RBFBCurState|RBFBScaled|RBFBAmtrFlipPitch|RBFBModeReq|RBFBCapPlanHubpPitch|RBFBSwitch|RBFBSnapHubpPitch|RBFBFirstScaled'
+ioreg -l -w0 -c RBAMDFramebuffer | grep -E 'RBFBAty|RBFBPanelSize|RBFBCurState|RBFBScaled|RBFBAmtrFlipPitch|RBFBModeReq|RBFBCapPlanHubpPitch|RBFBSwitch|RBFBSnapHubpPitch|RBFBFirstScaled|RBFB3Defer'
 kmutil inspect -B /Library/KernelCollections/AuxiliaryKernelExtensions.kc --show-kext-uuids | grep -i RBAMDFramebuffer
 swift -e 'import CoreGraphics; print(CGDisplayScreenSize(CGMainDisplayID()))'
 ```
