@@ -80805,3 +80805,34 @@ Not booted.
   boot-args unchanged, no reboot, no push; user must reinstall, remove the
   positive token from boot-args, reboot and verify. Report (uncommitted):
   `docs/local/hidpi-b3-defer-default-report.md`.
+
+## 3bnd-jb (2026-12-29): deferred B3 default-on runtime validation
+
+- Read-only analysis of the 4 user-provided `/tmp/rb-defer-default-after-*.txt`
+  captures (mtime 15:08-15:11) after switches 1440->1600, 1600->1440,
+  1440->1280, 1280->1440 with the 3bnd-ja build
+  `8942657C-6EAB-3B5D-A7FA-9BAB940EF613` installed. User reports the positive
+  `-rbgpufb3defer` token was removed from boot-args (`nvram` grep prints `token
+  removed`), rebooted, and saw no visible garble in all 4 switches.
+- Default-on confirmed: with no positive token, all 4 snapshots show
+  `RBFB3DeferArmed=Yes` and `RBFBScaledWriteArmed=Yes`; the boot read
+  `Prepares=1/Commits=1` (1440 apply), and the snapshots accumulate
+  `Prepares` 2->3->4->5 and `Commits` 2->3->3->4 from that boot apply.
+- Published values match each commit: 1600 `Yes/1/Writes2/WriteOk2/Restores0/Why0`,
+  CapPlan 3199, Flip/Exp 3200/3200 `Bad=0`; 1440 `Yes/0/3/3/0/0`, CapPlan 2879,
+  2880/2880 `Bad=0`; 1280 `No/0/3/3/1/0`, CapPlan 2879 (last APPLY kept),
+  2560/2560 `Bad=1` (known restore transition count, same as 3bnd-ix/iz);
+  final 1440 `Yes/0/4/4/1/0`, CapPlan 2879, 2880/2880 `Bad=0`.
+- `RBFBScaledWrites` increases only on APPLY (RESTORE increments only
+  `ScaledRestores` 0->0->1->1); `WriteOk` tracks `Writes`, `ScaledWhy=0`;
+  `RBFB3DeferRestores` 0->0->1->1; `Aborts`/`Pending`/`Why` all 0 in all 4.
+  Mode keys corroborate: `ModeLastAsked` 201->200->100->200,
+  `ModeSwitches` 2->3->4->5, `ModeReqCalls` 4->5->6->7. Snapshots contain no
+  UUID or direct CG-resolution key, so build identity relies on the user's
+  `AuxKC` report and mode slot inference on `ModeLastAsked`/`RBFBScaledId*`.
+- Conclusion: default-on deferred B3 write is validated for these 4 switches
+  (no positive token, Armed=Yes, no visible garble). Still unverified: sleep/
+  wake, no-flip/pending stall, long-run (window ~3 min), per-frame/recorded
+  visual evidence. Rollback is adding `-rbgpunofb3defer`. No source/test/
+  hardware changes. Report (uncommitted):
+  `docs/local/hidpi-b3-defer-default-runtime-report.md`.
