@@ -81157,3 +81157,69 @@ Not booted.
   changes, no sudo, no kext load, no boot-args edit, no reboot, no push, no
   main change, `docs/local/README.md` untouched. Report (uncommitted):
   `docs/local/hidpi-b3-switch-brightness-sync-runtime-report.md`.
+
+## 3bnd-ji (2026-12-29): brightness hotkey experiment and boot max brightness runtime analysis (read-only)
+
+- Re-decoded `/tmp/rb-bright-key.txt` (read-only capture after pressing
+  brightness-down): `RBFBBlHistCount=1027`, `RBFBBlLastLevel=19280`,
+  `RBFBBlLastCount=18828`. The 32 ring entries (n at n%32, n=995..1026;
+  16-byte LE ms/key/asked/applied; key 1/2/3; 0xFFFFFFFF declined) form four
+  blocks: n=995..1007 (ms 17958382-17961621, 3.24 s) key2 fade 24576 ->
+  ... -> 5120 (asked 0/4096 clamped to `RB_BL_LEVEL_FLOOR`) -> 24576;
+  n=1008..1016 (ms 19710689-19714520, 3.83 s) nine entries all
+  `asked=applied=24576` (1 brightness + 7 linear + 1 usable declined);
+  n=1017 (ms 19717563) one key2 `asked=applied=19280` (-5296);
+  n=1018..1026 (ms 19863999-19867850, 3.85 s) nine entries all 19280 (same
+  1+7+1 signature). No 65536, no asked>24576, no key1/key2 failure or
+  refusal; `LastCount=18828` matches 19280 under the 24576->24000 ratio.
+- Hotkey mapping: the 9-entry sync blocks have the same signature as the
+  post-switch re-apply in 3bnd-jf/3bnd-jh. The 24576 block is the 100 %
+  write (actually drives the panel to max) and the single 19280 entry is
+  the one-step key decrement: "instantly max then one step down" = 24576
+  writes followed by 19280. The 9x19280 block ends 146 s after the single
+  entry, so the file includes a later re-sync (possibly the slider/state
+  re-sync) and was not strictly captured immediately after the keypress.
+  The earliest ramp is at uptime ~4h59m, not boot and not this keypress.
+  Which trigger produced the 24576 block (the switch vs the keypress's
+  CoreBrightness sync) cannot be separated from the ring alone; either
+  reading gives 24576 before 19280.
+- Compare 3bnd-jh (`亮度调整.txt`): its post-switch nine entries were all
+  19778 and no >19778 write occurred, so the menu-bar 100 % was outside
+  the driver write path (C4a-compatible). This run has real 24576 writes,
+  so this run supports C4b: CoreBrightness re-applied/held 1.0 on display
+  reconfiguration and the hotkey starts from it; the driver faithfully
+  applied the client's writes. The two runs' preconditions (how 30 % was
+  set, whether a reboot/settings open occurred, display state, build) are
+  not recorded; cannot assert C4b as unconditional.
+- Boot always max (user report; no new boot capture): static code shows no
+  driver init write to max — `blLevel0` is only read from firmware
+  (`RBAMDFramebufferBacklight.cpp:314`), `blLastLevel` is updated only in
+  `blWriteDuty()` (`:525-529`), `blSetLevel()` is called only from
+  `doIntegerSet()` and the `'brig'` connection setter
+  (`RBAMDBacklightParams.cpp:323`, `RBAMDFramebuffer.cpp:2521`), and
+  `publish()`/`doUpdate()` only read the chip level. Historical 3bnd-jh
+  data has `RBFBBlLevel0=65536` (full scale) in all snapshots and
+  `HistFirst` (boot ms 12481-15630) with key1/key2 asked=applied=65536
+  accepted and key3 declined; 3bnd-jf's retained boot ramp was key2
+  28832 -> 24576. So current evidence points to firmware initial full
+  scale and/or CoreBrightness writing 1.0 at boot, not a driver default;
+  needs a fresh post-reboot capture before any conclusion.
+- Next read-only capture (after reboot, before touching brightness): grep
+  `RBFBBl(Level0|LastLevel|LastCount|Readback|HistCount|HistFirst|HistRing|
+  Sets|ParmSets|ParmUpdates|ParmSetFails|Refuse|DeadReads)` on
+  RBAMDFramebuffer, `AppleBacklightDisplay` IODisplayParameters, menu
+  bar/slider/visual values, and read-only `defaults read
+  com.apple.CoreBrightness`. HistFirst high writes => client wrote max at
+  boot; Level0=65536 with no high HistFirst => firmware initial full.
+- Next direction (suggestion only): no driver change now. The driver
+  cannot change CoreBrightness's internal 1.0 without faking/rejecting
+  writes (not allowed); `publish()` already reports the live chip level.
+  User-space recovery is dragging the slider or pressing a brightness key
+  (the latter first drives max 24576 then drops one step to 19280). Only
+  if later data shows a dictionary-missing window (C2) consider re-publish
+  earlier/synchronously in a separate approved read-only stage. No
+  backlight/sleep writes, no fake values, no write-set expansion. No
+  source/test/hardware changes, no sudo, no kext load, no boot-args edit,
+  no reboot, no push, no main change, `docs/local/README.md` untouched.
+  Report (uncommitted):
+  `docs/local/hidpi-b3-switch-brightness-sync-runtime2-report.md`.
