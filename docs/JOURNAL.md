@@ -80753,3 +80753,35 @@ Not booted.
   `B7661C3D-C877-3105-9676-6CC13F964903`. No hardware installed, boot-args
   unchanged, no reboot, no push; user must reinstall and verify.
 - Report (uncommitted): `docs/local/hidpi-b3-defer-publish-fix-report.md`.
+
+## 3bnd-iz (2026-12-29): deferred B3 publish fix runtime validation
+
+- Read-only analysis of the 4 user-provided `/tmp/rb-defer-pub-after-*.txt`
+  captures (14:24:40, 14:25:34, 14:26:23, 14:27:18) after switches
+  1440->1600, 1600->1440, 1440->1280, 1280->1440. User reports the build with
+  UUID `B7661C3D-C877-3105-9676-6CC13F964903` is installed with
+  `-rbgpufb3defer` kept, no reboot, and no visible garble in all 4 switches.
+- Publish fix confirmed for these switches: published `RBFBScaledActive` /
+  `ActiveIdx` now matches the current slot immediately (1600 Yes/1, 1440
+  Yes/0, 1280 No/0, 1440 Yes/0), unlike 3bnd-ix where values lagged one
+  commit. `RBFBScaledWrites` 2->3->3->4 (APPLY only; RESTORE leaves writes
+  and increments `ScaledRestores` 0->0->1->1), `WriteOk` and
+  `RBFBReadbackOk` track writes (2/3/3/4), `ScaledWhy=0`.
+  `RBFBCapPlanHubpPitch` 3199->2879->2879->2879 matches the last APPLY
+  (1280 RESTORE keeps 2879 as expected).
+- Defer counters match the 4 switches plus the boot apply already counted in
+  after-1: Prepares 2->3->4->5, Commits 2->3->3->4, Restores 0->0->1->1,
+  Aborts/Pending/Why all 0, Armed=Yes/Slot=0. Pitch: 1600 3200/3200 Bad=0,
+  1440 2880/2880 Bad=0, 1280 2560/2560 Bad=1 (transition count consistent
+  with 3bnd-ix, cleared to Bad=0 after switch 4; not a regression from the
+  publish-only fix), final 1440 2880/2880 Bad=0.
+- Mode keys: `RBFBModeLastAsked`/`RBFBSwitchAsked` 201->200->100->200,
+  `ModeSwitches` 2->5 and `ModeReqCalls` 4->7 match the switches; no CG
+  resolution key exists in these ioreg captures, so slot/mode is inferred
+  from `ModeLastAsked` plus `RBFBScaledId0/1` (200=1440, 201=1600).
+- Boundary: the publish fix is validated for these 4 switches only. Still
+  unverified: sleep/wake, no-flip/pending, long-run (window ~3 min, only
+  post-switch snapshots, no 1280 steady-state snapshot), per-frame/recorded
+  visual evidence, and direct CG resolution. Keep the deferred path opt-in.
+- No source/test/hardware changes. Report (uncommitted):
+  `docs/local/hidpi-b3-defer-publish-runtime-report.md`.
