@@ -62,7 +62,10 @@
   `Bad=0`；3 APPLY + 1 RESTORE 计数精确对应，无 abort/pending。
 - 最新诊断发布修复（3bnd-iy）：UUID `B7661C3D-C877-3105-9676-6CC13F964903`，
   在 `b3DeferCommitWithFlip()` 所有退出路径补 `b3Publish()` 刷新
-  `RBFBScaled*`/`RBFBCap*`；待用户安装复测（保持 `-rbgpufb3defer`）。
+  `RBFBScaled*`/`RBFBCap*`。用户已安装并复测（3bnd-iz 已验收）：4 次切换均无
+  花屏，发布值即时对应档位（1600 Yes/1、1440 Yes/0、1280 No/0、1440 Yes/0），
+  `Aborts=0/Pending=0/Why=0`；1280 的 `Bad=1` 为既有 restore 过渡计数，切回
+  1440 后归零。`-rbgpufb3defer` 仍为 opt-in，是否默认化待决定。
 
 ## 4. 文档索引
 
@@ -94,6 +97,7 @@
 | `hidpi-b3-switch-defer-runtime-report.md` / `-acceptance.md` | 3bnd-iw `-rbgpufb3defer` 实机验证：4 次切换无花屏、计数对应、诊断发布缺口 |
 | `hidpi-b3-switch-defer-snapshots-report.md` / `-acceptance.md` | 3bnd-ix `/tmp/rb-defer-*.txt` 逐次快照分析：逐次稳态、`Bad=1` 过渡计数与发布陈旧确认 |
 | `hidpi-b3-defer-publish-fix-report.md` / `-acceptance.md` | 3bnd-iy 诊断发布缺口修复：`b3DeferCommitWithFlip()` 全退出路径 `b3Publish()`（UUID `B7661C3D…`，待实机复测） |
+| `hidpi-b3-defer-publish-runtime-report.md` / `-acceptance.md` | 3bnd-iz 发布修复实机复测：4 次切换发布值即时正确、无花屏、计数对应 |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -117,6 +121,7 @@
 | `5856aec` | 3bnd-iw：`-rbgpufb3defer` 实机验证运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-defer-runtime-*.md` |
 | `54b939d` | 3bnd-ix：deferred B3 逐次切换快照分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-defer-snapshots-*.md` |
 | `e5fd5e6` | 3bnd-iy：`b3DeferCommitWithFlip()` 全退出路径补 `b3Publish()` | `src/fbkext/RBAMDFramebufferB3.cpp`、`docs/JOURNAL.md` | `hidpi-b3-defer-publish-fix-*.md` |
+| `8d1c14e` | 3bnd-iz：发布修复实机复测运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-defer-publish-runtime-*.md` |
 
 ## 6. 证据边界
 
