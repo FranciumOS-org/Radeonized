@@ -260,6 +260,115 @@ static inline uint64_t rb_b3_switch_frame_delta(
     return (r->frames_after - r->frames_before) & RB_OTG_LOCK__FRAME_MASK;
 }
 
+/* 3bnd-iv: defer the HUBP0/DPP0 write until the next 'amtr' flip.
+ *
+ * The current setDisplayMode path programs the new pitch/viewport and DSCL
+ * before WindowServer has submitted a single frame in the new mode. The
+ * scanout therefore keeps reading the old surface with the new geometry for
+ * 2-4 frames (3bnd-is). Deferring the write to the first new-mode flip lets
+ * the existing OTG master update lock hold the new pitch/viewport/scaler
+ * until the new primary surface address is written, so both latch at the
+ * same vupdate. This is pure accounting: the caller still owns every store. */
+enum rb_b3_defer_kind {
+    RB_B3_DEFER_NONE    = 0,
+    RB_B3_DEFER_APPLY   = 1,
+    RB_B3_DEFER_RESTORE = 2
+};
+
+struct rb_b3_defer_state {
+    uint32_t pending;
+    uint32_t last;
+    uint32_t slot;
+    uint32_t last_why;
+    uint64_t prepares;
+    uint64_t commits;
+    uint64_t restores;
+    uint64_t aborts;
+};
+
+static inline void rb_b3_defer_reset(struct rb_b3_defer_state *d)
+{
+    if (d) {
+        memset(d, 0, sizeof(*d));
+    }
+}
+
+static inline int rb_b3_defer_begin_apply(struct rb_b3_defer_state *d,
+                                           unsigned slot,
+                                           unsigned count)
+{
+    if (!d || slot >= count || slot >= RB_B3_MAX_MODES) {
+        return 0;
+    }
+    d->pending = RB_B3_DEFER_APPLY;
+    d->slot = slot;
+    d->prepares++;
+    return 1;
+}
+
+static inline int rb_b3_defer_begin_restore(struct rb_b3_defer_state *d)
+{
+    if (!d) {
+        return 0;
+    }
+    d->pending = RB_B3_DEFER_RESTORE;
+    d->slot = 0;
+    d->prepares++;
+    return 1;
+}
+
+static inline void rb_b3_defer_cancel(struct rb_b3_defer_state *d)
+{
+    if (!d || d->pending == RB_B3_DEFER_NONE) {
+        return;
+    }
+    d->pending = RB_B3_DEFER_NONE;
+    d->slot = 0;
+    d->last = RB_B3_DEFER_NONE;
+    d->aborts++;
+}
+
+static inline uint32_t rb_b3_defer_take(struct rb_b3_defer_state *d,
+                                        uint32_t *slot)
+{
+    uint32_t kind;
+
+    if (!d) {
+        if (slot) {
+            *slot = 0;
+        }
+        return RB_B3_DEFER_NONE;
+    }
+    kind = d->pending;
+    d->last = kind;
+    if (slot) {
+        *slot = d->slot;
+    }
+    d->pending = RB_B3_DEFER_NONE;
+    d->slot = 0;
+    return kind;
+}
+
+static inline void rb_b3_defer_done(struct rb_b3_defer_state *d,
+                                    int ok, uint32_t why)
+{
+    if (!d) {
+        return;
+    }
+    if (ok) {
+        if (d->last == RB_B3_DEFER_APPLY) {
+            d->commits++;
+        } else if (d->last == RB_B3_DEFER_RESTORE) {
+            d->restores++;
+        }
+        d->last_why = 0;
+    } else {
+        d->aborts++;
+        d->last_why = why;
+    }
+    d->last = RB_B3_DEFER_NONE;
+}
+
 /* 3bnd-ir: boot keeps only the most recent switch record, and every later
  * setDisplayMode() overwrites it. Preserve the first request that asked for a
  * B3 scaled mode id so the boot-time native->scaled transition stays readable

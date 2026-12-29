@@ -80596,3 +80596,49 @@ Not booted.
   read-only diagnostics would require a separate stage review. Report
   (uncommitted): `docs/local/hidpi-b3-boot-lockscreen-native-runtime-report.md`.
   No hardware writes; no source/test changes.
+
+## 3bnd-iv (2026-12-29): switch-transition dark/blank evaluation and opt-in deferred B3 write
+
+- Re-evaluated the 3bnd-is runtime window (all four switches `FlipsDelta=0`,
+  `FramesDelta=4/4/2/2`, steady pitch correct): the visible garble is best
+  explained by new HUBP0 pitch/viewport + DPP0 DSCL being programmed before
+  WindowServer submits the first new-mode `amtr` flip. Existing B3 has only
+  the OTG master update lock and post-unlock `b3WaitFrames`; no blanking, fade
+  or pre-write vblank sync.
+- Options evaluated. A (defer the B3 write to the first new-mode `amtr` flip
+  and commit it with the same lock) fits the allowed write set. B (blank) has
+  no blank/disable bit in the verified HUBP0/DPP0 DSCL set: the real bit is
+  `HUBP0_DCHUBP_CNTL.HUBP_BLANK_EN` (`0x05f3`, field in
+  `dcn_3_1_2_sh_mask.h`; same bit proven on HUBP1 by `-rbgpup1blank`,
+  `src/common/rb_p1blank.h`, 3bnd-fy), but it is not in B3's verified write
+  set and was not written. C (gamma fade) is a counting no-op today:
+  `IOFBGammaCount/Width/HeaderSize` are published but `setGammaTable` accepts
+  and programs nothing (`RBFBGammaCalls` only); no gamma LUT write was made.
+  D pre-vblank sync alone does not close the post-apply/pre-first-flip
+  window. B/C remain proposals needing a commander/user decision.
+- Implemented A as default-off opt-in `-rbgpufb3defer` (requires the existing
+  B3 write arm; also gated on amtr/hubp arming). `setDisplayMode` only
+  preflights and caches target words (`b3DeferPrepareSlot`); the first
+  `amtr` handler commits under the existing OTG master update lock directly
+  before `hubpProgram(mc)`, so pitch/viewport/DSCL and the new primary
+  surface address latch together. scaled->scaled no longer passes through
+  restore; the native reference snapshot is kept. New pure state machine
+  `rb_b3_defer_*` in `rb_b3.h`; `hubpProgramWillWrite()` avoids writing B3
+  when the address would not be programmed; no wait loop on the accelerator
+  thread. New VBL-published keys `RBFB3DeferArmed/Pending/Slot/Prepares/
+  Commits/Restores/Aborts/Why`. No new registers, no OTG clock/raster/PHY/
+  link/backlight/voltage/gamma writes, no IOLog.
+- Token rule 30 checked by grep across all `-rbgpu*` tokens and added to
+  `defaults_test.c`'s known list with an opt-in assertion; `b3_test.c` adds
+  the defer state machine. `make hosttest` all passed; break-it (loosening
+  `rb_b3_defer_begin_apply()`'s slot/count guard) produced real
+  `FAIL b3:698: !rb_b3_defer_begin_apply(&d, 4u, 4u)` (`hosttest: 1 FAILED`),
+  restored and passed. `make fbkext` built; UUID
+  `5C1A480E-86EA-3D64-BAA4-16D063CD4185` (x86_64). Default path, 1440
+  `bytesPerRow=11776` + HUBP pitch=2879 contract and 1600 path unchanged.
+  Not installed/booted; no user hardware readings yet. User validation steps
+  (UUID, `sudo tools/fbinstall.sh`, `sudo tools/efi.sh bootarg add/remove
+  -rbgpufb3defer`, switch sequence and ioreg keys) are in
+  `docs/local/hidpi-b3-switch-fade-fix-report.md` (uncommitted). Do not claim
+  the visual fix until the user confirms on hardware; this prototype does
+  not create a dark/blink transition.

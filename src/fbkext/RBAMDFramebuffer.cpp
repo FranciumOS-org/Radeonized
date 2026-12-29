@@ -684,6 +684,7 @@ bool RBAMDFramebuffer::start(IOService *provider)
     scalerPublished = false;
     scaledWriteArmed = false;
     b3Diag1440 = false;
+    b3DeferArmed = false;
     scalerMaxW = RB_B2_SCALER_MAX_W;
     scalerMaxH = RB_B2_SCALER_MAX_H;
     validateCalls = 0;
@@ -715,6 +716,11 @@ bool RBAMDFramebuffer::start(IOService *provider)
          * The write arm remains the gate; the old diag boot-arg no longer
          * needs to be present. */
         b3Diag1440 = scaledWriteArmed;
+        /* 3bnd-iv: opt-in deferred write (default off). Rule 30: it starts
+         * with '-rbgpufb3', a prefix no other -rbgpufb* token has, and it
+         * neither prefixes nor is prefixed by any current token. */
+        b3DeferArmed = scaledWriteArmed && amtrArmed &&
+                       argOn("-rbgpufb3defer");
     }
 
     /* #13 (3iss-d): rule 30 - -rbgpufbedid has no prefix neighbour in the
@@ -807,6 +813,9 @@ bool RBAMDFramebuffer::start(IOService *provider)
          * no token in use prefixes it or is prefixed by it. */
         hubpOtgAny = argOn("-rbgpufbotgany") && hubpArmed;
     }
+    /* 3bnd-iv: the deferred path needs hubpProgram() to write the new
+     * primary surface address in the same lock window. */
+    b3DeferArmed = b3DeferArmed && hubpArmed;
     /* 2xs: -rbgpufbbacklight. Deliberately NOT gated on hubpArmed or
      * amtrArmed: the backlight needs only the panel, and coupling it to the
      * HUBP write would mean a boot that cannot test one cannot test the
@@ -2221,6 +2230,18 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
             b3SwitchEnd((uint32_t)kIOReturnSuccess);
             return kIOReturnSuccess;
         }
+        if (b3DeferArmed) {
+            if (!b3DeferPrepareSlot((unsigned)sidx)) {
+                LOG("setDisplayMode(%d) deferred prepare refused why %u",
+                    (int)displayMode, (unsigned)scaledWhy);
+                b3SwitchEnd((uint32_t)kIOReturnUnsupported);
+                return kIOReturnUnsupported;
+            }
+            modeSwitches++;
+            modeLastRet = (uint32_t)kIOReturnSuccess;
+            b3SwitchEnd((uint32_t)kIOReturnSuccess);
+            return kIOReturnSuccess;
+        }
         if (scaledActive && !b3RestoreNative()) {
             b3SwitchEnd((uint32_t)kIOReturnUnsupported);
             return kIOReturnUnsupported;
@@ -2237,6 +2258,16 @@ IOReturn RBAMDFramebuffer::setDisplayMode(IODisplayModeID displayMode, IOIndex d
         return kIOReturnSuccess;
     }
 
+    if (b3DeferArmed) {
+        if (scaledActive) {
+            (void)rb_b3_defer_begin_restore(&b3Defer);
+            modeSwitches++;
+            modeLastRet = (uint32_t)kIOReturnSuccess;
+            b3SwitchEnd((uint32_t)kIOReturnSuccess);
+            return kIOReturnSuccess;
+        }
+        rb_b3_defer_cancel(&b3Defer);
+    }
     if (scaledActive && !b3RestoreNative()) {
         b3SwitchEnd((uint32_t)kIOReturnUnsupported);
         return kIOReturnUnsupported;
@@ -2851,7 +2882,11 @@ IOReturn RBAMDFramebuffer::setAttribute(IOSelect attribute, uintptr_t value)
             const uint64_t ps    = ((const uint64_t *)value)[2];  /* txn->0x10 */
             if (rb_hubp_should_write(flags, hubpAll ? 1 : 0) &&
                 ps >= 0xffffff8000000000ULL) {
-                hubpProgram(((const uint64_t *)ps)[1]);           /* flip +0x08 */
+                if (b3DeferArmed && b3Defer.pending != RB_B3_DEFER_NONE) {
+                    b3DeferCommitWithFlip(((const uint64_t *)ps)[1]);
+                } else {
+                    hubpProgram(((const uint64_t *)ps)[1]);       /* flip +0x08 */
+                }
             }
         }
         /* 2A0: close the budget. The gap is filed first and BOUNDED, because

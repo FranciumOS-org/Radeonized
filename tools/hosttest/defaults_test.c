@@ -22,8 +22,9 @@ static const char *const known[] = {
     "-rbgpufbvramrange", "-rbgpufbvramrangeall", "-rbgpunosentinel",
     "-rbgpunodisppanic", "-rbgpusdmahook", "-rbgpustampraw", "-rbgpuregdump",
     "-rbgpupdefix", "-rbgpubeat", "-rbgpunosmu", "-rbgpunoguard",
-    "-rbgpunocapture", "-rbgpunosrm", "-rbgpunorotate", "-rbgpunocaptbl",
+    "-rbgpunocapture",     "-rbgpunosrm", "-rbgpunorotate", "-rbgpunocaptbl",
     "-rbgpuosforce", "-rbgpudalsmufast",
+    "-rbgpufb3defer",
 };
 #define KNOWN_COUNT (sizeof(known) / sizeof(known[0]))
 
@@ -198,6 +199,21 @@ int defaults_tests(void)
     CHECK(!rb_default_on("-rbgpumcreg"), "-rbgpumcreg stays OFF (its failure is a hang)");
     CHECK(!rb_default_on("-rbgpudalnopu"), "-rbgpudalnopu stays OFF (opt-in: it skips AmdDalHelper::powerUp)");
     CHECK(!rb_default_on("-rbgpudalsmufast"), "-rbgpudalsmufast is not universal (3smf: opt-in, it rewrites a poll count in Apple's framebuffer)");
+    CHECK(!rb_default_on("-rbgpufb3defer"),
+          "3bnd-iv: -rbgpufb3defer stays opt-in (deferred B3 apply)");
+    {
+        int prefix_collide = 0;
+        for (i = 0; i < KNOWN_COUNT; i++) {
+            size_t a = strlen(known[i]), b = strlen("-rbgpufb3defer");
+            if (a != b &&
+                !strncmp(known[i], "-rbgpufb3defer", a < b ? a : b)) {
+                printf("     -rbgpufb3defer prefixes %s\n", known[i]);
+                prefix_collide = 1;
+            }
+        }
+        CHECK(!prefix_collide,
+              "3bnd-iv: -rbgpufb3defer has no prefix collision with known tokens");
+    }
     CHECK(!rb_default_on("-rbgpudalnowait"), "-rbgpudalnowait is not universal (3nwt: opt-in, it stops two register waits and shortens three counted polls)");
     CHECK(!rb_default_on("-rbgpudalnoremoval"), "-rbgpudalnoremoval is not universal (3vhs: opt-in, a measurement hook on validateHwState)");
     /* 2y2: the three brightness tokens are IN the table now. Each was

@@ -1268,6 +1268,10 @@ private:
      * write. The mode table additions exist only after an accepted array. */
     bool               scaledWriteArmed;
     bool               b3Diag1440;      /* -rbgpufb1440diag, default off */
+    bool               b3DeferArmed;    /* 3bnd-iv: -rbgpufb3defer, default off */
+    struct rb_b3_defer_state b3Defer;
+    struct rb_dscl_words b3PendingWords;
+    uint32_t           b3PendingSclMode;
     uint32_t           scaledCount;
     uint32_t           scaledActiveSlot;
     bool               scaledActive;
@@ -1529,6 +1533,7 @@ private:
     bool hubpSetup(void);
     void hubpTeardown(void);
     void hubpProgram(uint64_t mc);
+    bool hubpProgramWillWrite(uint64_t mc);
     /* 2xn: is OUR flip still unlatched? Lives in RBAMDFramebufferHUBP.cpp
      * so the DMU segment constant stays in exactly one file. */
     /* 2A9: split the OBSERVATION from the DECISION. hubpFlipPending() reads
@@ -1623,6 +1628,8 @@ private:
     bool b3Preinstall(void);
     bool b3ApplySlot(unsigned index);
     bool b3RestoreNative(void);
+    bool b3DeferPrepareSlot(unsigned index);
+    void b3DeferCommitWithFlip(uint64_t mc);
     void b3SwitchBegin(uint32_t asked);
     void b3SwitchEnd(uint32_t ret);
     void b3Publish(void);

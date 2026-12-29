@@ -603,6 +603,26 @@ void RBAMDFramebuffer::hubpTeardown(void)
     if (hubpMap) { hubpMap->release(); hubpMap = nullptr; }
 }
 
+bool RBAMDFramebuffer::hubpProgramWillWrite(uint64_t mc)
+{
+    if (!hubpReady || !hubpRegs) { return false; }
+    if (rb_hubp_check_addr(mc, (uint32_t)(hubpOrig >> 32),
+                           (uint64_t)1920 * 1080 * 4) != RB_HUBP_OK) {
+        return false;
+    }
+    if (hubpMax && hubpWrites >= hubpMax) { return false; }
+    if (hubpDeferPend) {
+        const uint32_t fc = hubpRegs[kRbDmuSeg2 +
+                                     rb_hubp_dw(hubpIndex,
+                                                RB_HUBP_REG_FLIP_CTL)];
+        const uint32_t fc2 = hubpRegs[kRbDmuSeg2 +
+                                      rb_hubp_dw(hubpIndex,
+                                                 RB_HUBP_REG_FLIP_CTL2)];
+        if (rb_hubp_flip_would_discard(fc, fc2)) { return false; }
+    }
+    return true;
+}
+
 void RBAMDFramebuffer::hubpProgram(uint64_t mc)
 {
     if (!hubpReady || !hubpRegs) { return; }

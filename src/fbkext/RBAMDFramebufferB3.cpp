@@ -106,6 +106,9 @@ void RBAMDFramebuffer::b3Reset(void)
     bzero(&b3Cap, sizeof(b3Cap));
     bzero(&switchRec, sizeof(switchRec));
     bzero(&firstScaledSwitch, sizeof(firstScaledSwitch));
+    rb_b3_defer_reset(&b3Defer);
+    bzero(&b3PendingWords, sizeof(b3PendingWords));
+    b3PendingSclMode = 0;
     switchSeq = 0;
     setTimingCalls = 0;
     setTimingModes = 0;
@@ -224,6 +227,14 @@ void RBAMDFramebuffer::b3Publish(void)
                 (uint64_t)b3Cap.plan.dscl_recout_size, 32);
     setProperty("RBFBCapPlanLbCtrl", (uint64_t)b3Cap.plan.dscl_lb_memory_ctrl, 32);
     setProperty("RBFBSnapHubpPitch", (uint64_t)scaledSnap.hubp_pitch, 32);
+    setProperty("RBFB3DeferArmed", b3DeferArmed);
+    setProperty("RBFB3DeferPending", (uint64_t)b3Defer.pending, 32);
+    setProperty("RBFB3DeferSlot", (uint64_t)b3Defer.slot, 32);
+    setProperty("RBFB3DeferPrepares", b3Defer.prepares, 64);
+    setProperty("RBFB3DeferCommits", b3Defer.commits, 64);
+    setProperty("RBFB3DeferRestores", b3Defer.restores, 64);
+    setProperty("RBFB3DeferAborts", b3Defer.aborts, 64);
+    setProperty("RBFB3DeferWhy", (uint64_t)b3Defer.last_why, 32);
 }
 
 static uint64_t b3FrameCount(volatile uint32_t *regs)
@@ -255,6 +266,282 @@ void RBAMDFramebuffer::b3SwitchEnd(uint32_t ret)
         amtrSets, scaledWriteCalls, scaledRestores,
         b3FrameCount((blReady && blRegs) ? blRegs : NULL));
     rb_b3_switch_keep_first_scaled(&firstScaledSwitch, &switchRec);
+}
+
+/* 3bnd-iv: prepare a scaled slot without touching hardware. The actual
+ * HUBP0/DPP0 store is held until the next 'amtr' flip so the new geometry
+ * and the new primary surface address commit together. All validation is
+ * the same preflight b3ApplySlot uses; only the lock/write is deferred. */
+bool RBAMDFramebuffer::b3DeferPrepareSlot(unsigned index)
+{
+    struct rb_dscl_words w;
+    struct rb_dscl_snapshot snap;
+    struct rb_b3_preflight q;
+    volatile uint32_t *regs = blRegs;
+    const uint32_t seg = kB3Seg2;
+    int have_words = 0;
+    int have_snap = 0;
+
+    bzero(&w, sizeof(w));
+    bzero(&snap, sizeof(snap));
+    scaledWhy = RB_B3_OK;
+    if (index >= scaledCount || index >= RB_B3_MAX_MODES) {
+        scaledWhy = RB_B3_E_MODE;
+        rb_b3_capture_fill(&b3Cap, index, scaledWhy, 0, 0, NULL, NULL);
+        b3Publish();
+        return false;
+    }
+    struct rb_b3_slot *slot = &scaledSlots[index];
+    if (rb_dscl_words_build(&slot->plan, &w) != RB_DSCL_OK) {
+        scaledWhy = RB_B3_E_PLAN;
+        rb_b3_capture_fill(&b3Cap, index, scaledWhy, 0, 0, NULL, NULL);
+        b3Publish();
+        return false;
+    }
+    have_words = 1;
+    if (rb_b3_coef_program(b3CoefBuf, RB_B3_COEF_WRITES) !=
+        RB_B3_COEF_WRITES) {
+        scaledWhy = RB_B3_E_PLAN;
+        rb_b3_capture_fill(&b3Cap, index, scaledWhy, 0, 0, &w, NULL);
+        b3Publish();
+        return false;
+    }
+
+    bzero(&q, sizeof(q));
+    q.write_armed = scaledWriteArmed ? 1 : 0;
+    q.timing_ready = timingReady ? 1 : 0;
+    q.at_native = ((modeArmed ? modeCur : kModeIDFast) == kModeIDFast) ? 1 : 0;
+    q.slot_valid = rb_b3_slot_plan_ok(slot, slot->plan.dst_w,
+                                      slot->plan.dst_h) ? 1 : 0;
+    q.plan_ok = q.slot_valid;
+    q.bar_ready = (blReady && regs) ? 1 : 0;
+    q.snapshot_ok = (q.bar_ready &&
+                     rb_dscl_snapshot_read(regs, seg, &snap) == 0) ? 1 : 0;
+    if (q.snapshot_ok) {
+        have_snap = 1;
+    }
+    if (q.bar_ready) {
+        const uint32_t flip_ctl =
+            regs[seg + rb_hubp_dw(0u, RB_HUBP_REG_FLIP_CTL)];
+        const uint32_t flip_ctl2 =
+            regs[seg + rb_hubp_dw(0u, RB_HUBP_REG_FLIP_CTL2)];
+        q.flip_safe = rb_b3_flip_safe(flip_ctl, flip_ctl2);
+    }
+    scaledWhy = rb_b3_preflight_why(&q);
+    if (scaledWhy != RB_B3_OK) {
+        rb_b3_capture_fill(&b3Cap, index, scaledWhy, 0, 0,
+                           have_words ? &w : NULL,
+                           have_snap ? &snap : NULL);
+        b3Publish();
+        return false;
+    }
+
+    /* Keep the native reference snapshot. A scaled->scaled deferred switch
+     * does not pass through b3RestoreNative(), so this must not be replaced
+     * with the previous scaled state. */
+    if (!scaledSnapValid) {
+        scaledSnap = snap;
+        scaledSnapValid = true;
+    }
+    b3PendingWords = w;
+    b3PendingSclMode = scaledSnap.dscl_scl_mode;
+    if (!rb_b3_defer_begin_apply(&b3Defer, index, scaledCount)) {
+        scaledWhy = RB_B3_E_MODE;
+        rb_b3_capture_fill(&b3Cap, index, scaledWhy, 0, 0, &w, &snap);
+        b3Publish();
+        return false;
+    }
+    scaledWhy = RB_B3_OK;
+    b3Publish();
+    return true;
+}
+
+/* 3bnd-iv: run from setAttribute('amtr') with the pending slot prepared.
+ * The OTG master update lock is held across the HUBP/DPP stores and the
+ * hubpProgram() address write, so the new geometry and primary address
+ * latch on the same vupdate. No wait loop here: this runs on the
+ * accelerator's thread and must not block (rule 31). */
+void RBAMDFramebuffer::b3DeferCommitWithFlip(uint64_t mc)
+{
+    uint32_t slot = 0;
+    uint32_t kind;
+    struct rb_otg_lock_words lw;
+    struct rb_otg_lock_sm sm;
+    uint32_t mode_w2 = 0;
+
+    if (!b3DeferArmed || b3Defer.pending == RB_B3_DEFER_NONE ||
+        !blReady || !blRegs) {
+        hubpProgram(mc);
+        return;
+    }
+    /* If the address would not be programmed, leave the pending write for a
+     * later flip and let hubpProgram() publish its own refusal. */
+    if (!hubpProgramWillWrite(mc)) {
+        hubpProgram(mc);
+        return;
+    }
+
+    kind = rb_b3_defer_take(&b3Defer, &slot);
+    if (kind == RB_B3_DEFER_NONE) {
+        hubpProgram(mc);
+        return;
+    }
+    volatile uint32_t *regs = blRegs;
+    const uint32_t seg = kB3Seg2;
+    const uint64_t writesBefore = hubpWrites;
+
+    if (kind == RB_B3_DEFER_APPLY) {
+        scaledWriteCalls++;
+    }
+    if (!b3LockWords(regs, &lw)) {
+        rb_b3_defer_done(&b3Defer, 0, RB_B3_E_LOCK_STATE);
+        return;
+    }
+    rb_otg_lock_sm_init(&sm);
+    const uint32_t acq = b3Acquire(regs, &lw, &sm);
+    if (acq != RB_B3_OK) {
+        rb_b3_defer_done(&b3Defer, 0, acq);
+        return;
+    }
+
+    if (kind == RB_B3_DEFER_APPLY) {
+        const uint32_t live_mode = regs[seg + RB_DSCL_REG_DSCL_SCL_MODE_OFF];
+        uint32_t mode_w1 = 0;
+
+        rb_b3_scl_mode_words(b3PendingSclMode, rb_b3_current_bank(live_mode),
+                             &mode_w1, &mode_w2);
+        regs[seg + RB_DSCL_REG_HUBP_PITCH_OFF] = b3PendingWords.hubp_pitch;
+        if (b3Diag1440 && slot < scaledCount &&
+            scaledSlots[slot].plan.src_w == 2880u) {
+            regs[seg + RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF] = 0x21002u;
+        }
+        regs[seg + RB_DSCL_REG_HUBP_VP_DIM_OFF] = b3PendingWords.hubp_vp_dim;
+        regs[seg + RB_DSCL_REG_HUBP_VP_START_OFF] =
+            b3PendingWords.hubp_vp_start;
+        regs[seg + RB_DSCL_REG_HUBP_VP_DIM_C_OFF] =
+            b3PendingWords.hubp_vp_dim_c;
+        regs[seg + RB_DSCL_REG_HUBP_VP_START_C_OFF] =
+            b3PendingWords.hubp_vp_start_c;
+        regs[seg + RB_DSCL_REG_DSCL_CONTROL_OFF] =
+            b3PendingWords.dscl_control;
+        regs[seg + RB_DSCL_REG_DSCL_RECOUT_START_OFF] =
+            b3PendingWords.dscl_recout_start;
+        regs[seg + RB_DSCL_REG_DSCL_RECOUT_SIZE_OFF] =
+            b3PendingWords.dscl_recout_size;
+        regs[seg + RB_DSCL_REG_DPP_MPC_SIZE_OFF] = b3PendingWords.dpp_mpc_size;
+        regs[seg + RB_DSCL_REG_DSCL_SCL_MODE_OFF] = mode_w1;
+        regs[seg + RB_DSCL_REG_DSCL_LB_MEMORY_CTRL_OFF] =
+            b3PendingWords.dscl_lb_memory_ctrl;
+        regs[seg + RB_DSCL_REG_DSCL_H_RATIO_OFF] =
+            b3PendingWords.dscl_h_ratio;
+        regs[seg + RB_DSCL_REG_DSCL_H_INIT_OFF] = b3PendingWords.dscl_h_init;
+        regs[seg + RB_DSCL_REG_DSCL_V_RATIO_OFF] =
+            b3PendingWords.dscl_v_ratio;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_OFF] = b3PendingWords.dscl_v_init;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_BOT_OFF] =
+            b3PendingWords.dscl_v_init_bot;
+        regs[seg + RB_DSCL_REG_DSCL_H_RATIO_C_OFF] =
+            b3PendingWords.dscl_h_ratio_c;
+        regs[seg + RB_DSCL_REG_DSCL_H_INIT_C_OFF] =
+            b3PendingWords.dscl_h_init_c;
+        regs[seg + RB_DSCL_REG_DSCL_V_RATIO_C_OFF] =
+            b3PendingWords.dscl_v_ratio_c;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_C_OFF] =
+            b3PendingWords.dscl_v_init_c;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_BOT_C_OFF] =
+            b3PendingWords.dscl_v_init_bot_c;
+        regs[seg + RB_DSCL_REG_DSCL_TAP_CONTROL_OFF] =
+            b3PendingWords.dscl_tap_control;
+        for (unsigned i = 0; i < RB_B3_COEF_WRITES; i++) {
+            regs[seg + RB_DSCL_REG_DSCL_COEF_SELECT_OFF] =
+                b3CoefBuf[i].select;
+            regs[seg + RB_DSCL_REG_DSCL_COEF_DATA_OFF] = b3CoefBuf[i].data;
+        }
+        regs[seg + RB_DSCL_REG_DSCL_SCL_MODE_OFF] = mode_w2;
+    } else {
+        const struct rb_dscl_snapshot *s = &scaledSnap;
+
+        regs[seg + RB_DSCL_REG_HUBP_PITCH_OFF] = s->hubp_pitch;
+        regs[seg + RB_DSCL_REG_HUBP_ADDR_CONFIG_OFF] = s->hubp_addr_config;
+        regs[seg + RB_DSCL_REG_HUBP_VP_DIM_OFF] = s->hubp_vp_dim;
+        regs[seg + RB_DSCL_REG_HUBP_VP_START_OFF] = s->hubp_vp_start;
+        regs[seg + RB_DSCL_REG_HUBP_VP_DIM_C_OFF] = s->hubp_vp_dim_c;
+        regs[seg + RB_DSCL_REG_HUBP_VP_START_C_OFF] = s->hubp_vp_start_c;
+        regs[seg + RB_DSCL_REG_DSCL_CONTROL_OFF] = s->dscl_control;
+        regs[seg + RB_DSCL_REG_DSCL_RECOUT_START_OFF] =
+            s->dscl_recout_start;
+        regs[seg + RB_DSCL_REG_DSCL_RECOUT_SIZE_OFF] = s->dscl_recout_size;
+        regs[seg + RB_DSCL_REG_DPP_MPC_SIZE_OFF] = s->dpp_mpc_size;
+        regs[seg + RB_DSCL_REG_DSCL_SCL_MODE_OFF] = s->dscl_scl_mode;
+        regs[seg + RB_DSCL_REG_DSCL_LB_MEMORY_CTRL_OFF] =
+            s->dscl_lb_memory_ctrl;
+        regs[seg + RB_DSCL_REG_DSCL_H_RATIO_OFF] = s->dscl_h_ratio;
+        regs[seg + RB_DSCL_REG_DSCL_H_INIT_OFF] = s->dscl_h_init;
+        regs[seg + RB_DSCL_REG_DSCL_V_RATIO_OFF] = s->dscl_v_ratio;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_OFF] = s->dscl_v_init;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_BOT_OFF] = s->dscl_v_init_bot;
+        regs[seg + RB_DSCL_REG_DSCL_H_RATIO_C_OFF] = s->dscl_h_ratio_c;
+        regs[seg + RB_DSCL_REG_DSCL_H_INIT_C_OFF] = s->dscl_h_init_c;
+        regs[seg + RB_DSCL_REG_DSCL_V_RATIO_C_OFF] = s->dscl_v_ratio_c;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_C_OFF] = s->dscl_v_init_c;
+        regs[seg + RB_DSCL_REG_DSCL_V_INIT_BOT_C_OFF] = s->dscl_v_init_bot_c;
+        regs[seg + RB_DSCL_REG_DSCL_TAP_CONTROL_OFF] = s->dscl_tap_control;
+    }
+
+    /* The surface address flips with the new geometry under the same lock. */
+    hubpProgram(mc);
+    const int wrote = hubpWrites != writesBefore;
+    if (rb_otg_lock_program_done(&sm, 1) != RB_OTG_LOCK_OK) {
+        regs[seg + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw.unlock;
+        rb_b3_defer_done(&b3Defer, 0, RB_B3_E_WRITE);
+        return;
+    }
+    if (!b3Release(regs, &lw, &sm) || !wrote) {
+        rb_b3_defer_done(&b3Defer, 0, RB_B3_E_WRITE);
+        return;
+    }
+
+    struct rb_dscl_snapshot act;
+    const int have_act = rb_dscl_snapshot_read(regs, seg, &act) == 0;
+    int rb_ok = 0;
+
+    if (have_act) {
+        rb_ok = (kind == RB_B3_DEFER_APPLY)
+            ? rb_b3_readback_ok(&act, &b3PendingWords, mode_w2)
+            : rb_b3_snapshot_restored(&act, &scaledSnap);
+    }
+    if (!rb_ok) {
+        scaledWhy = RB_B3_E_READBACK;
+        if (kind == RB_B3_DEFER_APPLY) {
+            rb_b3_capture_fill(&b3Cap, slot, RB_B3_E_READBACK, 1, 0,
+                               &b3PendingWords, have_act ? &act : NULL);
+        }
+        rb_b3_defer_done(&b3Defer, 0, RB_B3_E_READBACK);
+        return;
+    }
+
+    if (kind == RB_B3_DEFER_APPLY) {
+        scaledWriteOk++;
+        scaledReadbackOk++;
+        scaledActive = true;
+        scaledActiveSlot = slot;
+        scaledWhy = RB_B3_OK;
+        amtrSetsAtApply = amtrSets;
+        amtrApplyMarked = true;
+        amtrFlipPitch = 0;
+        amtrFlipPitchExp = 0;
+        amtrFlipPitchSets = 0;
+        amtrFlipPitchBad = 0;
+        rb_b3_capture_fill(&b3Cap, slot, RB_B3_OK, 1, 1,
+                           &b3PendingWords, &act);
+        rb_b3_defer_done(&b3Defer, 1, 0);
+    } else {
+        scaledActive = false;
+        scaledActiveSlot = 0;
+        scaledRestores++;
+        scaledWhy = RB_B3_OK;
+        rb_b3_defer_done(&b3Defer, 1, 0);
+    }
 }
 
 bool RBAMDFramebuffer::b3Preinstall(void)

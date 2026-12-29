@@ -817,6 +817,14 @@ void RBAMDFramebuffer::publishVBLState(void)
     setProperty("RBFBSwitchFramesBefore", switchRec.frames_before, 64);
     setProperty("RBFBSwitchFramesAfter", switchRec.frames_after, 64);
     setProperty("RBFBSwitchFramesDelta", rb_b3_switch_frame_delta(&switchRec), 64);
+    setProperty("RBFB3DeferArmed", b3DeferArmed);
+    setProperty("RBFB3DeferPending", (uint64_t)b3Defer.pending, 32);
+    setProperty("RBFB3DeferSlot", (uint64_t)b3Defer.slot, 32);
+    setProperty("RBFB3DeferPrepares", b3Defer.prepares, 64);
+    setProperty("RBFB3DeferCommits", b3Defer.commits, 64);
+    setProperty("RBFB3DeferRestores", b3Defer.restores, 64);
+    setProperty("RBFB3DeferAborts", b3Defer.aborts, 64);
+    setProperty("RBFB3DeferWhy", (uint64_t)b3Defer.last_why, 32);
     /* 3bnd-ir: first setDisplayMode() that asked for a B3 scaled mode id;
      * preserved across later requests for the boot lockscreen diagnosis. */
     setProperty("RBFBFirstScaledValid",

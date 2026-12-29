@@ -678,5 +678,45 @@ int b3_tests(void)
         A(f.rec.seq == 2u);
     }
 
+    /* 3bnd-iv: deferred B3 apply/restore state machine. */
+    {
+        struct rb_b3_defer_state d;
+        uint32_t slot;
+
+        rb_b3_defer_reset(&d);
+        A(rb_b3_defer_take(&d, &slot) == RB_B3_DEFER_NONE);
+        A(slot == 0u);
+
+        A(rb_b3_defer_begin_apply(&d, 1u, 4u) == 1);
+        A(d.pending == RB_B3_DEFER_APPLY && d.slot == 1u);
+        A(d.prepares == 1u);
+        A(rb_b3_defer_take(&d, &slot) == RB_B3_DEFER_APPLY);
+        A(slot == 1u && d.pending == RB_B3_DEFER_NONE);
+        rb_b3_defer_done(&d, 1, 0u);
+        A(d.commits == 1u && d.restores == 0u && d.aborts == 0u);
+
+        A(!rb_b3_defer_begin_apply(&d, 4u, 4u));
+        A(!rb_b3_defer_begin_apply(NULL, 0u, 1u));
+        A(rb_b3_defer_begin_apply(&d, 0u, 4u) == 1);
+        rb_b3_defer_cancel(&d);
+        A(d.pending == RB_B3_DEFER_NONE && d.aborts == 1u);
+
+        A(rb_b3_defer_begin_restore(&d) == 1);
+        A(d.pending == RB_B3_DEFER_RESTORE && d.slot == 0u);
+        A(rb_b3_defer_take(&d, &slot) == RB_B3_DEFER_RESTORE);
+        A(slot == 0u);
+        rb_b3_defer_done(&d, 1, 0u);
+        A(d.restores == 1u && d.commits == 1u);
+
+        A(rb_b3_defer_begin_apply(&d, 2u, 4u) == 1);
+        A(rb_b3_defer_take(&d, &slot) == RB_B3_DEFER_APPLY);
+        rb_b3_defer_done(&d, 0, 8u);
+        A(d.aborts == 2u && d.last_why == 8u && d.commits == 1u);
+        A(rb_b3_defer_take(NULL, &slot) == RB_B3_DEFER_NONE);
+        rb_b3_defer_done(NULL, 1, 0u);
+        rb_b3_defer_cancel(NULL);
+        rb_b3_defer_reset(NULL);
+    }
+
     return fails;
 }
