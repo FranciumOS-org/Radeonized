@@ -80894,3 +80894,36 @@ Not booted.
   push, or main change. Report (uncommitted):
   `docs/local/hidpi-b3-shutdown-native-runtime2-report.md`. Next: commander
   acceptance only; any further capture/behavior change is a separate decision.
+
+## 3bnd-jd (2026-12-29): boot lockscreen 1280x800 glitch closing runtime report
+
+- User observation (2026-12-29, visual only; no per-frame capture or recording):
+  after the switch-glitch fix, boot no longer shows the 1280x800 garble
+  ("经肉眼观察，修复切换分辨率时的花屏问题后，开机不再花屏"). Current build
+  UUID `8942657C-6EAB-3B5D-A7FA-9BAB940EF613`, `-rbgpufb3defer` default-on
+  (3bnd-ja), boot-args without positive token; 3bnd-jb recorded boot
+  `RBFB3DeferArmed=Yes`, `Prepares=1`, `Commits=1`.
+- Connection to prior data: the startup mode sequence is unchanged
+  (WindowServer still requests native `0x64` then 1440 `0xc8`; 3bnd-iu
+  timeline, and the 3bnd-jc new-boot log shows the same `0x64` -> `0xc8`
+  order). 3bnd-iu measured `FirstScaled Seq=3`, `FlipsBefore=113`,
+  `FlipsDelta=0`, `FramesDelta=2`: the 1440 apply wrote new geometry before
+  any 1440 flip (A apply-internal / B post-apply pre-first-flip candidates).
+  With deferred default-on, `setDisplayMode` only prechecks
+  (`Prepares=1`; `RBAMDFramebuffer.cpp:2235-2246`) and the geometry is
+  committed with the primary address inside the first `amtr` flip
+  (`Commits=1`; `RBAMDFramebuffer.cpp:2887-2891`,
+  `RBAMDFramebufferB3.cpp:359-418`), keeping old native geometry while
+  waiting for the first frame. This removes the 3bnd-iu mismatch window,
+  consistent with the user's report that boot garble is gone.
+- Conclusion and limits: supports boot garble and switch garble sharing the
+  same origin (B3 geometry write vs first-frame mismatch) and being fixed by
+  deferred B3 write. Still visual-only confirmation; no per-frame or
+  recorded evidence, no quantification, and no claim of per-frame
+  verification. `RBFBAmtrFlipPitchBad` during 1280 restore transition is a
+  separate known phenomenon (3bnd-ix/iz, 3bnd-jb), not conflated with boot
+  garble. The DMCUB boot-line candidate is independent and neither confirmed
+  nor excluded here.
+- Read-only analysis and docs only: no source/test/hardware changes, no
+  sudo/kext load/boot-args edit/reboot/push/main change. Report (uncommitted):
+  `docs/local/hidpi-b3-boot-lockscreen-native-runtime2-report.md`.
