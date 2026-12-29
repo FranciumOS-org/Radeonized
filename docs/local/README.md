@@ -45,8 +45,11 @@
   `FF1C397F-A255-3667-AF2B-9D17CEF8A45B`，用户已安装并完成第一轮采集。
   - 切换花屏：4 次切换写入/稳态均正确，`FlipsDelta=0`，`FramesDelta=2–4`；
     报告 `docs/local/hidpi-b3-switch-glitch-runtime-report.md`。
-  - 关机回退：采集未覆盖关机窗口（轮询/日志止于关机前），证据不足，需用
-    LaunchDaemon 重采；报告 `docs/local/hidpi-b3-shutdown-native-runtime-report.md`。
+  - 关机回退：第一次采集未覆盖关机窗口；第二次（3bnd-jc）统一日志确认关机时
+    WindowServer/CoreDisplay 主动请求 `0xc8→0x67`（0x67=103 原生 2560x1600
+    derived 模式），属合成器关机请求路径而非驱动 `stop()` 自发恢复；驱动计数器
+    在关机窗口未被轮询捕获，deferred restore 是否提交未证实。详见
+    `docs/local/hidpi-b3-shutdown-native-runtime2-report.md`。
   - 开机锁屏：已分析（3bnd-iu）：先 `mode 0x64` native（113 次 flip）后 `0xc8`
     1440（间隔 0.82s）；首次 apply 成功、`FlipsDelta=0`、`FramesDelta=2`；
     花屏候选 A/B 窗口尚不能区分；报告
@@ -97,6 +100,7 @@
 | `hidpi-b3-boot-lockscreen-native-diagnosis-report.md` / `-acceptance.md` | 3bnd-ir 开机锁屏先 1280x800 后切 1440 静态诊断、`RBFBFirstScaled*` 快照与采集步骤（UUID `FF1C397F…`，待实机采集） |
 | `hidpi-b3-switch-glitch-runtime-report.md` / `-acceptance.md` | 3bnd-is 切换花屏实机数据（4 次切换）运行时分析与验收 |
 | `hidpi-b3-shutdown-native-runtime-report.md` / `-acceptance.md` | 3bnd-it 关机回退运行时分析：采集未覆盖关机窗口、证据不足需用 LaunchDaemon 重采 |
+| `hidpi-b3-shutdown-native-runtime2-report.md` / `-acceptance.md` | 3bnd-jc 关机回退二次采集：WindowServer 主动请求 `0x67` 原生模式；轮询未捕获驱动计数 |
 | `hidpi-b3-boot-lockscreen-native-runtime-report.md` / `-acceptance.md` | 3bnd-iu 开机锁屏 native→1440 运行时分析：native 0x64 在 33.300、1440 0xc8 在 34.121，FlipsBefore=113、FlipsDelta=0、FramesDelta=2 |
 | `hidpi-b3-switch-fade-fix-report.md` / `-acceptance.md` | 3bnd-iv 切换过渡最小修复原型：opt-in `-rbgpufb3defer` 延迟 B3 写到首个 amtr flip（UUID `5C1A480E…`，待实机验证） |
 | `hidpi-b3-switch-defer-runtime-report.md` / `-acceptance.md` | 3bnd-iw `-rbgpufb3defer` 实机验证：4 次切换无花屏、计数对应、诊断发布缺口 |
@@ -131,6 +135,7 @@
 | `8d1c14e` | 3bnd-iz：发布修复实机复测运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-defer-publish-runtime-*.md` |
 | `ba5b2a1` | 3bnd-ja：`-rbgpufb3defer` 提升为默认开启，负 token `-rbgpunofb3defer` | `src/common/rb_defaults.h`、`src/fbkext/RBAMDFramebuffer.{cpp,hpp}`、`tools/hosttest/defaults_test.c`、`docs/JOURNAL.md` | `hidpi-b3-defer-default-*.md` |
 | `090b66a` | 3bnd-jb：默认开启实机复测运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-defer-default-runtime-*.md` |
+| `e9c56b6` | 3bnd-jc：关机回退二次采集运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-shutdown-native-runtime2-*.md` |
 
 ## 6. 证据边界
 
