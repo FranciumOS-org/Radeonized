@@ -80836,3 +80836,61 @@ Not booted.
   visual evidence. Rollback is adding `-rbgpunofb3defer`. No source/test/
   hardware changes. Report (uncommitted):
   `docs/local/hidpi-b3-defer-default-runtime-report.md`.
+
+## 3bnd-jc (2026-12-29): shutdown-stage 1280x800 reversion second-capture runtime analysis
+
+- Read-only analysis of second shutdown capture on build UUID
+  `8942657C-6EAB-3B5D-A7FA-9BAB940EF613` (`-rbgpufb3defer` default-on,
+  boot-args unchanged). Files re-read independently:
+  `/var/tmp/rb-shutdown-poll2.log` (LaunchDaemon poll; first timestamp
+  15:52:23, still being appended during analysis: 610134 lines to 16:35:20,
+  mtime 16:35:20) and `/var/tmp/rb-shutdown-log2-slice.txt` (28856 lines,
+  15:53:20.000-15:58:44.747; contains post-boot startup lines).
+- Poll time series: one gap >5 s only, 15:53:36 -> 15:54:12 (36 s,
+  reboot). Last pre-gap dump (15:53:36, 278 lines, complete like 15:53:35)
+  is at line 18348; line 18349 is the reset new-boot snapshot. For the whole
+  covered pre-gap window 15:52:23-15:53:36, counters were constant:
+  `ScaledActive=Yes`, `ActiveIdx=0`, `ScaledRestores=0`, `Rollbacks=0`,
+  `ScaledWrites=1/WriteOk=1`, `ModeReqCalls=3`, `ModeSwitches=1`,
+  `ModeLastAsked=200`, `SwitchSeq=3`, `SwitchAsked=200`,
+  `3DeferArmed=Yes`, `3DeferRestores=0`. All `SwitchSeq/SwitchAsked/
+  ScaledRestores/ScaledActive` changes fall in the uncovered gap; poll did
+  not capture the shutdown mode switch. Pre-shutdown mode list:
+  `1649@119864 1977@99978 2196@90007 2635@75012 3294@60005 3953@50001
+  4118@47998` (ModeListN=7).
+- Unified log (shutdown window covered): loginwindow logout AppleEvent
+  15:53:37.336 -> PMRD power event 14 .429 -> WindowServer "loginwindow
+  connection closed; closing server." .458 -> mode request `0xc8`
+  (200, 2880x1800) 15:53:37.474, display_change_handler event1 took 286.2 ms
+  -> launchd "System shutdown initiated by shutdown[2381]<-sessionlogoutd"
+  15:53:37.582 -> mode request `0x67` (103, 2560x1600) 15:53:37.905,
+  event1 took 107.2 ms -> `Setting main display 0x7942bc80 offline`
+  (CoreDisplay::AddMainOfflineBreadcrumb / CGXShutdownDisplays)
+  15:53:38.065. New boot WindowServer start 15:54:10.148; boot mode `0x64`
+  (100, 2560x1600) 15:54:15.053; `0xc8` (200, 2880x1800) 15:54:19.757.
+  No `RBFB*` driver log lines in the slice (diagnostics are setProperty).
+- Mode IDs verified against source: `kModeIDBase=100`,
+  `RB_B3_MODE_ID_BASE=200`. `0xc8`=200=scaled slot 0 (1440, `ScaledId0=200`);
+  `0x67`=103=100+3=derived index 3 (`2635@75012`, ~75 Hz, 2560x1600; only
+  index 0 has `native=1`); it is not B3 id 200/201 and not native index 0
+  (100). 2560x1600 is the panel's native geometry; prior JOURNAL entry
+  records its 2x logical 1280x800.
+- Interpretation (3bnd-it 5.3 table): row 1 is partially hit with a
+  different value: the unified log directly shows WindowServer/CoreDisplay
+  requesting a non-scaled mode (`0x67`/103), but the driver counters were not
+  captured and the request was 103, not 100. Under current source
+  (`RBAMDFramebuffer.cpp:2207-2210,2263-2270`), 0xc8 hits the same-scaled
+  no-op branch; 0x67 with `b3DeferArmed && scaledActive` only arms
+  `rb_b3_defer_begin_restore` (pending), committing at a later amtr flip
+  (`RBAMDFramebufferB3.cpp:364+`, then `scaledActive=false,
+  scaledRestores++` at 544-546). Whether that commit ran before power-off is
+  unverified. Row 2 (`stop()` path) has no positive evidence; `stop()` cannot
+  explain the WindowServer-emitted IOFBSetDisplayModeAndDepth lines. The
+  observed sequence supports "compositor/user-space shutdown request", not
+  "driver stop() automatic restore", but does not prove the deferred restore
+  committed or directly caused the 1280x800 visual; why 0xc8 was re-set
+  before 0x67 is unexplained. Missing poll data is not treated as "no event".
+- No source/test/hardware changes; no kext load, boot-args edit, reboot,
+  push, or main change. Report (uncommitted):
+  `docs/local/hidpi-b3-shutdown-native-runtime2-report.md`. Next: commander
+  acceptance only; any further capture/behavior change is a separate decision.
