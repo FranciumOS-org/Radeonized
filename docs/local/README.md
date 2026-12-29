@@ -47,7 +47,10 @@
     报告 `docs/local/hidpi-b3-switch-glitch-runtime-report.md`。
   - 关机回退：采集未覆盖关机窗口（轮询/日志止于关机前），证据不足，需用
     LaunchDaemon 重采；报告 `docs/local/hidpi-b3-shutdown-native-runtime-report.md`。
-  - 开机锁屏：使用 `rb-boot-log.txt` 与开机 ioreg 数据待分析（3bnd-iu）。
+  - 开机锁屏：已分析（3bnd-iu）：先 `mode 0x64` native（113 次 flip）后 `0xc8`
+    1440（间隔 0.82s）；首次 apply 成功、`FlipsDelta=0`、`FramesDelta=2`；
+    花屏候选 A/B 窗口尚不能区分；报告
+    `docs/local/hidpi-b3-boot-lockscreen-native-runtime-report.md`。
 
 ## 4. 文档索引
 
@@ -74,6 +77,7 @@
 | `hidpi-b3-boot-lockscreen-native-diagnosis-report.md` / `-acceptance.md` | 3bnd-ir 开机锁屏先 1280x800 后切 1440 静态诊断、`RBFBFirstScaled*` 快照与采集步骤（UUID `FF1C397F…`，待实机采集） |
 | `hidpi-b3-switch-glitch-runtime-report.md` / `-acceptance.md` | 3bnd-is 切换花屏实机数据（4 次切换）运行时分析与验收 |
 | `hidpi-b3-shutdown-native-runtime-report.md` / `-acceptance.md` | 3bnd-it 关机回退运行时分析：采集未覆盖关机窗口、证据不足需用 LaunchDaemon 重采 |
+| `hidpi-b3-boot-lockscreen-native-runtime-report.md` / `-acceptance.md` | 3bnd-iu 开机锁屏 native→1440 运行时分析：native 0x64 在 33.300、1440 0xc8 在 34.121，FlipsBefore=113、FlipsDelta=0、FramesDelta=2 |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -92,6 +96,7 @@
 | `ec5cde3` | 3bnd-ir：保留本次 boot 首个 B3 缩放请求 `RBFBFirstScaled*`（只读） | `src/common/rb_b3.h`、`src/fbkext/RBAMDFramebuffer.hpp`、`src/fbkext/RBAMDFramebufferB3.cpp`、`src/fbkext/RBAMDFramebufferVBL.cpp`、`tools/hosttest/b3_test.c`、`docs/JOURNAL.md` | `hidpi-b3-boot-lockscreen-native-diagnosis-*.md` |
 | `cfbf555` | 3bnd-is：切换花屏实机数据运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-glitch-runtime-*.md` |
 | `ec0636b` | 3bnd-it：关机回退运行时分析（覆盖不足，结论为证据不足；无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-shutdown-native-runtime-*.md` |
+| `a6e2ec2` | 3bnd-iu：开机锁屏 native→1440 运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-lockscreen-native-runtime-*.md` |
 
 ## 6. 证据边界
 
