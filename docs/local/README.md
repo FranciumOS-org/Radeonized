@@ -65,7 +65,10 @@
   `RBFBScaled*`/`RBFBCap*`。用户已安装并复测（3bnd-iz 已验收）：4 次切换均无
   花屏，发布值即时对应档位（1600 Yes/1、1440 Yes/0、1280 No/0、1440 Yes/0），
   `Aborts=0/Pending=0/Why=0`；1280 的 `Bad=1` 为既有 restore 过渡计数，切回
-  1440 后归零。`-rbgpufb3defer` 仍为 opt-in，是否默认化待决定。
+  1440 后归零。
+- `-rbgpufb3defer` 已提升为默认开启（3bnd-ja，基线 `f6fc704`）：新 UUID
+  `8942657C-6EAB-3B5D-A7FA-9BAB940EF613`；负 token `-rbgpunofb3defer` 可关闭。
+  待用户安装并移除 boot-args 中的冗余正 token 后复测（`RBFB3DeferArmed=Yes`）。
 
 ## 4. 文档索引
 
@@ -98,6 +101,7 @@
 | `hidpi-b3-switch-defer-snapshots-report.md` / `-acceptance.md` | 3bnd-ix `/tmp/rb-defer-*.txt` 逐次快照分析：逐次稳态、`Bad=1` 过渡计数与发布陈旧确认 |
 | `hidpi-b3-defer-publish-fix-report.md` / `-acceptance.md` | 3bnd-iy 诊断发布缺口修复：`b3DeferCommitWithFlip()` 全退出路径 `b3Publish()`（UUID `B7661C3D…`，待实机复测） |
 | `hidpi-b3-defer-publish-runtime-report.md` / `-acceptance.md` | 3bnd-iz 发布修复实机复测：4 次切换发布值即时正确、无花屏、计数对应 |
+| `hidpi-b3-defer-default-report.md` / `-acceptance.md` | 3bnd-ja 将 `-rbgpufb3defer` 提升为默认开启（UUID `8942657C…`，负 token `-rbgpunofb3defer`，待实机复测） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -122,6 +126,7 @@
 | `54b939d` | 3bnd-ix：deferred B3 逐次切换快照分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-defer-snapshots-*.md` |
 | `e5fd5e6` | 3bnd-iy：`b3DeferCommitWithFlip()` 全退出路径补 `b3Publish()` | `src/fbkext/RBAMDFramebufferB3.cpp`、`docs/JOURNAL.md` | `hidpi-b3-defer-publish-fix-*.md` |
 | `8d1c14e` | 3bnd-iz：发布修复实机复测运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-defer-publish-runtime-*.md` |
+| `ba5b2a1` | 3bnd-ja：`-rbgpufb3defer` 提升为默认开启，负 token `-rbgpunofb3defer` | `src/common/rb_defaults.h`、`src/fbkext/RBAMDFramebuffer.{cpp,hpp}`、`tools/hosttest/defaults_test.c`、`docs/JOURNAL.md` | `hidpi-b3-defer-default-*.md` |
 
 ## 6. 证据边界
 
