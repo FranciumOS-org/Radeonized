@@ -716,9 +716,11 @@ bool RBAMDFramebuffer::start(IOService *provider)
          * The write arm remains the gate; the old diag boot-arg no longer
          * needs to be present. */
         b3Diag1440 = scaledWriteArmed;
-        /* 3bnd-iv: opt-in deferred write (default off). Rule 30: it starts
-         * with '-rbgpufb3', a prefix no other -rbgpufb* token has, and it
-         * neither prefixes nor is prefixed by any current token. */
+        /* 3bnd-iv: deferred write. 3bnd-ja promoted the token to default-on
+         * (off: derived -rbgpunofb3defer, or -rbgpustock/-rbgpuoff via argOn).
+         * Rule 30: it starts with '-rbgpufb3', a prefix no other -rbgpufb*
+         * token has, and it neither prefixes nor is prefixed by any current
+         * token. The B3 write arm itself stays opt-in. */
         b3DeferArmed = scaledWriteArmed && amtrArmed &&
                        argOn("-rbgpufb3defer");
     }

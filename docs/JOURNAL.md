@@ -80785,3 +80785,23 @@ Not booted.
   visual evidence, and direct CG resolution. Keep the deferred path opt-in.
 - No source/test/hardware changes. Report (uncommitted):
   `docs/local/hidpi-b3-defer-publish-runtime-report.md`.
+
+## 3bnd-ja (2026-12-29): deferred B3 write default-on
+
+- Promoted `-rbgpufb3defer` to `rb_default_on_tokens[]` (60 -> 61) on the
+  strength of 3bnd-iy/iz: 4 switch transitions with no visible garble and
+  published `RBFBScaled*`/pitch values tracking each commit. The derived
+  negative `-rbgpunofb3defer` disarms it; `-rbgpustock`/`-rbgpuoff`/stock
+  handling is unchanged through `argOn()`. A redundant positive token in
+  boot-args remains harmless.
+- Logic unchanged: `b3DeferArmed = scaledWriteArmed && amtrArmed &&
+  argOn("-rbgpufb3defer")`; the B3 tier tokens (`-rbgpufbscaledwrite` etc.)
+  stay opt-in and the hardware write set is untouched.
+- Updated `RBAMDFramebuffer.cpp`/`.hpp` comments and `defaults_test.c`
+  (default-on assertion, derived negative, prefix checks).
+- Validation: `make hosttest` passed; break-it (removing the table entry)
+  produced real FAILs and passed again after restore; `make fbkext` succeeded
+  with UUID `8942657C-6EAB-3B5D-A7FA-9BAB940EF613`. No hardware installed,
+  boot-args unchanged, no reboot, no push; user must reinstall, remove the
+  positive token from boot-args, reboot and verify. Report (uncommitted):
+  `docs/local/hidpi-b3-defer-default-report.md`.

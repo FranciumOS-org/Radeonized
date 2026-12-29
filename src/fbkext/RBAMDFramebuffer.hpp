@@ -1268,7 +1268,7 @@ private:
      * write. The mode table additions exist only after an accepted array. */
     bool               scaledWriteArmed;
     bool               b3Diag1440;      /* -rbgpufb1440diag, default off */
-    bool               b3DeferArmed;    /* 3bnd-iv: -rbgpufb3defer, default off */
+    bool               b3DeferArmed;    /* 3bnd-iv/ja: -rbgpufb3defer, default on */
     struct rb_b3_defer_state b3Defer;
     struct rb_dscl_words b3PendingWords;
     uint32_t           b3PendingSclMode;

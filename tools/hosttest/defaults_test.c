@@ -48,14 +48,15 @@ int defaults_tests(void)
     /* 3bnd-ed: 3bnd-eb's -rbgpufbsleep left this table (unmeasured PM
      * registration, 4579e77), so the table is boot 231's tokens plus the
      * brightness, power-gate, mode, native, retire and gpuname tokens below. */
-    CHECK(RB_DEFAULT_ON_COUNT == 60,
+    CHECK(RB_DEFAULT_ON_COUNT == 61,
           "the table holds boot 231's 45 tokens, 2y2's three brightness "
           "tokens, 2z4's -rbgpunopg, 2CA's -rbgpufbgpuname, 2CE's "
           "-rbgpumtlname, 3rgr-f's -rbgpufbmodes, 3ret's "
           "-rbgpuretirevbl and 3bnd-dq's -rbgpufbnative (3bnd-eb's "
           "-rbgpufbsleep was removed in 3bnd-ed), 3bnd-gr's "
           "-rbgpufbcursor 3bnd-gs's -rbgpuibwb 3bnd-gt's -rbgpupatwc "
-          "3bnd-gu's -rbgpuhpd and 2.0.1's -rbgpufbpanelsize");
+          "3bnd-gu's -rbgpuhpd, 2.0.1's -rbgpufbpanelsize and "
+          "3bnd-ja's -rbgpufb3defer");
     {
         char o[64];
         CHECK(rb_default_on("-rbgpufbpanelsize") &&
@@ -199,9 +200,13 @@ int defaults_tests(void)
     CHECK(!rb_default_on("-rbgpumcreg"), "-rbgpumcreg stays OFF (its failure is a hang)");
     CHECK(!rb_default_on("-rbgpudalnopu"), "-rbgpudalnopu stays OFF (opt-in: it skips AmdDalHelper::powerUp)");
     CHECK(!rb_default_on("-rbgpudalsmufast"), "-rbgpudalsmufast is not universal (3smf: opt-in, it rewrites a poll count in Apple's framebuffer)");
-    CHECK(!rb_default_on("-rbgpufb3defer"),
-          "3bnd-iv: -rbgpufb3defer stays opt-in (deferred B3 apply)");
     {
+        char o[64];
+        CHECK(rb_default_on("-rbgpufb3defer") &&
+              rb_off_token("-rbgpufb3defer", o, sizeof(o)) &&
+              strcmp(o, "-rbgpunofb3defer") == 0,
+              "3bnd-ja: -rbgpufb3defer is default-on and disarmed by "
+              "-rbgpunofb3defer");
         int prefix_collide = 0;
         for (i = 0; i < KNOWN_COUNT; i++) {
             size_t a = strlen(known[i]), b = strlen("-rbgpufb3defer");
@@ -210,9 +215,17 @@ int defaults_tests(void)
                 printf("     -rbgpufb3defer prefixes %s\n", known[i]);
                 prefix_collide = 1;
             }
+            a = strlen(known[i]);
+            b = strlen("-rbgpunofb3defer");
+            if (a != b &&
+                !strncmp(known[i], "-rbgpunofb3defer", a < b ? a : b)) {
+                printf("     -rbgpunofb3defer prefixes %s\n", known[i]);
+                prefix_collide = 1;
+            }
         }
         CHECK(!prefix_collide,
-              "3bnd-iv: -rbgpufb3defer has no prefix collision with known tokens");
+              "3bnd-ja: -rbgpufb3defer and -rbgpunofb3defer have no prefix "
+              "collision with known tokens");
     }
     CHECK(!rb_default_on("-rbgpudalnowait"), "-rbgpudalnowait is not universal (3nwt: opt-in, it stops two register waits and shortens three counted polls)");
     CHECK(!rb_default_on("-rbgpudalnoremoval"), "-rbgpudalnoremoval is not universal (3vhs: opt-in, a measurement hook on validateHwState)");

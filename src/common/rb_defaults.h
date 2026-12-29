@@ -93,6 +93,14 @@ static const char *const rb_default_on_tokens[] = {
      * (derived automatically); -rbgpustock also turns it off. */
     "-rbgpufbpanelsize",
     "-rbgpufbmodes",
+    /* 3bnd-ja: the deferred B3 write (`-rbgpufb3defer`). Default-on because
+     * the four-switch run (3bnd-iy/iz, UUID B7661C3D-C877-3105-9676-6CC13F964903)
+     * showed no visible garble and the published RBFBScaled/pitch values now
+     * track each commit; the write itself still requires the B3 write arm
+     * (`-rbgpufbscaledwrite`, still opt-in) and its amtr/hubp gates. Failure
+     * mode is the pre-deferral behaviour: the write returns to setDisplayMode.
+     * Disarm: derived `-rbgpunofb3defer`, or -rbgpustock/-rbgpuoff/stock. */
+    "-rbgpufb3defer",
     /* 3bnd-gr: the hardware cursor on the internal panel, booted with smooth
      * pointers 2026-12-22 (off: -rbgpunofbcursor). */
     "-rbgpufbcursor",
