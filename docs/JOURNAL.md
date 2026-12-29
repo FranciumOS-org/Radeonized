@@ -81092,3 +81092,68 @@ Not booted.
   no kext install/load, no boot-args edit, no reboot, no push, no main change,
   `docs/local/README.md` untouched. Report (uncommitted):
   `docs/local/hidpi-b3-switch-brightness-sync-diagnosis-report.md`.
+
+## 3bnd-jh (2026-12-29): resolution-switch brightness display mismatch runtime analysis (read-only)
+
+- Re-parsed the user capture `/Users/monoku/Desktop/亮度调整.txt` (93,113
+  lines): baseline before-1440, early after-1600, 10 s after-1600. Each
+  display dump contains two identical snapshots because `-c AppleDisplay`
+  matches the same `AppleBacklightDisplay` node (no independent AppleDisplay
+  instance). 10 s capture file names say `-before-1600` but the pasted
+  instructions confirm it is the after-1600 capture.
+- Measured deltas baseline → 10 s (lines 10–33 vs 61752–61775):
+  `RBFBBlParmUpdates +1` (11→12), `RBFBBlParmSets +8` (964→972; Perc +1
+  9→10, Lin +7 955→962, Usable +1 9→10), `RBFBBlSets +9` (972→981),
+  `RBFBBlHistCount +9` (973→982), `RBFBBlGets +11` (993→1004),
+  `RBFBBlParmPublished +10` (984→994), `RBFBModeLastAsked` 200→201,
+  `RBFBSwitchSeq` 9→10, `RBFBBlParmAdds` 9→10. `RBFBBlLastLevel` 19778,
+  `RBFBBlLastCount`/`RBFBBlReadback` 19314 constant; `ParmSetFails`,
+  `Refuse`, `DeadReads`, `FloorRefused`, `ParmPublishFails` all 0;
+  `ParmNoDict` stays 1 (boot-time). Early snapshots progress 977→978
+  (HistCount) with the same counters.
+- `AppleBacklightDisplay` `IODisplayParameters` (6139/21460 baseline,
+  36883/52414 early, 68124/83793 after): `brightness`, `linear-brightness`
+  and `usable-linear-brightness` are all **19778** (min 0, max 65536) in
+  every dump; no brightness value 65536 anywhere. `brig` was stale 24576 in
+  baseline and 19778 after (regenerated on mode change; 2y2 staleness);
+  `ggsc`/`rgsc`/`bgsc`/`vblm` 65536 and fade keys unchanged. `HistFirst`
+  (boot ms 12481–15630) shows 65536 writes accepted on key 1/2, so the
+  driver accepts 65536 but received none during this switch.
+- `RBFBBlHistRing` decoded: baseline's last 32 entries are the user's key 2
+  ramp 23204→19778 (ms 17674617–17675655); after switch n=973..981 (9
+  entries, ms 17741294–17745145, ~3.85 s) are all `asked=19778`: 1
+  `brightness`, 7 `linear-brightness`, 1 `usable-linear-brightness`
+  declined (0xFFFFFFFF, by design). No asked >19778, no 65536, and the ring
+  is contiguous (n=972→973), so no switch write was overwritten.
+- Clients unchanged across captures: System Settings holds
+  `IOFramebufferSharedUserClient` (pid 82834), WindowServer holds several
+  `IOFramebufferUserClient`s; corebrightnessd shows only a
+  `RootDomainUserClient`. No new client after the switch.
+- Candidate verdict: C1 excluded (no >baseline/high write), C3 excluded
+  (`usable-linear-brightness=19778` in all dicts; running build includes
+  3bnd-ek), C5 excluded (all fail/refuse counters 0; the only declined entry
+  is key 3 with asked 19778), C6 excluded as the step cause (same raw value
+  before/after; note UI % is not raw/65536: 3bnd-jf "100%" was 24576, this
+  30% is 19778, boot saw 65536). C2 unproven: the earliest snapshot is
+  ≥0.09 s after switch and shows full keys=19778; the transient
+  `displayModeChange`→`doUpdate()` window was not sampled. C4 best
+  supported indirectly: every driver-visible value is 30%, the 9 re-sync
+  writes are 19778, only the menu bar/Control Center (and hotkey start)
+  disagree; sub-cases C4a (UI display cache only) vs C4b (CoreBrightness
+  per-display state reset to 1.0) are not yet distinguished.
+- Next read-only experiment: in the broken state (before touching the
+  slider) press brightness-down once and immediately capture
+  `RBFBBlHistRing`; a new asked near 19778 (or one step lower) supports
+  C4a, a high asked (e.g. ~24576/65536) with a jump in panel brightness
+  supports C4b. Then drag the System Settings slider to see whether the
+  menu bar recovers; dense 0.1 s dict sampling across the switch for the
+  C2 window; unified log stream for corebrightnessd/ControlCenter/
+  WindowServer across the switch; record the build UUID. Minimal direction
+  (suggestion only, not implemented): no driver change now; if C2 is
+  confirmed, only re-publish the live chip value earlier/synchronously
+  around mode reconfiguration (no new hardware writes, separate approved
+  stage); if C4, the driver cannot fix it without faking values — do not
+  write backlight in the switch path or touch sleep. No source/test/hardware
+  changes, no sudo, no kext load, no boot-args edit, no reboot, no push, no
+  main change, `docs/local/README.md` untouched. Report (uncommitted):
+  `docs/local/hidpi-b3-switch-brightness-sync-runtime-report.md`.
