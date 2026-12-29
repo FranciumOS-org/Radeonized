@@ -80642,3 +80642,57 @@ Not booted.
   `docs/local/hidpi-b3-switch-fade-fix-report.md` (uncommitted). Do not claim
   the visual fix until the user confirms on hardware; this prototype does
   not create a dark/blink transition.
+
+## 3bnd-iw (2026-12-29): deferred B3 write runtime validation analysis
+
+- Read-only analysis of the user's `-rbgpufb3defer` hardware run with UUID
+  `5C1A480E-86EA-3D64-BAA4-16D063CD4185`. User reports four switches
+  (1440->1600, 1600->1440, 1440->1280, 1280->1440) all with no visual
+  garble. The named per-switch snapshot files
+  (`rb-defer-before-1.txt` ... `rb-defer-after-4.txt`) were not found under
+  `/tmp`, `/var/tmp`, `/Users/monoku` or the repo, so no non-existent file
+  content was used; only the final-state readings and the user's visual
+  statement are available (no per-switch verification).
+- Independently re-ran the read-only ioreg + CG queries. Verified:
+  `RBFB3DeferArmed=Yes`, `Pending=0`, `Slot=0`, `Prepares=5`, `Commits=4`,
+  `Restores=1`, `Aborts=0`, `Why=0`; `RBFBAmtrFlipPitch=2880`,
+  `Exp=2880`, `Bad=0`; `RBFBCapPlanHubpPitch=2879`,
+  `RBFBSnapHubpPitch=2559`; CG 1440x900; `RBFBScaledActive=No`,
+  `ActiveIdx=0`, `Writes/WriteOk=3`, `Restores=1`; `RBFBSwitchSeq=7`,
+  `Asked=200`, `Ret=0`, `Flips` 11498/11498, `Frames` 76191/76191,
+  `Writes` 3/3, `Restores` 1/1; `RBFBSwitchActiveBefore/After` read back as
+  `18446744073709551615` (the 32-bit `0xffffffff` NO_ACTIVE sentinel shown
+  sign-extended; the commander's `4294967295` is the same sentinel).
+- Count derivation: the four user switches are APPLY(1600) +
+  APPLY(1440) + RESTORE(1280) + APPLY(1440) = 4 prepares, 3 applies,
+  1 restore. The observed 5th prepare/4th apply matches the boot-time first
+  1440 apply (mode 200) going through the same deferred path; `ModeSwitches=5`
+  and `ModeReqCalls=7` corroborate (1 boot switch + 4 user switches).
+- Confirmed a diagnostic publishing gap, not a functional failure:
+  `b3DeferCommitWithFlip()` updates `scaledActive`/`scaledWriteCalls`/
+  `scaledWriteOk`/`scaledRestores` but never calls `b3Publish()`; the
+  `RBFBScaled*` keys are only set in `b3Publish()` (not in the VBL periodic
+  block). The last publish was at the 4th switch's prepare, before its
+  deferred apply commit, so the registry still shows the pre-commit snapshot
+  (`Active=No`, `Writes/WriteOk=3`, `ActiveIdx=0`). In-memory state is
+  active: `RBFBAmtrFlipPitchExp=2880` is derived from
+  `scaledActive && scaledActiveSlot` (`RBAMDFramebuffer.cpp:2807-2810`),
+  CG is 1440x900 and the flip pitch contract is `2880/2880 Bad=0`.
+  `RBFBSwitch*` ActiveBefore/After and WritesBefore/After also show the
+  pre-commit state because `b3SwitchEnd()` runs inside `setDisplayMode`
+  before the first `amtr` commit; that is expected under defer.
+- Conclusion: no aborts/pending/why plus final 1440 steady state and the
+  user's visual "no garble" support the deferred path working. Boundary:
+  missing per-switch snapshots means intermediate 1600/1280 steady states,
+  per-switch increments, wake/sleep, long-run and no-flip scenarios are not
+  verified; the visual report is subjective with no capture. Suggested next
+  step (needs commander/user approval, new build + reinstall): a diagnostic
+  patch calling `b3Publish()` after commit success/failure (or refreshing
+  the affected keys) with no hardware writes; note `RBFBSwitch*` comes from
+  VBL-published `switchRec` and would need a separate post-commit record
+  update (not part of the minimal b3Publish patch). Default promotion needs
+  a user decision, snapshots and revalidation; keep opt-in for now.
+  Also confirmed default-off requires the existing B3 arm and that
+  `tools/modeset.m`, `.vscode/` and `tools/re/__pycache__/` were not touched.
+  No source/test/hardware changes; report (uncommitted):
+  `docs/local/hidpi-b3-switch-defer-runtime-report.md`.
