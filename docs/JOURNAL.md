@@ -80696,3 +80696,40 @@ Not booted.
   `tools/modeset.m`, `.vscode/` and `tools/re/__pycache__/` were not touched.
   No source/test/hardware changes; report (uncommitted):
   `docs/local/hidpi-b3-switch-defer-runtime-report.md`.
+
+## 3bnd-ix (2026-12-29): deferred B3 per-switch snapshot analysis
+
+- Read-only analysis of the 8 user-provided `/tmp/rb-defer-*.txt` snapshots
+  (before-1 .. after-4). All 8 files exist; mtimes run 13:17:25 -> 13:24:07
+  in filename order, matching the four switches (1440->1600, 1600->1440,
+  1440->1280, 1280->1440). This supersedes the 3bnd-iw "no per-switch
+  snapshots" boundary.
+- Per-switch steady states: 1600 = pitch 3200/3200 `Bad=0`; 1440 =
+  2880/2880 `Bad=0`; 1280 = 2560/2560 but `RBFBAmtrFlipPitchBad=1` (one
+  counted mismatch during the restore transition; Sets 615->679 while Bad
+  stayed 1, so no steady-state recurrence); final 1440 = 2880/2880 `Bad=0`
+  (the apply path resets the pitch counters, the restore path does not).
+  Correction to 3bnd-iw: the 1280 steady state is not `Bad=0`.
+- Defer counter deltas match boot apply + 3 apply + 1 restore exactly:
+  before-1 P1/C1/R0 (boot 1440 apply), then P2/C2 (1600), P3/C3 (1440),
+  P4/C3/R1 (1280 restore), P5/C4/R1 (1440). `Pending=0`, `Aborts=0`,
+  `Why=0` in all 8 snapshots; steady-state gaps have no increments;
+  `ModeSwitches` 1->5 and `ModeReqCalls` 3->7 corroborate.
+- The published `RBFBScaled*` values are confirmed one deferred commit behind
+  at every step (e.g. after-1 still shows the boot 1440 publish `Active=Yes`,
+  `Idx=0`, `Writes=1` while `Exp=3200`; after-3 shows the pre-restore publish
+  because restore prepare/commit do not publish; after-4 shows
+  `Active=No/Idx=0/Writes=3/Restores=1` while in-memory 1440 is active per
+  `Exp=2880`). This directly confirms the 3bnd-iw stale-publish gap.
+  `RBFBCapPlanHubpPitch` (0/2879/3199 ... 2879) is likewise one capture
+  behind, and `RBFBSwitch*` records the synchronous `setDisplayMode` window
+  (all Flips/Frames deltas 0). `RBFBScaledActiveIdx=0` must not be read as
+  "slot 0 active" without `RBFBScaledActive`/`Exp`/CG.
+- Functional-success conclusion still holds for these four switches to the
+  extent of steady-state pitch contract + counters + the user's visual
+  no-garble report. Still unverified: sleep/wake (no wake event in snapshots),
+  no-flip/pending stall (all snapshots have `FlipPitchSets>0`), long-run
+  (~7 min window, 1280 steady only ~15 s), per-frame/recorded visual evidence,
+  and the immediate post-unlock readback semantics (no two-frame wait).
+- No source/test/hardware changes. Report (uncommitted):
+  `docs/local/hidpi-b3-switch-defer-snapshots-report.md`.
