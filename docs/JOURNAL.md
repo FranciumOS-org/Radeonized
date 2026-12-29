@@ -80979,3 +80979,56 @@ Not booted.
 - Read-only analysis and docs only: no source/test/hardware changes, no sudo,
   no kext load, no boot-args edit, no reboot, no push, no main change. Report
   (uncommitted): `docs/local/hidpi-b3-mode-fade-analysis-report.md`.
+
+## 3bnd-jf (2026-12-29): resolution-switch dark/fade read-only experiment runtime analysis
+
+- User performed the 3bnd-je 6.2 read-only A/B in one boot with build
+  `8942657C-6EAB-3B5D-A7FA-9BAB940EF613` (`-rbgpufb3defer` default-on):
+  baseline 1440 (`/tmp/rb-fade-before.txt`), 15 s idle (idle), switch to
+  1600 (after-1600), 15 s idle (idle-1600), switch back to 1440
+  (after-1440), 15 s idle (idle-1440). Re-parsed all six files: key sets are
+  identical and `before == idle`, `after-1600 == idle-1600`,
+  `after-1440 == idle-1440` byte-for-byte (including `RBFBBlHistRing`), so
+  the idle controls are clean.
+- Measured deltas (per switch, zero in idle): `RBFBGammaCalls` stays **0**
+  (all six, immediate `setProperty`, no publish lag); `RBFB3DeferPrepares/
+  Commits` +1 each, `Restores` 0; `RBFBBlParmUpdates` +1; `RBFBBlParmSets`
+  +8 (`ParmSetsLin` +7, `ParmSetsPerc` +1, `ParmSetsUsable` +1 declined);
+  `RBFBBlSets` +9; `RBFBBlHistCount` +9; `RBFBBlGets` +11;
+  `RBFBBlLastLevel` constant 24576; `LastCount`/`Readback` constant 24000;
+  `ModeLastAsked` and `SwitchSeq` advance normally.
+- `RBFBBlHistRing` decoded using `src/common/rb_blhist.h` (16-byte entries,
+  little-endian u32 ms/key/asked/applied; key 1 brightness, 2 linear, 3
+  usable; 0xFFFFFFFF = declined; entry n at n % 32, `HistCount` places the
+  ring). Decoder sanity check: retained old entries are a plausible boot ramp
+  (ms 42555..43914, key 2, asked 28832 -> 24576 in ~50 ms steps). Each switch
+  appended exactly 9 entries (counts 216 -> 225 -> 234; 1600 at slots
+  24..31,0; 1440 at slots 1..9): one key 1, one key 2, one key 3 declined,
+  then six more key 2, over ~3.9 s. **Every entry has
+  asked=applied=24576**; no lower value, no down-then-up sequence. Since 9
+  new entries fit alongside the retained old cluster and no more than 32
+  sets occurred, no transient dimming write was overwritten.
+- Interpretation: H1 (CoreDisplay `setGammaTable` fade) is not supported by
+  this experiment (`RBFBGammaCalls` 0 with clean idle controls). H2 is
+  confirmed only as "parameter path re-invoked": the 9 flat-24576 writes,
+  the +1 `doUpdate` (`RBFBBlParmUpdates`), and the +11 backlight reads match
+  a display-reconfiguration parameter re-apply/sync (AppleBacklightDisplay/
+  CoreBrightness re-sending the three keys and re-reading), not a fade.
+  `blSetLevel` then writes the same level (floor clamp not hit), so the PWM
+  never leaves 24000 and nothing dims. Current driver interfaces received no
+  gamma fade and no dim request; the real-Mac dark->light look likely comes
+  from an unseen blank (H3) or full modeset/link retrain (H4), neither of
+  which deferred B3 performs.
+- Next (read-only, no write-set change): repeat the A/B at a different
+  brightness (e.g. 50%) to see the ring track that value and confirm the
+  re-apply hypothesis; capture unified logs around the switch for
+  WindowServer/CoreBrightness fade/gamma activity (filtering caveat); dense
+  polling of `RBFBBlHistRing`/`RBFBGammaCalls` around the switch. Optional
+  deferred-off comparison needs a boot-args/reboot decision by the user.
+  Implementing a visible transition (HUBP0 `HUBP_BLANK_EN` opt-in with
+  fail-safe unblank) is a write-set expansion needing explicit approval;
+  gamma LUT is not justified without call evidence; backlight fan-out remains
+  not recommended (floor prevents black, CoreBrightness conflict confirmed
+  by the re-writes). No source/test/hardware changes, no sudo, no kext load,
+  no boot-args edit, no reboot, no push, no main change. Report
+  (uncommitted): `docs/local/hidpi-b3-mode-fade-runtime-report.md`.
