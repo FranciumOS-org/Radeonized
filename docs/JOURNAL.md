@@ -80927,3 +80927,55 @@ Not booted.
 - Read-only analysis and docs only: no source/test/hardware changes, no
   sudo/kext load/boot-args edit/reboot/push/main change. Report (uncommitted):
   `docs/local/hidpi-b3-boot-lockscreen-native-runtime2-report.md`.
+
+## 3bnd-je (2026-12-29): resolution-switch dark/light transition analysis (read-only)
+
+- User request: make resolution switches feel like a real Mac ("screen dims,
+  then lights back up, then the switch completes"); current deferred B3 build
+  removes the garble but produces no dark/fade transition. Constraint: the
+  project does not support sleep, so no solution may depend on sleep/wake or
+  use the sleep path as an implementation mechanism.
+- Static facts confirmed: `setGammaTable` only counts and publishes
+  `RBFBGamma*` (`RBAMDFramebuffer.cpp:1670-1697`), programs no LUT;
+  `IOFBGammaCount=256/Width=8/HeaderSize=12` are published at start.
+  `RBAMDBacklightParams::publish()` carries Apple's `fade-time*`/`fade-style`
+  keys through its dictionary copy but has no fade logic
+  (`RBAMDBacklightParams.cpp:147-267`); `doIntegerSet` calls `blSetLevel`
+  immediately and that path clamps at `blFloor`, never 0
+  (`RBAMDFramebufferBacklight.cpp:448-461`). The deferred B3 path writes only
+  HUBP0 pitch/viewport + DPP0 DSCL + OTG master lock with the primary address
+  (`RBAMDFramebuffer.cpp:2236,2265,2888`; `RBAMDFramebufferB3.cpp:364`); it has
+  no blank, fade or gamma write.
+- `HUBP0_DCHUBP_CNTL` is BASE_IDX 2 offset 0x05f3 (BAR5 dword 0x3ab3, matching
+  `rb_poke_tbl.h:45`), `HUBP_BLANK_EN` bit 0; the same field is proven only on
+  HUBP1 by `-rbgpup1blank` (`rb_p1blank.h`, 3bnd-fy), HUBP0 is unverified and
+  outside the allowed B3 write set. `DSCL0_SCL_BLACK_COLOR` (0x0d0a) exists but
+  is unwritten/unverified; `CM0_CM_GAMCOR_*` gamma offsets exist in the Linux
+  headers but no corresponding `.c` or wiring proof is in this repo.
+- Hypotheses recorded, not conclusions: H1 CoreDisplay/WindowServer gamma fade
+  via `setGammaTable`; H2 backlight/brightness fade via AppleBacklightDisplay/
+  CoreBrightness parameters; H3 driver-level HUBP blank; H4 full modeset/link
+  retrain blank (B3 is scaler-only, so no OTG/link change here); H5 userspace
+  compositor fade outside framebuffer control. Current `RBFBGammaCalls=0` is a
+  single snapshot (no same-boot before/after-switch control), so it does not
+  prove the switch path never calls gamma.
+- Options evaluated: A gamma LUT implementation (needs unverified gamma
+  registers/LUT writes, outside write set, only useful if H1 confirms calls);
+  B HUBP0 `HUBP_BLANK_EN` opt-in (closest to dark->new-frame; needs write-set
+  approval plus a fail-safe unblank path independent of flips); C backlight
+  fan-out (conflicts with CoreBrightness/ownership, floor prevents true black,
+  outside B3 write set, not recommended); D other paths (no verified DSCL
+  blank; compositor fade not driver-controllable; OTG/PHY/link blank forbidden;
+  keep deferred B3 only for garble). No sleep path is used.
+- Recommended minimal route: no write-set expansion yet. User runs a read-only
+  same-boot A/B with the current build UUID `8942657C-...`: baseline, 15 s
+  idle control, one switch, wait 6 s, capture; compare `RBFBGammaCalls` delta
+  and `RBFBBlHistCount`/`RBFBBlParmSets`/`RBFBBlSets`/`RBFBBlHistRing` deltas
+  (VBL-published every 288 vblanks; `RBFBGammaCalls` is immediate). Gamma delta
+  -> H1, design a gamma diagnostic/LUT stage if approved; backlight hist delta
+  -> H2, evaluate CoreBrightness conflict; neither -> H3/H4, seek approval for
+  an opt-in HUBP0 blank stage with fail-safe unblank. Interpretation table and
+  exact commands are in the report.
+- Read-only analysis and docs only: no source/test/hardware changes, no sudo,
+  no kext load, no boot-args edit, no reboot, no push, no main change. Report
+  (uncommitted): `docs/local/hidpi-b3-mode-fade-analysis-report.md`.
