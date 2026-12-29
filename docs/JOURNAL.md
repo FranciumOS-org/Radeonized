@@ -81032,3 +81032,63 @@ Not booted.
   by the re-writes). No source/test/hardware changes, no sudo, no kext load,
   no boot-args edit, no reboot, no push, no main change. Report
   (uncommitted): `docs/local/hidpi-b3-mode-fade-runtime-report.md`.
+
+## 3bnd-jg (2026-12-29): resolution-switch brightness display mismatch diagnosis (read-only)
+
+- User report (relayed): at 1440x900 with system brightness about 30%, after
+  switching to 1600x1000 the panel stays about 30% and the System Settings
+  slider stays about 30%, but the top menu bar / Control Center shows 100%.
+  Known same-boot 3bnd-jf data at 100%: each switch has `RBFBBlParmUpdates +1`,
+  `RBFBBlParmSets +8` (`ParmSetsLin +7`, `ParmSetsPerc +1`, `ParmSetsUsable
+  +1` declined), `RBFBBlSets +9`, `RBFBBlHistCount +9`, `RBFBBlGets +11`, all
+  nine new hist entries `asked=applied=24576`, `RBFBBlLastLevel=24576`,
+  `RBFBGammaCalls=0`.
+- Static read: `RBAMDBacklightParams::doIntegerSet` accepts `brightness` and
+  `linear-brightness`, declines/counts `usable-linear-brightness`, calls
+  `blSetLevel()` (clamp floor 0x1400, count write, readback, updates
+  `blLastCount/blLastLevel/blReadback`), records `RBFBBlHistRing`, then
+  `publish()`. `setAttributeForConnection('brig')` calls `blSetLevel()` and
+  `blParams->refresh()`. `publish()` copies `IODisplayParameters` and sets all
+  three full-name keys to `blCurrentLevel()` (live PWM read, range 0..65536).
+  `doUpdate()` only increments `blParmUpdates` and publishes; it never calls
+  `blSetLevel`. So the switch's `+1 ParmUpdates` is the IODisplay::doUpdate
+  reassert after mode change, while the 9 `BlParmSets` are external clients
+  re-writing parameters through `doIntegerSet` (CoreBrightness sync), not a
+  driver or fade path.
+- Background from JOURNAL 2y1: `IOFramebufferParameterHandler::displayModeChange`
+  replaces the whole `IODisplayParameters` property with FourCC entries
+  (`brig` etc.), dropping our full-name keys until `doUpdate()` re-publishes
+  them; this leaves a transient window. 3bnd-ek fixed
+  `usable-linear-brightness` to carry the applied level (it used to be pinned
+  at full 65536). The build UUID is `8942657C-6EAB-3B5D-A7FA-9BAB940EF613`
+  (3bnd-ja, `-rbgpufb3defer` default-on).
+- Candidate causes (not conclusions): C1 CoreBrightness writes a 100% payload
+  on switch (hist `asked` above baseline); C2 transient missing full-name keys
+  after `displayModeChange` / default 100% consumer view; C3 consumer reading
+  `usable-linear-brightness` (now current level, but writes still declined);
+  C4 menu bar reads CoreBrightness own cache outside `IODisplayParameters`;
+  C5 `blSetLevel` gate refusal produces hist `applied=0xFFFFFFFF` while client
+  shows requested value; C6 scale mismatch (low priority). 100% must not be
+  assumed equal to 65536: 3bnd-jf saw 24576 when the user called it 100%.
+- Read-only collection for the user (no sudo, no boot-args, no code): at
+  1440x900 ~30%, record menu bar + System Settings + visual percent, capture
+  `ioreg -l -w0 -c RBAMDFramebuffer` backlight keys and
+  `ioreg -l -w0 -c AppleBacklightDisplay` / `AppleDisplay` full output; optional
+  10 s idle control; switch to 1600x1000, capture dictionary immediately
+  (optional early) and again after 10 s plus visual values; decode
+  `RBFBBlHistRing` (16-byte LE entries ms/key/asked/applied, key 1/2/3, slot
+  n%32, `0xFFFFFFFF` declined) and compare to baseline. Interpretation table
+  and exact commands are in the report.
+- Minimal safe direction (suggestion only, not implemented): if data points to
+  C2/C3, re-publishing the three keys with the live chip level after mode
+  change (no new hardware registers) is the smallest direction; if C4, the
+  driver cannot fix CoreBrightness cache without masking; if C1/C5, first
+  identify the client/write failure. No sleep path. Backlight PWM writes
+  (BL_PWM_CNTL/LOCK) are historical, but `docs/local/README.md` says the
+  current B3 write set excludes backlight; any switch-path brightness write
+  needs explicit approval. Read-only diagnosis adds no hardware writes and no
+  write-set expansion.
+- Read-only analysis and docs only: no source/test/hardware changes, no sudo,
+  no kext install/load, no boot-args edit, no reboot, no push, no main change,
+  `docs/local/README.md` untouched. Report (uncommitted):
+  `docs/local/hidpi-b3-switch-brightness-sync-diagnosis-report.md`.
