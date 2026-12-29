@@ -44,6 +44,10 @@
   - 关机阶段切回 1280x800：统一日志确认由 WindowServer/CoreDisplay 主动请求
     原生尺寸模式（`0x67`），非驱动 `stop()` 自发恢复；
   - 开机锁屏 1280x800 花屏：deferred 默认开启后用户目视确认不再花屏（3bnd-jd）。
+- 开机最高亮度：3bnd-jj 已确认固件初始 `Level0=65536` 且启动后客户端写入
+  65536（HistFirst 8 条）；驱动无初始化写 max 路径；用户态开机后降一次亮度即可。
+  与 3bnd-ji C4b 同类但未证实同源。见
+  `docs/local/hidpi-b3-boot-brightness-runtime-report.md`。
 - 切换后菜单栏亮度显示：3bnd-jh 那次切换时 9 条写回全为 19778（异常在
   CoreBrightness UI 缓存侧）；3bnd-ji 热键实验确认本次切换后 CoreBrightness
   写 24576（100%）且热键从 1.0 起步（C4b），驱动实际收到 100% 写入并忠实执行；
@@ -123,6 +127,7 @@
 | `hidpi-b3-switch-brightness-sync-diagnosis-report.md` / `-acceptance.md` | 3bnd-jg 切换后菜单栏亮度 100% 异常诊断与只读采集方案 |
 | `hidpi-b3-switch-brightness-sync-runtime-report.md` / `-acceptance.md` | 3bnd-jh 切换后亮度不同步运行时分析：驱动/字典均 30%，异常在 CoreBrightness 缓存 |
 | `hidpi-b3-switch-brightness-sync-runtime2-report.md` / `-acceptance.md` | 3bnd-ji 热键实验与开机最高亮度分析：本次切换 100% 写入（C4b），开机待只读采集 |
+| `hidpi-b3-boot-brightness-runtime-report.md` / `-acceptance.md` | 3bnd-jj 开机最高亮度分析：固件 `Level0=65536` + 客户端写 65536；驱动无初始化写 max |
 | `hidpi-b3-switch-fade-fix-report.md` / `-acceptance.md` | 3bnd-iv 切换过渡最小修复原型：opt-in `-rbgpufb3defer` 延迟 B3 写到首个 amtr flip（UUID `5C1A480E…`，待实机验证） |
 | `hidpi-b3-switch-defer-runtime-report.md` / `-acceptance.md` | 3bnd-iw `-rbgpufb3defer` 实机验证：4 次切换无花屏、计数对应、诊断发布缺口 |
 | `hidpi-b3-switch-defer-snapshots-report.md` / `-acceptance.md` | 3bnd-ix `/tmp/rb-defer-*.txt` 逐次快照分析：逐次稳态、`Bad=1` 过渡计数与发布陈旧确认 |
@@ -163,6 +168,7 @@
 | `d8a0031` | 3bnd-jg：切换后菜单栏亮度 100% 异常诊断（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-brightness-sync-diagnosis-*.md` |
 | `f0165c3` | 3bnd-jh：切换后亮度不同步运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-brightness-sync-runtime-*.md` |
 | `dbedd9a` | 3bnd-ji：亮度热键实验与开机最高亮度分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-brightness-sync-runtime2-*.md` |
+| `49320e4` | 3bnd-jj：开机最高亮度运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-brightness-runtime-*.md` |
 
 ## 6. 证据边界
 
