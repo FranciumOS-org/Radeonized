@@ -39,8 +39,11 @@
 - 1440 成功合同（不得破坏）：`getPixelInformation().bytesPerRow = 11776`
   （512B 对齐）实现 WindowServer Display Pipe 事务通过；HUBP pitch 使用实际
   flip 面宽度 2879（2880 档）/ 3199（3200 档），`FlipPitchBad=0`。
-- 已知未解决（下一步诊断）：切换分辨率瞬时花屏；关机阶段切回 1280x800；
-  开机锁屏先以 1280x800 花屏后切换。
+- 三项原始问题状态（均已收尾）：
+  - 切换分辨率瞬时花屏：已由延迟 B3 写修复并默认开启，4 次切换实机无花屏；
+  - 关机阶段切回 1280x800：统一日志确认由 WindowServer/CoreDisplay 主动请求
+    原生尺寸模式（`0x67`），非驱动 `stop()` 自发恢复；
+  - 开机锁屏 1280x800 花屏：deferred 默认开启后用户目视确认不再花屏（3bnd-jd）。
 - 诊断构建（3bnd-ip + 3bnd-ir）：UUID
   `FF1C397F-A255-3667-AF2B-9D17CEF8A45B`，用户已安装并完成第一轮采集。
   - 切换花屏：4 次切换写入/稳态均正确，`FlipsDelta=0`，`FramesDelta=2–4`；
@@ -53,8 +56,10 @@
   - 开机锁屏：已分析（3bnd-iu）：先 `mode 0x64` native（113 次 flip）后 `0xc8`
     1440（间隔 0.82s）；首次 apply 成功、`FlipsDelta=0`、`FramesDelta=2`；
     花屏候选 A/B 窗口尚不能区分；报告
-    `docs/local/hidpi-b3-boot-lockscreen-native-runtime-report.md`。
-- 切换过渡原型（3bnd-iv，opt-in 默认关闭）：UUID
+    `docs/local/hidpi-b3-boot-lockscreen-native-runtime-report.md`。deferred 默认
+    开启后用户目视确认开机不再花屏（3bnd-jd），见
+    `docs/local/hidpi-b3-boot-lockscreen-native-runtime2-report.md`。
+- 切换过渡修复（3bnd-iv 实现，3bnd-ja 已默认开启）：UUID
   `5C1A480E-86EA-3D64-BAA4-16D063CD4185`。用户已安装并加 `-rbgpufb3defer`
   实测：4 次切换均无花屏（3bnd-iw 已验收）：`3DeferArmed=Yes`、`Prepares=5`、
   `Commits=4`、`Restores=1`、`Aborts=0`、`Pending=0`，当前 1440 pitch 合同正确。
@@ -102,6 +107,7 @@
 | `hidpi-b3-shutdown-native-runtime-report.md` / `-acceptance.md` | 3bnd-it 关机回退运行时分析：采集未覆盖关机窗口、证据不足需用 LaunchDaemon 重采 |
 | `hidpi-b3-shutdown-native-runtime2-report.md` / `-acceptance.md` | 3bnd-jc 关机回退二次采集：WindowServer 主动请求 `0x67` 原生模式；轮询未捕获驱动计数 |
 | `hidpi-b3-boot-lockscreen-native-runtime-report.md` / `-acceptance.md` | 3bnd-iu 开机锁屏 native→1440 运行时分析：native 0x64 在 33.300、1440 0xc8 在 34.121，FlipsBefore=113、FlipsDelta=0、FramesDelta=2 |
+| `hidpi-b3-boot-lockscreen-native-runtime2-report.md` / `-acceptance.md` | 3bnd-jd 开机锁屏花屏收尾：deferred 默认开启后用户目视确认不再花屏 |
 | `hidpi-b3-switch-fade-fix-report.md` / `-acceptance.md` | 3bnd-iv 切换过渡最小修复原型：opt-in `-rbgpufb3defer` 延迟 B3 写到首个 amtr flip（UUID `5C1A480E…`，待实机验证） |
 | `hidpi-b3-switch-defer-runtime-report.md` / `-acceptance.md` | 3bnd-iw `-rbgpufb3defer` 实机验证：4 次切换无花屏、计数对应、诊断发布缺口 |
 | `hidpi-b3-switch-defer-snapshots-report.md` / `-acceptance.md` | 3bnd-ix `/tmp/rb-defer-*.txt` 逐次快照分析：逐次稳态、`Bad=1` 过渡计数与发布陈旧确认 |
@@ -136,6 +142,7 @@
 | `ba5b2a1` | 3bnd-ja：`-rbgpufb3defer` 提升为默认开启，负 token `-rbgpunofb3defer` | `src/common/rb_defaults.h`、`src/fbkext/RBAMDFramebuffer.{cpp,hpp}`、`tools/hosttest/defaults_test.c`、`docs/JOURNAL.md` | `hidpi-b3-defer-default-*.md` |
 | `090b66a` | 3bnd-jb：默认开启实机复测运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-defer-default-runtime-*.md` |
 | `e9c56b6` | 3bnd-jc：关机回退二次采集运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-shutdown-native-runtime2-*.md` |
+| `e6bb12e` | 3bnd-jd：开机锁屏花屏收尾运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-lockscreen-native-runtime2-*.md` |
 
 ## 6. 证据边界
 
