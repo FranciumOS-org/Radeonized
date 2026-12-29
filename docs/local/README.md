@@ -44,10 +44,10 @@
   - 关机阶段切回 1280x800：统一日志确认由 WindowServer/CoreDisplay 主动请求
     原生尺寸模式（`0x67`），非驱动 `stop()` 自发恢复；
   - 开机锁屏 1280x800 花屏：deferred 默认开启后用户目视确认不再花屏（3bnd-jd）。
-- 切换“先暗再亮”过渡：尚未实现；3bnd-je 分析建议先做同 boot 只读实验
-  （`RBFBGammaCalls` / `RBFBBl*` 增量）判定 gamma 或背光路径，再决定是否申请
-  扩展写集；不依赖睡眠。详见
-  `docs/local/hidpi-b3-mode-fade-analysis-report.md`。
+- 切换“先暗再亮”过渡：尚未实现；3bnd-jf 只读实验显示 `RBFBGammaCalls`
+  全程 0（gamma 路径无调用），背光参数仅在切换后同值（24576）重写，未见调暗
+  fade；如需可见过渡需批准 HUBP0 blank（`HUBP_BLANK_EN` opt-in + fail-safe
+  unblank，扩展写集），不依赖睡眠。详见 `docs/local/hidpi-b3-mode-fade-runtime-report.md`。
 - 诊断构建（3bnd-ip + 3bnd-ir）：UUID
   `FF1C397F-A255-3667-AF2B-9D17CEF8A45B`，用户已安装并完成第一轮采集。
   - 切换花屏：4 次切换写入/稳态均正确，`FlipsDelta=0`，`FramesDelta=2–4`；
@@ -113,6 +113,7 @@
 | `hidpi-b3-boot-lockscreen-native-runtime-report.md` / `-acceptance.md` | 3bnd-iu 开机锁屏 native→1440 运行时分析：native 0x64 在 33.300、1440 0xc8 在 34.121，FlipsBefore=113、FlipsDelta=0、FramesDelta=2 |
 | `hidpi-b3-boot-lockscreen-native-runtime2-report.md` / `-acceptance.md` | 3bnd-jd 开机锁屏花屏收尾：deferred 默认开启后用户目视确认不再花屏 |
 | `hidpi-b3-mode-fade-analysis-report.md` / `-acceptance.md` | 3bnd-je 切换“先暗再亮”过渡方案分析：gamma/背光/blank 候选与只读实验 |
+| `hidpi-b3-mode-fade-runtime-report.md` / `-acceptance.md` | 3bnd-jf 变暗过渡只读实验分析：gamma 无调用、背光同值重写、无 fade 请求 |
 | `hidpi-b3-switch-fade-fix-report.md` / `-acceptance.md` | 3bnd-iv 切换过渡最小修复原型：opt-in `-rbgpufb3defer` 延迟 B3 写到首个 amtr flip（UUID `5C1A480E…`，待实机验证） |
 | `hidpi-b3-switch-defer-runtime-report.md` / `-acceptance.md` | 3bnd-iw `-rbgpufb3defer` 实机验证：4 次切换无花屏、计数对应、诊断发布缺口 |
 | `hidpi-b3-switch-defer-snapshots-report.md` / `-acceptance.md` | 3bnd-ix `/tmp/rb-defer-*.txt` 逐次快照分析：逐次稳态、`Bad=1` 过渡计数与发布陈旧确认 |
@@ -149,6 +150,7 @@
 | `e9c56b6` | 3bnd-jc：关机回退二次采集运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-shutdown-native-runtime2-*.md` |
 | `e6bb12e` | 3bnd-jd：开机锁屏花屏收尾运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-lockscreen-native-runtime2-*.md` |
 | `908e923` | 3bnd-je：切换“先暗再亮”过渡方案分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-mode-fade-analysis-*.md` |
+| `a1764a3` | 3bnd-jf：变暗过渡只读实验运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-mode-fade-runtime-*.md` |
 
 ## 6. 证据边界
 
