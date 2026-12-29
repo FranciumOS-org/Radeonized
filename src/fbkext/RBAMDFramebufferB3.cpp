@@ -395,12 +395,14 @@ void RBAMDFramebuffer::b3DeferCommitWithFlip(uint64_t mc)
     }
     if (!b3LockWords(regs, &lw)) {
         rb_b3_defer_done(&b3Defer, 0, RB_B3_E_LOCK_STATE);
+        b3Publish();
         return;
     }
     rb_otg_lock_sm_init(&sm);
     const uint32_t acq = b3Acquire(regs, &lw, &sm);
     if (acq != RB_B3_OK) {
         rb_b3_defer_done(&b3Defer, 0, acq);
+        b3Publish();
         return;
     }
 
@@ -494,10 +496,12 @@ void RBAMDFramebuffer::b3DeferCommitWithFlip(uint64_t mc)
     if (rb_otg_lock_program_done(&sm, 1) != RB_OTG_LOCK_OK) {
         regs[seg + RB_OTG_LOCK_REG_MASTER_UPDATE_LOCK(0)] = lw.unlock;
         rb_b3_defer_done(&b3Defer, 0, RB_B3_E_WRITE);
+        b3Publish();
         return;
     }
     if (!b3Release(regs, &lw, &sm) || !wrote) {
         rb_b3_defer_done(&b3Defer, 0, RB_B3_E_WRITE);
+        b3Publish();
         return;
     }
 
@@ -517,6 +521,7 @@ void RBAMDFramebuffer::b3DeferCommitWithFlip(uint64_t mc)
                                &b3PendingWords, have_act ? &act : NULL);
         }
         rb_b3_defer_done(&b3Defer, 0, RB_B3_E_READBACK);
+        b3Publish();
         return;
     }
 
@@ -542,6 +547,11 @@ void RBAMDFramebuffer::b3DeferCommitWithFlip(uint64_t mc)
         scaledWhy = RB_B3_OK;
         rb_b3_defer_done(&b3Defer, 1, 0);
     }
+    /* 3bnd-iy: the deferred commit updates scaled*, b3Cap and b3Defer in
+     * memory after the prepare-time b3Publish(), so publish again here on
+     * every exit path. b3Publish() only sets registry properties (no IOLog,
+     * no hardware access, no wait loop). */
+    b3Publish();
 }
 
 bool RBAMDFramebuffer::b3Preinstall(void)

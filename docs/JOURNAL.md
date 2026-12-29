@@ -80733,3 +80733,23 @@ Not booted.
   and the immediate post-unlock readback semantics (no two-frame wait).
 - No source/test/hardware changes. Report (uncommitted):
   `docs/local/hidpi-b3-switch-defer-snapshots-report.md`.
+
+## 3bnd-iy (2026-12-29): deferred B3 diagnostic publish fix
+
+- Minimal fix for the 3bnd-ix publish gap: `b3DeferCommitWithFlip()` now
+  calls `b3Publish()` on every exit path that updates in-memory state:
+  lock-words failure, acquire failure, `program_done` failure, release/wrote
+  failure, readback failure, and both APPLY/RESTORE success branches.
+  Published `RBFBScaled*` and `RBFBCap*` therefore reflect the committed
+  slot/counters/capture immediately instead of remaining one commit behind.
+- Safety: `b3Publish()` only calls `setProperty` (plus key-name `snprintf`);
+  no IOLog, no hardware register access, no wait loop, no new lock. No change
+  to `RBFBSwitch*` semantics, `RBFB3Defer*` keys, default path, 1440/1600/1280
+  behavior, or the hardware write set (HUBP0/DPP0 DSCL + OTG master lock only).
+- Validation: `make hosttest` passed; break-it (weakening
+  `rb_b3_defer_begin_apply()` slot/count guard) produced the real failure
+  `FAIL b3:698: !rb_b3_defer_begin_apply(&d, 4u, 4u)` and passed again after
+  restore; `make fbkext` succeeded with UUID
+  `B7661C3D-C877-3105-9676-6CC13F964903`. No hardware installed, boot-args
+  unchanged, no reboot, no push; user must reinstall and verify.
+- Report (uncommitted): `docs/local/hidpi-b3-defer-publish-fix-report.md`.
