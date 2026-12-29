@@ -81223,3 +81223,59 @@ Not booted.
   no reboot, no push, no main change, `docs/local/README.md` untouched.
   Report (uncommitted):
   `docs/local/hidpi-b3-switch-brightness-sync-runtime2-report.md`.
+
+## 3bnd-jj (2026-12-29): boot max brightness runtime analysis (read-only)
+
+- Re-decoded `/tmp/rb-boot-bright.txt` (`RBAMDFramebuffer`, captured
+  after reboot with brightness untouched) and `/tmp/rb-boot-display.txt`
+  (`AppleBacklightDisplay`). Scalars: `RBFBBlLevel0=65536`,
+  `RBFBBlLastLevel=65536`, `RBFBBlLastCount=64000`,
+  `RBFBBlHistCount=146`. `HistFirst` (8 entries, uptime ms 9567-12764):
+  key1/key2 asked=applied=65536 all accepted, key3 declined (twice a
+  1+1+1 group, then two key2 65536). `HistRing` holds n=114..145 (slots
+  18..31, 0..17), all 32 entries key2 asked=applied=65536, uptime ms
+  38102-38618 (~0.5 s burst, 11-26 ms apart); no refusals and no lower
+  values in the visible window. Display dictionary: `brightness`,
+  `linear-brightness`, `usable-linear-brightness`, `brig`, `ggsc/rgsc/bgsc`
+  all 65536; `vblm` 65536; fade-time1/3=500, fade-time2=4000, fade-style=0.
+  User reported menu bar, settings slider and panel all 100% before
+  lowering brightness afterwards.
+- Attribution: (a) firmware/pre-driver full scale is confirmed for this
+  boot: `blLevel0` is read in `blSetup()` (`RBAMDFramebufferBacklight.cpp:314`,
+  called from `RBAMDFramebuffer.cpp:1161`) before any client write can
+  succeed; (b) client-side full-scale writes are confirmed, not driver
+  init: `HistFirst`/ring show accepted key1/key2 65536 writes from user
+  space via `doIntegerSet()`; client identity (CoreBrightness/WindowServer
+  candidate) is not recorded; (c) driver as the source of an init-to-max
+  write is ruled out statically: no such path, `blSetLevel()` is only
+  called from `RBAMDBacklightParams.cpp:323` and
+  `RBAMDFramebuffer.cpp:2521`, `blLastLevel` only moves in
+  `blWriteDuty()` (`RBAMDFramebufferBacklight.cpp:527-529`), `publish()`
+  reads `blCurrentLevel()` (`RBAMDBacklightParams.cpp:203`), `doUpdate()`
+  only publishes. `blTeardown()` restores the original value only on stop.
+  Whether the client write is a default 1.0 because no saved value was
+  restored remains a candidate: `defaults read com.apple.CoreBrightness`
+  says the domain does not exist and the common user/global plists are
+  absent; `/var/root/Library/Preferences/com.apple.CoreBrightness.plist`
+  is permission-denied (no sudo). `defaults domains` shows
+  `com.apple.Displays-Settings.extension` and `pro.betterdisplay.BetterDisplay`
+  but no evidence ties them to the writes.
+- Relation to 3bnd-ji C4b: same class (client re-applies full/default
+  brightness; driver faithfully executes), but not proven same source:
+  the raw value differs (65536 at boot vs 24576 in 3bnd-ji's 100 % switch
+  write), the boot has the additional pre-driver full-scale baseline, and
+  client identity/persisted state were not captured. Both remain
+  candidates, with CoreBrightness not restoring a lower prior value as the
+  strongest shared hypothesis.
+- Next minimal safe direction (suggestion only): no driver change. The
+  driver cannot fix CoreBrightness's 1.0 without faking/ignoring client
+  writes, which is disallowed. User-space recovery is lowering brightness
+  once after boot (slider or brightness-down), which the user already
+  observed working; no macOS preference for saved brightness was found at
+  the checked paths and editing plists is not advised. Optional read-only
+  follow-up: unified log for `corebrightnessd` at boot (with user consent)
+  and/or fill `RBFBBlParmSets*`/`RBFBBlSets`/build UUID in a future capture.
+  No backlight/sleep writes, no register changes, no fake values, no
+  boot-args edit, no sudo, no kext load, no reboot, no push, no main
+  change, `docs/local/README.md` untouched. Report (uncommitted):
+  `docs/local/hidpi-b3-boot-brightness-runtime-report.md`.
