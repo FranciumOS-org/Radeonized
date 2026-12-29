@@ -80556,3 +80556,43 @@ Not booted.
   unified log rolls). Report (uncommitted):
   `docs/local/hidpi-b3-shutdown-native-runtime-report.md`. No source/test
   changes; no hardware writes.
+
+## 3bnd-iu (2026-12-28): boot lockscreen native→1440 runtime analysis
+
+- Read-only analysis of user hardware captures on build UUID
+  `FF1C397F-A255-3667-AF2B-9D17CEF8A45B` (boot marker `rbgpu-boot=2`).
+  Sources: `/var/tmp/rb-before.txt` (post-login pre-first-switch ioreg,
+  mtime 21:45:19), `/var/tmp/rb-boot-log.txt` (21:42:19.000–21:43:14.230).
+  No source/test/hardware changes.
+- `rb-before.txt`: `RBFBFirstScaledValid=1`, `Seq=3`, `Asked=200`, `Ret=0`,
+  `ActiveBefore=0xffffffff`→`ActiveAfter=0`, `Flips` 113→113 (Δ0),
+  `Writes` 0→1, `Restores` 0→0, `Frames` 3990→3992 (Δ2).
+  `PreinstallDone=Yes`, `Tiers=4`, `Why0/1=0`, `Why2/3=4`;
+  `ScaledActive=Yes`, `ActiveIdx=0`, `Writes/WriteOk/ReadbackOk=1`,
+  `Restores/Rollbacks=0`, `Why=0`; `AmtrFlipPitch=2880/2880 Bad=0`,
+  `CapPlanHubpPitch=2879`, `SnapHubpPitch=2559`, `AmtrSets=3333`,
+  `SetsSinceApply=3220` (=3333−113); `ModeReqCalls=3`, `ModeSwitches=1`,
+  `ModeCur=100`, `LastAsked=200`, `LastRet=0`.
+- Boot log timeline: mode `0x0` probe failed 21:42:32.207; native `0x64`
+  (100, 2560x1600 / logical 1280x800) 21:42:33.300, reconfiguration
+  33.356–33.407; login transition starts 33.770; second reconfiguration
+  33.771–34.299, 1440 `0xc8` (200, 2880x1800) at 34.121 with
+  `display_change_handler` event=1 106.8 ms / event=2 0.17 ms,
+  `CGXDisplaysDidReconfigure` 34.270. Only three `Setting mode` lines.
+- Interpretation (diagnosis report 5.3): Seq=3 matches the 3rd request
+  (0x0 failed probe, 0x64 native, 0xc8 first scaled); `FlipsBefore=113`
+  supports native lock-screen flips already occurring before the 1440
+  request (~0.82 s gap). `FlipsDelta=0` weakens concurrent-flip candidate;
+  `FlipsDelta=0` + `FramesDelta=2` (~16.7 ms at 119.809 Hz native) supports
+  the apply-internal (A) and/or post-apply/pre-first-1440-flip (B) mismatch
+  windows; A/B/C cannot be distinguished from this data. Apply succeeded
+  once with no rollback; snapshot steady state holds 1440 pitch contract.
+  DMCUB boot line is not supported by timing (lock-screen transition
+  ~14 s after boot vs Apple-logo ~1 s) and log has no DMCUB lines, but
+  visual detail is absent, so attribution cannot be excluded/confirmed.
+  Missing logs are not treated as "no event"; write/readback success is
+  not treated as visual correctness.
+- Minimal next step: user notes on garble shape/timing; frame-level
+  read-only diagnostics would require a separate stage review. Report
+  (uncommitted): `docs/local/hidpi-b3-boot-lockscreen-native-runtime-report.md`.
+  No hardware writes; no source/test changes.
