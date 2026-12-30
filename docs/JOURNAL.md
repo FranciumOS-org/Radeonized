@@ -81460,3 +81460,41 @@ Rebuilt the development plugin: `make plugin`, UUID
 IOGraphicsFamily count 0. The VCN firmware generator ran (`off 0x100
 size 0x8c550`). `RELEASE=1` UUID from vcn-p1 (`42C19BE3...`) is superseded
 for the VCN boot test. No hardware access; nothing pushed.
+
+---
+
+## vcn-p1c (2026-12-30) — `-rbgpuvcnfw` boot check: hook installed, directory lookup hit once; hardware load not measured
+
+Same boot, HEAD `17be143`, dev plugin UUID
+`183780D7-C950-3033-A571-6AF07B7FFCD6` loaded, boot-args include
+`-rbgpuvcnfw`, `rbgpu-boot=1`, `rbgpu-safe=0`. Live `RBGPUDiag` on
+`RembrandtGPUPeer`: `armed=1 arm_why=0 hwlibs_gate_ok=1 hwlibs_gate_ms=11775
+vcnfw_on=1 vcnfw_refusal=0 vcnfw_size=574800 vcnfw_hooked=1 vcnfw_hits=1
+vcnfw_obj=0`. `vcnfw_obj=0` is pointer redaction (`rb_kptr_num`,
+RembrandtGPUPeer.cpp:492); `hits` increments only when createFirmware
+returned a non-null object, so the hook served `ativvaxy_vcn3_1.dat` once.
+`processHWLibs()`/`rbgpu_route_vcnfw()` were reached.
+
+Instrument notes:
+- The peer class is `RembrandtGPUPeer`, not `RembrandtGPU`
+  (Info.plist:41-53); `rbgpu-boot` is NVRAM, not ioreg. The empty
+  `ioreg -c RembrandtGPU` is a wrong class name.
+- `ioreg -rl -c AMDRadeonX6000_AMDVCN3HWEngine | grep -c IORegistryEntryName`
+  is an invalid counter: that string never appears in ioreg output (control
+  `IOPCIDevice` = 0; journal has no such string). 3ftp-b's 2 came from the
+  `IOKitDiagnostics` `Classes` map. Correct read:
+  `ioreg -l -w0 -c IOKitDiagnostics | tr ',' '\n' | grep AMDRadeonX6000_AMDVCN`
+  gives VCN3HWEngine=2, DecChannel=2, EncChannel=3, EncRing=2, EncLLQ 2/2,
+  Unified 0 — baseline matches; VCN engines are instantiated, not missing.
+- `log show` carries none of the plugin IOLog here (`Radeonized:` = 0 with
+  `--info --debug` + process==kernel; default `vcnfw` matches are launchd
+  boot-args and `log`'s own args). Consistent with 68279/69254/74595/77350.
+  `RBGPULog` is a 512-line ring and early `vcnfw:` lines are already evicted;
+  read `RBGPUDiag`. NVRAM `rbgpu-diag` (122 hot keys) has no `vcnfw_*`.
+- Display contract intact: `RBFBScaledActive=Yes`, `RBFBAmtrFlipPitchBad=0`,
+  `RBFBReadbackOk=1`.
+
+Verdict: injection path succeeds (hook installed, lookup hit once, no
+refusal); Phase 1 hardware acceptance NOT established — no VCN register /
+PSP acceptance reading yet. Report: `docs/local/vcn-p1c-boot-check-report.md`
+(uncommitted).
