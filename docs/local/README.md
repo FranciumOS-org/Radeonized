@@ -65,6 +65,10 @@
   0x242）与 base[0] 读数 `vcnst_b0_status`/`vcnst_b0_power`，对照失效记
   `vcnst_verdict=6`。hosttest 全过、break-it 2 项、构建 UUID
   `562A15E7-75BC-30A2-81CC-335ED89A0229`。**实机读数待用户采集**。
+- VCN Phase 1g 对照 boot（vcn-p1g，`51417c3`，验收 `docs/local/vcn-p1g-acceptance.md`）：
+  同采样阳性对照 `vcnst_ctl_gbaddr=0x242` 正常；VCN base[0] 与 base[1] 全部 `0xFFFFFFFF`
+  → 整块无应答（未上电/未初始化最可能），PSP 接受与否仍未证。下一步：保持采样器运行做
+  一次用户级解码尝试并前后对比 `vcnst_*`；`vcnst_verdict=1`。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -189,6 +193,8 @@
 | `vcn-p1e-acceptance.md` | vcn-p1e 检查验收（通过，签 Particle-1，2026-12-30） |
 | `vcn-p1f-report.md` | vcn-p1f 同采样阳性对照与 VCN base[0] 读数报告 |
 | `vcn-p1f-acceptance.md` | vcn-p1f 静态验收（通过）+ 实机采集步骤（待用户） |
+| `vcn-p1g-boot-check-report.md` | vcn-p1g 对照 boot 检查：阳性对照 0x242，VCN 两 base 全 1 |
+| `vcn-p1g-acceptance.md` | vcn-p1g 检查验收（通过，签 Particle-1，2026-12-30） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -229,6 +235,7 @@
 | `5039c11` | vcn-p1d：只读 VCN 状态探针 `-rbgpuvcnstat` | `src/common/rb_vcn_stat.h`、`rb_discovery.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/vcn_stat_test.c`、`hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1d-report.md`、`vcn-p1d-acceptance.md` |
 | `29488db` | vcn-p1e：首探针 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1e-boot-check-report.md` |
 | `480c1e3` | vcn-p1f：`-rbgpuvcnstat` 加同采样阳性对照与 VCN base[0] 读数 | `src/common/rb_vcn_stat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/vcn_stat_test.c`、`hosttest.c`、`docs/JOURNAL.md` | `vcn-p1f-report.md`、`vcn-p1f-acceptance.md` |
+| `51417c3` | vcn-p1g：对照 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1g-boot-check-report.md` |
 
 ## 6. 证据边界
 
