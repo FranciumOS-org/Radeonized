@@ -81675,3 +81675,65 @@ UUID `562A15E7-75BC-30A2-81CC-335ED89A0229`, sha256
 and the new control values remain for the user boot (`-rbgpuvcnstat`
 with `-rbgpuvcnfw` retained, then read `RBGPUDiag`). Report:
 `docs/local/vcn-p1f-report.md` (uncommitted).
+
+---
+
+## vcn-p1g (2026-12-30) — live same-sample GC control is good (0x242), both VCN bases all-ones; block unresponsive, PSP acceptance still neither proven nor refuted
+
+Branch `wujie14-680m`, baseline HEAD `d531ad6`. Read-only analysis; no source,
+test or Makefile change, no sudo, no kext load/unload, no boot-args change, no
+reboot, no push.
+
+**Same boot readings.** User: plugin `562A15E7-75BC-30A2-81CC-335ED89A0229`
+loaded; `vcnst_samples` 53 -> 61; `vcnst_verdict=1`; display contract
+`RBFBScaledActive=Yes`, `RBFBAmtrFlipPitchBad=0`, `RBFBReadbackOk=1`. User's
+grep `vcnst_[a-z0-9]+` has no underscore in the suffix, so it did not match
+`vcnst_ctl_gbaddr` or `vcnst_b0_*`. Commander's anchored grep in the same boot:
+`vcnst_ctl_gbaddr=578` (0x242); `vcnst_b0_status=4294967295`,
+`vcnst_b0_power=4294967295` (base[0]=0x7800 all ones); base[1] six registers
+all `4294967295`; `vcnst_samples=123`, `vcnst_verdict=1`, `vcnst_refusal=0`,
+`vcnst_base=32256` (0x7e00), `vcnst_wait=0`; `vcnfw_on=1 hooked=1 hits=1
+refusal=0 size=574800`.
+
+**Control and addresses.** GC `GB_ADDR_CONFIG` is seg0 `0x1260` + dword
+`0x13de` = `0x263e`, byte `0x98f8`; `kern_start.cpp:12402` reads `ctl_dw*4`
+through the same `g_hw.rreg` (`smu13HwRreg` divides by 4) as the VCN six in
+the same timer sample. The read `0x242` matches the historical 2ky value, so
+the generic read channel, window and address arithmetic are good. `vcnst_b0_*`
+read `mmUVD_STATUS` (base0 `0x7800` + `0x80` = dword `0x7880`, byte `0x1e200`)
+and `mmUVD_POWER_STATUS` (`0x7804`, byte `0x1e010`) as cross-segment probes;
+both are all ones.
+
+**Candidate ranking after p1g.** (a) VCN block unpowered/uninitialised at
+sample time remains the leading explanation; (e) PSP did not accept/load the
+firmware so the block stayed unpowered is still indistinguishable from (a);
+(c) is narrowed to a VCN-specific restriction (generic CGS path, window and
+2x*4 are excluded), pending an MM_INDEX direct-read cross-check; (b) base[1]
+selection/alias is further excluded because base[0] is also all ones; (d)
+double multiply by 4 is excluded. Conclusion: the read path and positive
+control work, both VCN bases do not answer, and the block as a whole is
+unresponsive.
+
+**Boundary.** This does not prove "VCN unpowered/uninitialised" (best
+consistent interpretation only), and it neither proves nor refutes that PSP
+accepted the firmware. `vcnfw_hits=1` only shows Apple requested
+`ativvaxy_vcn3_1.dat` once and the hook returned a 574800-byte object; there
+is no PSP response/SOS/load status and no readable VCN VCPU status. It also
+does not show Apple attempted VCN `initHardware` or a video session this boot.
+
+**Next read-only steps suggested.** (1) Keep the sampler running and make one
+user-level VideoToolbox/decode attempt, read all `vcnst_*` before/after; no
+new code, low risk, criterion is any VCN key leaving 0xFFFFFFFF with the
+control still 0x242 (if all ones persist it is not a PSP verdict). (2)
+Probe/MM_INDEX direct read of the same byte addresses (`0x1fa00`, `0x1e200`)
+with `0x98f8` as control; needs new read-only probe code and approval. (3)
+Static check of whether/how Apple calls VCN `initHardware` and whether
+`-rbgpuhevc` is relevant; no new code, no risk. (4) PSP read-only status
+registers derived from Linux `psp_v13_0`; needs new code and approval, no
+mailbox writes.
+
+**Recommendation.** Keep the current boot (read-only, refusal 0, sampler
+alive, display contract intact) for the cheap step (1); rollback only if
+unstable or no longer needed: `sudo tools/efi.sh bootarg remove
+-rbgpuvcnstat` (and `-rbgpuvcnfw` if desired), reboot. Report:
+`docs/local/vcn-p1g-boot-check-report.md` (uncommitted).
