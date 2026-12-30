@@ -8,7 +8,7 @@
 - 机型：MECHREVO WUJIE 14 2023。
 - CPU：AMD Ryzen 7 7735H；GPU：Radeon 680M（1002:1681 rev 0x06），16 GB 内存，
   2 GB VRAM（UMA）。
-- 系统：macOS Tahoe 26.7.3。
+- 系统：macOS Tahoe 26.7.4（25G429，`sw_vers` 实测）。
 - 内置面板：BOE NE140QDM-NX2，2560x1600 120 Hz eDP；EDID 30x19 cm
   （300x190 mm，约 14.0"）。
 
@@ -24,9 +24,17 @@
   4. 重启后按第 7 节命令核对运行时读数，把新证据写入 `docs/local/`。
 - 助手不执行安装、不加载 kext、不改 boot-args、不 sudo、不 push。
 
-## 3. 当前状态（2026-12-28）
+## 3. 当前状态（2026-12-30）
 
-- 分支 HEAD：`10150e3`；最近构建 UUID：
+- VCN 硬件编解码研究（新）：Phase 0 已验收通过（基线 `dfc3b40`，JOURNAL 提交
+  `9b59265`）。结论：本芯片 VCN IP = 3.1.1；Apple `AMDRadeonX6000` 现有 VCN 栈
+  可用（路线 A），缺的是 `AMDFirmwareDirectory` 中 device type 9 的
+  `ativvaxy_vcn3_1.dat`（非文件目录，内存表加载，0x1681 不在 deviceTypeTable）。
+  Phase 1 计划：从 linux-firmware 取 `amdgpu/yellow_carp_vcn.bin`，切 PSP 镜像，
+  用 opt-in boot token 注入并只读验证 `UVD_STATUS`/日志。详见
+  `docs/local/vcn-plan.md`、`docs/local/vcn-p0-hardware-report.md`、
+  `docs/local/vcn-p0-acceptance.md`。此前图形加速/显示修复状态不变：
+- 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
 - 可用分辨率：
   - 1280x800（原生 HiDPI 逻辑）
@@ -136,6 +144,9 @@
 | `hidpi-b3-defer-default-report.md` / `-acceptance.md` | 3bnd-ja 将 `-rbgpufb3defer` 提升为默认开启（UUID `8942657C…`，负 token `-rbgpunofb3defer`，待实机复测） |
 | `hidpi-b3-defer-default-runtime-report.md` / `-acceptance.md` | 3bnd-jb 默认开启实机复测：无正 token 下 `Armed=Yes`，4 次切换无花屏、发布值与计数正确 |
 | `upstream-issue-scaled-hidpi.md` | 英文上游 issue 草稿：scaled HiDPI PoC 结果、测量、限制与视频占位 |
+| `vcn-plan.md` | VCN 硬件编解码研究总计划（Phase 0–5、决策门、子代理规范） |
+| `vcn-p0-hardware-report.md` | vcn-p0 Phase 0 只读研究：VCN 3.1.1、固件路径、寄存器表、Apple 符号、决策门（推荐路线 A） |
+| `vcn-p0-acceptance.md` | vcn-p0 Phase 0 验收报告（通过，签 Particle-1，2026-12-30） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -170,6 +181,7 @@
 | `f0165c3` | 3bnd-jh：切换后亮度不同步运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-brightness-sync-runtime-*.md` |
 | `dbedd9a` | 3bnd-ji：亮度热键实验与开机最高亮度分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-brightness-sync-runtime2-*.md` |
 | `49320e4` | 3bnd-jj：开机最高亮度运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-brightness-runtime-*.md` |
+| `9b59265` | vcn-p0：Phase 0 VCN 只读研究（无源码改动、无硬件写） | `docs/JOURNAL.md` | `vcn-p0-hardware-report.md` |
 
 ## 6. 证据边界
 
