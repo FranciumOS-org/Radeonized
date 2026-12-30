@@ -81279,3 +81279,85 @@ Not booted.
   boot-args edit, no sudo, no kext load, no reboot, no push, no main
   change, `docs/local/README.md` untouched. Report (uncommitted):
   `docs/local/hidpi-b3-boot-brightness-runtime-report.md`.
+
+## vcn-p0 (2026-12-30) — Phase 0 (VCN) read-only: VCN 3.1.1, the missing ativvaxy_vcn3_1.dat is an in-memory Apple firmware-directory gap, route A recommended
+
+Read-only; no source change, no boots, no hardware access. Baseline `dfc3b40`
+on `wujie14-680m`; report (uncommitted) `docs/local/vcn-p0-hardware-report.md`.
+
+**IP version.** The discovery table read at the start of this project
+(`docs/JOURNAL.md:20-26`) gives VCN 3.1.1 (with MP0/MP1 13.0.3, GC 10.3.3).
+Linux picks firmware by IP version in `amdgpu_vcn.c`
+(`IP_VERSION(3,1,1)` -> `FIRMWARE_YELLOW_CARP`, `amdgpu/yellow_carp_vcn.bin`;
+3.1.2 -> `amdgpu/vcn_3_1_2.bin`), and only has the VCN3 code path
+(`vcn_v3_0.c` / `vcn_v3_0_ip_block`). Apple's 25G429 HWLibs has
+`_vcn_hwip_to_fw_name_mapping` (VA 0xc7c05c0 and 0xc7c0610): (1,0)
+ativvaxy_rv.dat, (2,0)/(2,2) ativvaxy_nv.dat, (3,0) ativvaxy_vcn3.dat,
+(3,1) ativvaxy_vcn3_1.dat. `_engine_{1,2}_0_set_fw_entry_info`
+(0xc2f7530 / 0xc2fc949) pick the name by (major,minor). So "3.1.1" holds and
+Apple's name separates 3.0 from 3.1 correctly.
+
+**What ativvaxy_vcn3_1.dat is.** The PSP-signed image inside Linux's
+`amdgpu/yellow_carp_vcn.bin`: `common_firmware_header` v1.0, image at
+`ucode_array_offset_bytes`, size `ucode_size_bytes`, starts with a 16-byte
+prefix and `$PS1` at +0x10 (`AMD@` at +0xa0). Apple's HWLibs embeds the same
+format for VCN3.0: `__ZL18aucVcn3v0_Firmware` at 0xc5981c0, size 0x85980
+(sha256 2b693b8d...da1f), registered by `populateFirmwareDirectory`
+(0xc273c30) via `createFirmware(ptr, 0x85980, 0x300, "ativvaxy_vcn3.dat")`;
+also embedded VCN2 `__ZL18aucVcn2v0_Firmware` at 0xc537a40, size 0x60780,
+hdr 0x200, `ativvaxy_nv.dat`. There is **no embedded ativvaxy_vcn3_1.dat**.
+`third_party/amd-fw` has yellow_carp_{ce,me,mec,pfp,rlc,sdma,toc}.bin but
+not yellow_carp_vcn.bin (LICENSE.amdgpu present). License: binary
+redistribution, no disassembly.
+
+**Apple's load path is not a filesystem directory.** It is the in-memory
+`AMDFirmwareDirectory`: `populateFirmwareDirectory` registers only device
+types 3,4,5 (nv + SMC) and 6,8 (vcn3 + SMC). `AmdTtlServices` ctor
+(0xc3210d0) defaults device type to 9 (`movl $0x9,0x968` at 0xc3211df) and
+looks 0x1681 up in `deviceTypeTable` (0xc77cba0, 83 x 8 B): it is absent,
+so type stays 9, which has no directory entries. `getFirmware` (0xc31cab0)
+therefore returns NULL; `AmdTtlServices::getFirmware` (0xc31efb0) prints
+"Firmware %s not found in directory, for deviceId 0x%08x" (0xc4c797e,
+at 0xc31f0fe) and `cosReadFirmware` (0xc320440) prints "Unable to get
+firmware %s" (0xc4c8262, at 0xc3204f8) - the two measured log lines.
+A 2jb note stands: `_psp_np_fw_load returned 0`, so missing VCN firmware is
+not proven fatal to the GC autoload; it is the stated basis of the 2cc stub.
+
+**Apple stack, static (25G429).** `AMDNavi21Hardware::allocateHWEngines`
+0xbe51154 (2 VCN3HWEngine into +0x3f0/+0x3f8), `initializeHWEngines`
+0xbe2fcb8; `AMDVCN2DecChannel/EncChannel` and `AMDVCN2{Dec,Enc}Ring` present,
+`AMDVCN2EncChannel::allocateMemoryResources` 0xbe4ae62,
+`AMDVCN2DecChannel::allocateMemoryResources` 0xbe4be90; the 2cc stub is
+still installed unconditionally in `src/plugin/kern_start.cpp:26047-26056`
+(`hooked_vcn2enc_alloc_2cc` -> true). `AMDVCN3UnifiedChannel`/`Ring` class
+strings exist but 0 instances (3ftp-b, boot 633): **not a gap** - Linux
+uses the unified queue only for VCN >= 4.0.0; 3.1.1 is dec ring + 2 enc
+rings (`vcn_v3_0.c:279-282`, `amdgpu_vcn.c`). `configureDevice` 0xbdc3e56
+still keys HEVC on the two MM_ booleans; `-rbgpuhevc` already supplies them
+(RembrandtGPUPeer.cpp:1617-1655) and 3bdp measured the chain up to: gate 1,
+VTIsHardwareDecodeSupported HEVC YES, 2 hardware HEVC encoders listed, but
+hardware-required HEVC session -12903. So the boolean gap is closed by a
+token and is no longer the main gap; VCN engine readiness is.
+
+**Decision gate.** Route A (enable Apple's existing stack) is recommended:
+inject the PSP image from `amdgpu/yellow_carp_vcn.bin` for
+`ativvaxy_vcn3_1.dat` into `AMDFirmwareDirectory` (hook `getFirmware`, or
+`putFirmware(9, createFirmware(ptr, size, 0x300, name))`), then re-test
+without the 2cc stub and with `-rbgpuhevc`, reading `UVD_STATUS` and the
+HEVC session error. Route B (own VCN stack: PSP load, rings, fences, IRQ,
+VideoToolbox) is months of work and is not recommended unless the PSP
+rejects the injected image. External hint only (not verified here; from
+JOURNAL 3ftp and a websearch snippet of 660m-Metal's fw-extract.py): that
+project serves the same yellow_carp_vcn.bin payload as ativvaxy_vcn3_1.dat
+and claims VCN 3.1 decode works while encode does not.
+
+**Register map / Linux refs.** vcn_3_0_0_offset.h offsets with line numbers
+are in the report; core reads: UVD_STATUS 0x0080, UVD_VCPU_CNTL 0x0156,
+UVD_MASTINT_EN 0x00a1, UVD_POWER_STATUS 0x0004, UVD_RBC_RB_CNTL 0x02de,
+UVD_RBC_RB_RPTR/WPTR 0x02e0/0x02e1, UVD_RB_BASE_LO/HI 0x00aa/0x00ab,
+UVD_LMI_CTRL 0x04a8, UVD_GFX10_ADDR_CONFIG 0x004a (all BASE_IDX 1).
+Linux VCN3 path: `vcn_v3_0_early_init`/`sw_init`/`start`/`hw_init`,
+`vcn_v3_0_process_interrupt`, `amdgpu_vcn_setup_ucode`; PSP 13.0.x uses
+yellow_carp_{toc,ta}.bin. No hardware write, no boot; evidence in
+`build/re/` only (kc extracts, hwlibs.dis, build/re/linux-ref). `make
+hosttest` baseline re-run: all passed.
