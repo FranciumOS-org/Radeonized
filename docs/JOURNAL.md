@@ -81435,3 +81435,28 @@ the real image was restored and regenerated. Note: default dev
 engine start are user-hardware steps only; report has boot-arg add/remove,
 log/ioreg commands and rollback. 2cc stub and `-rbgpuhevc` remain
 untouched by design.
+
+## vcn-p1b (2026-12-30) — local WUJIE VBIOS restored; pin and real-ROM checks adapted
+
+The user supplied the machine's VFCT VBIOS image at
+`/Users/monoku/Desktop/wujie14_mode/inputs/SysReport/ACPI/680m_vbios.rom.bin`
+(44544 bytes; `tools/vfct.py` on the same SysReport's `VFCT-1.aml` reproduces
+it byte for byte, ATOMBIOS checksum ok). Copied to `firmware/680m-vbios.rom`
+(gitignored). Its SHA-256 `d8391903...c39` is NOT the 2026-10-05 pin
+`27ed5802...3d9` that `tools/vbios_header.py` recorded: this board's ROM lists
+HDMI on PHY B and DP only on PHY C/D (`dp_mask 0xc`, see
+`tools/re/vbios_dispobj.py`), where the old pin assumed the FA507NU wiring
+(DP 1..4, `0x1e`). Two consequences, both fixed locally:
+
+- `tools/vbios_header.py`: EXPECTED_SHA256 updated to `d8391903...c39`.
+- `tools/hosttest/portpick_test.c` real-ROM checks: sense 0x5 expects
+  `dp_mask 0xc`; the two-sink case uses sense 0xd (HPD 2+3) instead of 0x7.
+  Output: `sense 0x1 -> 10, 0x5 -> 0 (port 2 aux 2 hpd 2 usbc 1 dp 0xc),
+  0xd -> 11`; `hosttest: all passed`.
+
+Rebuilt the development plugin: `make plugin`, UUID
+`183780D7-C950-3033-A571-6AF07B7FFCD6`, sha256 `6a6d22b0...a6fa5`,
+`kmutil libraries -p` 0 from SystemKernelExtensions.kc, Info.plist
+IOGraphicsFamily count 0. The VCN firmware generator ran (`off 0x100
+size 0x8c550`). `RELEASE=1` UUID from vcn-p1 (`42C19BE3...`) is superseded
+for the VCN boot test. No hardware access; nothing pushed.

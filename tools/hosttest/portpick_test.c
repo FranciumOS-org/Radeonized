@@ -249,14 +249,16 @@ static void real_rom(void)
     fclose(f);
 
     r1 = rb_portpick(b, n, 0x1, 0x1f, -1, &o);
-    r7 = rb_portpick(b, n, 0x7, 0x1f, -1, &o);
+    r7 = rb_portpick(b, n, 0xd, 0x1f, -1, &o);
     r5 = rb_portpick(b, n, 0x5, 0x1f, -1, &o);
     printf("     real ROM: sense 0x1 -> %u, 0x5 -> %u (port %u aux %u hpd %u "
-           "usbc %u dp 0x%x), 0x7 -> %u\n",
+           "usbc %u dp 0x%x), 0xd -> %u\n",
            r1, r5, o.port, o.aux, o.hpd, o.usbc, o.dp_mask, r7);
     ok(r1 == RB_PORTPICK_E_NO_SINK, "real ROM, panel only: no sink");
+    /* WUJIE 14: this ROM lists HDMI on PHY B and DP on PHY C/D only (dp_mask
+     * 0xc), so the two-sink case needs HPD sense bits 2 and 3 (0xd), not 0x7. */
     ok(r5 == RB_PORTPICK_OK && o.port == 2 && o.aux == 2 && o.hpd == 2 &&
-       o.usbc == 1 && o.dp_mask == 0x1e, "real ROM, sense 0x5: port 2 (PHY C)");
+       o.usbc == 1 && o.dp_mask == 0xc, "real ROM, sense 0x5: port 2 (PHY C)");
     ok(r7 == RB_PORTPICK_E_MANY_SINKS, "real ROM, two sinks: refused");
 }
 

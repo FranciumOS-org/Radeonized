@@ -13,8 +13,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vfct  # noqa: E402
 
-# tools/efi.sh vbios, 2026-10-05 (docs/SPEC-A-START.md, B0 result)
-EXPECTED_SHA256 = "27ed5802eb119409e9711bd7e3a8383c9c5725389960c6eebc154737fd8203d9"
+# WUJIE 14: VFCT image (1002:1681), 2026-12-30, from
+# wujie14_mode/inputs/SysReport/ACPI (44544 bytes, tools/vfct.py checksum ok).
+# Replaces the 2026-10-05 FA507NU-era pin 27ed5802... (not this board's VBIOS:
+# the WUJIE ROM lists HDMI on PHY B and DP on PHY C/D only, dp_mask 0xc).
+EXPECTED_SHA256 = "d8391903aec6dc3e21284143cf4a1a870b25bf2bea98dcbbc92ff768cf227c39"
 
 
 def main():
