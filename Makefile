@@ -117,7 +117,7 @@ LINUX_REF := $(firstword $(wildcard third_party/linux-ref) $(wildcard docs/linux
 # tools/fetch_amd_fw.sh, never committed - see third_party/LICENSE.amdgpu.
 AMD_FW := third_party/amd-fw
 
-HOSTTEST_SRCS := tools/hosttest/hosttest.c tools/hosttest/hardening_ec_test.c tools/hosttest/drr_test.c tools/hosttest/fbmode_test.c tools/hosttest/hidpi_test.c tools/hosttest/vblsrc_test.c tools/hosttest/ddc_test.c tools/hosttest/panel_test.c tools/hosttest/timing_test.c tools/hosttest/b3_test.c tools/hosttest/dcn_addr_test.c tools/hosttest/smu13_test.c tools/hosttest/agdc_test.c tools/hosttest/otg_test.c tools/hosttest/hubp_test.c tools/hosttest/hpd_test.c tools/hosttest/pg_test.c tools/hosttest/dig_test.c tools/hosttest/enc_test.c tools/hosttest/digbe_test.c tools/hosttest/dpaltq_test.c tools/hosttest/aux_test.c tools/hosttest/dpcd_test.c tools/hosttest/dpalt_test.c tools/hosttest/dio_test.c tools/hosttest/dpcspipe_test.c tools/hosttest/strenc_test.c tools/hosttest/strprog_test.c tools/hosttest/phy_test.c tools/hosttest/phyfsm_test.c tools/hosttest/fbstubs_test.c tools/hosttest/csvstages_test.c tools/hosttest/clfilter_test.c tools/hosttest/dmubscr_test.c tools/hosttest/dcio_test.c tools/hosttest/backlight_test.c tools/hosttest/defaults_test.c tools/hosttest/dmub_test.c tools/hosttest/osver_test.c tools/hosttest/retire_test.c tools/hosttest/gpuname_test.c tools/hosttest/dpdto_test.c tools/hosttest/dptx_test.c tools/hosttest/otgprog_test.c tools/hosttest/fwhdr_test.c tools/hosttest/atombios_test.c tools/hosttest/vfct_test.c tools/hosttest/dalring_test.c tools/hosttest/smufast_test.c tools/hosttest/nowait_test.c tools/hosttest/dalregress_test.c tools/hosttest/pcicfg_test.c tools/hosttest/vhs_test.c tools/hosttest/dalphy_test.c tools/hosttest/dalwrite_test.c tools/hosttest/dalbind_test.c tools/hosttest/dmubwin_test.c tools/hosttest/dmubwsub_test.c tools/hosttest/dmubfilter_test.c tools/hosttest/dig2_test.c tools/hosttest/pipe_test.c tools/hosttest/aux2rec_test.c tools/hosttest/trainlog_test.c tools/hosttest/digen_test.c tools/hosttest/digfe_test.c tools/hosttest/tps3_test.c tools/hosttest/physnap_test.c tools/hosttest/pend_test.c tools/hosttest/dallink_test.c tools/hosttest/dplinkset_test.c tools/hosttest/dlpref_test.c tools/hosttest/dmubopt_test.c tools/hosttest/modelog_test.c tools/hosttest/modeallow_test.c tools/hosttest/npz_test.c tools/hosttest/pipesnap_test.c tools/hosttest/dprefclk_test.c tools/hosttest/fields_test.c tools/hosttest/poke_test.c tools/hosttest/novsc_test.c tools/hosttest/dalpg_test.c tools/hosttest/vramdump_test.c tools/hosttest/flipraw_test.c tools/hosttest/surfinfo_test.c tools/hosttest/linear_test.c tools/hosttest/proccache_test.c tools/hosttest/cursor_test.c tools/hosttest/h1addr_test.c tools/hosttest/wrangler_test.c tools/hosttest/agdcext_test.c tools/hosttest/pipelog_test.c tools/hosttest/txlog_test.c tools/hosttest/fbadopt_test.c tools/hosttest/dalsolo_test.c tools/hosttest/pipe1_test.c tools/hosttest/sws_test.c tools/hosttest/surfrec_test.c tools/hosttest/surfres_test.c tools/hosttest/extflip_test.c tools/hosttest/follow_test.c tools/hosttest/dpstream_test.c tools/hosttest/authz_test.c tools/hosttest/fbsleep_test.c tools/hosttest/board_test.c tools/hosttest/boardid_test.c tools/hosttest/blhist_test.c tools/hosttest/rangelog_test.c tools/hosttest/layers_test.c tools/hosttest/pipetry_test.c tools/hosttest/portpick_test.c
+HOSTTEST_SRCS := tools/hosttest/hosttest.c tools/hosttest/hardening_ec_test.c tools/hosttest/drr_test.c tools/hosttest/fbmode_test.c tools/hosttest/hidpi_test.c tools/hosttest/vblsrc_test.c tools/hosttest/ddc_test.c tools/hosttest/panel_test.c tools/hosttest/timing_test.c tools/hosttest/b3_test.c tools/hosttest/dcn_addr_test.c tools/hosttest/smu13_test.c tools/hosttest/agdc_test.c tools/hosttest/otg_test.c tools/hosttest/hubp_test.c tools/hosttest/hpd_test.c tools/hosttest/pg_test.c tools/hosttest/dig_test.c tools/hosttest/enc_test.c tools/hosttest/digbe_test.c tools/hosttest/dpaltq_test.c tools/hosttest/aux_test.c tools/hosttest/dpcd_test.c tools/hosttest/dpalt_test.c tools/hosttest/dio_test.c tools/hosttest/dpcspipe_test.c tools/hosttest/strenc_test.c tools/hosttest/strprog_test.c tools/hosttest/phy_test.c tools/hosttest/phyfsm_test.c tools/hosttest/fbstubs_test.c tools/hosttest/csvstages_test.c tools/hosttest/clfilter_test.c tools/hosttest/dmubscr_test.c tools/hosttest/dcio_test.c tools/hosttest/backlight_test.c tools/hosttest/defaults_test.c tools/hosttest/dmub_test.c tools/hosttest/osver_test.c tools/hosttest/retire_test.c tools/hosttest/gpuname_test.c tools/hosttest/dpdto_test.c tools/hosttest/dptx_test.c tools/hosttest/otgprog_test.c tools/hosttest/fwhdr_test.c tools/hosttest/vcn_fw_test.c tools/hosttest/atombios_test.c tools/hosttest/vfct_test.c tools/hosttest/dalring_test.c tools/hosttest/smufast_test.c tools/hosttest/nowait_test.c tools/hosttest/dalregress_test.c tools/hosttest/pcicfg_test.c tools/hosttest/vhs_test.c tools/hosttest/dalphy_test.c tools/hosttest/dalwrite_test.c tools/hosttest/dalbind_test.c tools/hosttest/dmubwin_test.c tools/hosttest/dmubwsub_test.c tools/hosttest/dmubfilter_test.c tools/hosttest/dig2_test.c tools/hosttest/pipe_test.c tools/hosttest/aux2rec_test.c tools/hosttest/trainlog_test.c tools/hosttest/digen_test.c tools/hosttest/digfe_test.c tools/hosttest/tps3_test.c tools/hosttest/physnap_test.c tools/hosttest/pend_test.c tools/hosttest/dallink_test.c tools/hosttest/dplinkset_test.c tools/hosttest/dlpref_test.c tools/hosttest/dmubopt_test.c tools/hosttest/modelog_test.c tools/hosttest/modeallow_test.c tools/hosttest/npz_test.c tools/hosttest/pipesnap_test.c tools/hosttest/dprefclk_test.c tools/hosttest/fields_test.c tools/hosttest/poke_test.c tools/hosttest/novsc_test.c tools/hosttest/dalpg_test.c tools/hosttest/vramdump_test.c tools/hosttest/flipraw_test.c tools/hosttest/surfinfo_test.c tools/hosttest/linear_test.c tools/hosttest/proccache_test.c tools/hosttest/cursor_test.c tools/hosttest/h1addr_test.c tools/hosttest/wrangler_test.c tools/hosttest/agdcext_test.c tools/hosttest/pipelog_test.c tools/hosttest/txlog_test.c tools/hosttest/fbadopt_test.c tools/hosttest/dalsolo_test.c tools/hosttest/pipe1_test.c tools/hosttest/sws_test.c tools/hosttest/surfrec_test.c tools/hosttest/surfres_test.c tools/hosttest/extflip_test.c tools/hosttest/follow_test.c tools/hosttest/dpstream_test.c tools/hosttest/authz_test.c tools/hosttest/fbsleep_test.c tools/hosttest/board_test.c tools/hosttest/boardid_test.c tools/hosttest/blhist_test.c tools/hosttest/rangelog_test.c tools/hosttest/layers_test.c tools/hosttest/pipetry_test.c tools/hosttest/portpick_test.c
 
 hosttest: $(COMMON_SRCS) $(COMMON_HDRS) $(HOSTTEST_SRCS) $(BUILD_DIR)/kext/rb_smu13.o tools/hosttest/agdc_lookup_test.cpp src/plugin/rbgpu_agdc_lookup.hpp tools/hosttest/otg_kernel_test.cpp tools/hosttest/otg_kernel_shim.hpp src/plugin/rbgpu_agdc_otg.cpp
 hosttest: tools/hosttest/fb_vbl_test.cpp tools/hosttest/fb_vbl_shim.hpp src/fbkext/RBAMDFramebufferVBL.cpp
@@ -501,11 +501,18 @@ PLUGIN_DMCUB_DEP := $(DMCUB_FW_BIN)
 else
 PLUGIN_FW_DEFS += -DRB_FW_DMCUB=0
 endif
+# vcn-p1: the VCN 3.1 PSP image is generated at build time from the upstream
+# container into a C array under build/.  A missing file is NOT a build error:
+# the generator writes an empty stub and the plugin refuses the injection with
+# a logged code.  Never commit the binary or the generated file.
+VCN_FW_BIN  := $(AMD_FW)/yellow_carp_vcn.bin
+VCN_FW_DATA := $(BUILD_DIR)/plugin/gen/rb_vcn_fw_data.c
 PLUGIN_DEFS := -DPRODUCT_NAME=RembrandtGPU -DMODULE_VERSION=$(PLUGIN_VER) -DPLUGIN_VERSION='"$(PLUGIN_VER)"' $(PLUGIN_FW_DEFS)
 PLUGIN_OBJS := $(BUILD_DIR)/plugin/kern_start.o $(BUILD_DIR)/plugin/RembrandtGPUPeer.o \
                $(BUILD_DIR)/plugin/rbgpu_agdc.o $(BUILD_DIR)/plugin/rbgpu_agdc_otg.o \
                $(BUILD_DIR)/plugin/plugin_start.o $(BUILD_DIR)/plugin/kmod_info.o \
                $(BUILD_DIR)/plugin/rb_smu13.o $(BUILD_DIR)/plugin/rb_discovery.o \
+               $(BUILD_DIR)/plugin/rb_vcn_fw_data.o \
                $(PLUGIN_FW_OBJS)
 VBIOS_ROM   := firmware/680m-vbios.rom
 VBIOS_HDR   := $(BUILD_DIR)/plugin/gen/vbios_data.h
@@ -517,6 +524,18 @@ $(BUILD_DIR)/plugin/%.o: $(PLUGIN_SRC)/%.cpp
 	@mkdir -p $(dir $@)
 	@echo "  CXX  plugin/$*.cpp"
 	@$(CXX) $(PLUGIN_CXXFLAGS) -Werror -c $< -o $@
+
+# vcn-p1: always regenerate so a file appearing/vanishing between builds is
+# picked up; the generator never fails the build.
+.PHONY: FORCE
+$(VCN_FW_DATA): tools/vcn_fw_gen.py FORCE
+	@mkdir -p $(dir $@)
+	@python3 tools/vcn_fw_gen.py "$(VCN_FW_BIN)" "$@" $(if $(filter 1,$(NOFW)),--nofw,)
+
+$(BUILD_DIR)/plugin/rb_vcn_fw_data.o: $(VCN_FW_DATA)
+	@mkdir -p $(dir $@)
+	@echo "  CC   plugin/rb_vcn_fw_data.c (generated)"
+	@$(CC) $(KEXT_CFLAGS) -c $< -o $@
 
 # 3fxe: the firmware blobs. .incbin looks on the assembler include path, which
 # is why the directory is passed with -I rather than pasted into the source.

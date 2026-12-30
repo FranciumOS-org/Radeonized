@@ -32,6 +32,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dcn_deny.h"
 #include "rb_dcn_addr.h"
 #include "rb_fwhdr.h"   /* 3fxe: slice the embedded AMD firmware containers */
+#include "rb_vcn_fw.h"  /* vcn-p1: slice/validate yellow_carp_vcn.bin */
 #include "rb_dmubfw.h"  /* 3bnd-h: -rbgpudmubfw, the id-35 DMCUB swap decision */
 #include "rb_atombios.h" /* 3vb-c: is this buffer an ATOM VBIOS?            */
 #include "rb_vfct.h"     /* 3vb-c: find our image inside the ACPI VFCT     */
@@ -20695,6 +20696,111 @@ void rbgpu_autoload_flush_2jc(void) {
 static void rbgpu_route_autoload_2jc(KernelPatcher &patcher, size_t id,
                                      mach_vm_address_t address, size_t size);
 
+/* vcn-p1: -rbgpuvcnfw.  Opt-in, default off.  When set, an
+ * AMDFirmwareDirectory::getFirmware hook returns an AMDFirmware built from the
+ * embedded yellow_carp_vcn.bin PSP image for the one name this chip's VCN 3.1
+ * path asks for.  Nothing is written to hardware; the firmware is only handed
+ * to Apple's own loader through its existing createFirmware()/directory API.
+ *
+ * AMDFirmwareDirectory::getFirmware (HWLibs, 25G429):
+ *     rdi = directory, esi = _AMD_DEVICE_TYPE (u32), rdx = name
+ *     returns AMDFirmware * (rax) or NULL.  Types > 8 are refused before the
+ *     array walk (c31cabe: cmpl $8,%esi / jg), so putFirmware(9) cannot work.
+ * AMDFirmware::createFirmware(data, size, header_size, name) allocates 0x20
+ * bytes and stores name@+0, size@+8, header_size@+0xc, data@+0x10, +0x18=0;
+ * createFirmware is the 4-argument variant (c31cba0).
+ * AmdTtlServices::getFirmware(name, info) calls the directory and then copies
+ * fw->data (size fw->size) into info->buf, returning 1; its failure message
+ * is the "Firmware %s not found in directory" line. */
+extern "C" {
+extern const unsigned char rb_vcn_fw_image[];
+extern const unsigned int  rb_vcn_fw_image_len;
+}
+
+typedef void *(*fwdir_get_firmware_t)(void *dir, uint32_t type, const char *name);
+typedef void *(*amdfirmware_create_t)(unsigned char *data, uint32_t size,
+                                      uint32_t header_size, const char *name);
+
+static fwdir_get_firmware_t orig_fwdir_get_firmware = nullptr;
+static amdfirmware_create_t g_vcnfw_create = nullptr;
+static void *g_vcnfw_obj = nullptr;
+static int   g_vcnfw_on = -1;
+
+static bool rbgpu_vcnfw_armed(void) {
+    if (g_vcnfw_on < 0) {
+        g_vcnfw_on = (rbgpu_arg("-rbgpuvcnfw") && !rbgpu_stock()) ? 1 : 0;
+        rbgpu_diag_set_num("vcnfw_on", static_cast<uint32_t>(g_vcnfw_on));
+        rbgpu_diag_set_num("vcnfw_refusal", RB_VCN_FW_OK);
+        rbgpu_diag_set_num("vcnfw_size", rb_vcn_fw_image_len);
+        rbgpu_diag_set_num("vcnfw_hits", 0);
+        rbgpu_diag_set_num("vcnfw_hooked", 0);
+        rbgpu_diag_set_num("vcnfw_obj", 0);
+        rbgpu_log("vcnfw: -rbgpuvcnfw %s (embedded image %u bytes)",
+                  g_vcnfw_on ? "ARMED" : "off", rb_vcn_fw_image_len);
+    }
+    return g_vcnfw_on == 1;
+}
+
+static void *hooked_fwdir_get_firmware(void *dir, uint32_t type, const char *name) {
+    if (name && strcmp(name, "ativvaxy_vcn3_1.dat") == 0) {
+        if (!g_vcnfw_obj && g_vcnfw_create && rb_vcn_fw_image_len > 0) {
+            g_vcnfw_obj = g_vcnfw_create(
+                const_cast<unsigned char *>(rb_vcn_fw_image),
+                rb_vcn_fw_image_len, 0x300u, "ativvaxy_vcn3_1.dat");
+            rbgpu_diag_set_num("vcnfw_obj",
+                               static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_vcnfw_obj)));
+        }
+        if (g_vcnfw_obj) {
+            rbgpu_diag_inc("vcnfw_hits");
+            rbgpu_log("vcnfw: directory getFirmware(type=%u, name=%s) -> our AMDFirmware %p (%u bytes)",
+                      type, name, g_vcnfw_obj, rb_vcn_fw_image_len);
+            return g_vcnfw_obj;
+        }
+    }
+    return orig_fwdir_get_firmware ? orig_fwdir_get_firmware(dir, type, name) : nullptr;
+}
+
+static void rbgpu_route_vcnfw(KernelPatcher &patcher, size_t id,
+                              mach_vm_address_t address, size_t size) {
+    if (!rbgpu_vcnfw_armed()) {
+        return;
+    }
+    if (rb_vcn_fw_image_len == 0) {
+        rbgpu_diag_set_num("vcnfw_refusal", RB_VCN_FW_E_NO_IMAGE);
+        rbgpu_log("vcnfw: REFUSED %d - build carries no yellow_carp_vcn.bin image "
+                  "(empty stub); injection not installed",
+                  RB_VCN_FW_E_NO_IMAGE);
+        return;
+    }
+    int rc = rb_vcn_fw_image_check(rb_vcn_fw_image, rb_vcn_fw_image_len);
+    if (rc != RB_VCN_FW_OK) {
+        rbgpu_diag_set_num("vcnfw_refusal", static_cast<uint32_t>(rc));
+        rbgpu_log("vcnfw: REFUSED %d - embedded image failed validation (%u bytes)",
+                  rc, rb_vcn_fw_image_len);
+        return;
+    }
+    g_vcnfw_create = reinterpret_cast<amdfirmware_create_t>(
+        patcher.solveSymbol(id, "__ZN11AMDFirmware14createFirmwareEPhjjPKc"));
+    if (!g_vcnfw_create) {
+        rbgpu_diag_set_num("vcnfw_refusal", RB_VCN_FW_E_NO_CREATE);
+        rbgpu_log("vcnfw: REFUSED %d - AMDFirmware::createFirmware unresolved",
+                  RB_VCN_FW_E_NO_CREATE);
+        return;
+    }
+    KernelPatcher::RouteRequest req(
+        "__ZN20AMDFirmwareDirectory11getFirmwareE16_AMD_DEVICE_TYPEPKc",
+        hooked_fwdir_get_firmware, orig_fwdir_get_firmware);
+    if (!patcher.routeMultiple(id, &req, 1, address, size)) {
+        rbgpu_diag_set_num("vcnfw_refusal", RB_VCN_FW_E_ROUTE);
+        rbgpu_log("vcnfw: REFUSED %d - RouteRequest for AMDFirmwareDirectory::getFirmware failed",
+                  RB_VCN_FW_E_ROUTE);
+        return;
+    }
+    rbgpu_diag_set_num("vcnfw_hooked", 1);
+    rbgpu_log("vcnfw: AMDFirmwareDirectory::getFirmware hooked; image %u bytes "
+              "($PS1/AMD@ verified)", rb_vcn_fw_image_len);
+}
+
 /* 3fx: the ordering signal. Set at the END of processHWLibs, so the peer can
  * publish RBGPULoad knowing our HWLibs patches have actually applied rather
  * than hoping they land first. Boots 536 and 539 both had the accelerator
@@ -20724,6 +20830,7 @@ void RGPU::processHWLibs(KernelPatcher &patcher, size_t id, mach_vm_address_t ad
     patchSdmaAutoloadCheck(patcher, id);
 
     routeTTL(patcher, id, address, size);
+    rbgpu_route_vcnfw(patcher, id, address, size);
     routePSPBasics(patcher, id, address, size);
     routePSPRingTmr(patcher, id, address, size);
     routeGC(patcher, id, address, size);

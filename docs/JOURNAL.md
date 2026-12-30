@@ -81361,3 +81361,77 @@ Linux VCN3 path: `vcn_v3_0_early_init`/`sw_init`/`start`/`hw_init`,
 yellow_carp_{toc,ta}.bin. No hardware write, no boot; evidence in
 `build/re/` only (kc extracts, hwlibs.dis, build/re/linux-ref). `make
 hosttest` baseline re-run: all passed.
+
+---
+
+## vcn-p1 — VCN 3.1 firmware preparation and opt-in injection (vcn-p1)
+
+**Scope.** Phase 1 of route A: fetch `amdgpu/yellow_carp_vcn.bin`, slice its
+PSP image, confirm the Apple firmware bridge statically, and add an opt-in,
+default-off firmware injection. No 2cc change, no hardware register write, no
+boot/install by the subagent. Branch `wujie14-680m`; baseline `e344900`.
+
+**Firmware.** linux-firmware commit
+`9a2a3333228a853a6e1f0fbb4ce0176335c337df` (git.kernel.org), file
+`amdgpu/yellow_carp_vcn.bin`: 575056 B, sha256
+`31176d1a359aad08d462895eb02184b5d36c8d7570afc380ec889a9c7ffe8cb4`.
+Common header (little endian): size 0x8c650, header 0x20, v1.0, ip 3.0,
+ucode_version 0x04121022, ucode_size 0x8c550, ucode_offset 0x100,
+crc32 0xcc11e9fe. Sliced image at 0x100, 574800 B; sha256
+`6a80ac3fa3fa7cbf594519e6c77ba79d1666ac15b547222fabb4ebfd82b9ad41`;
+first 16 B `f7226320fad75045f1c80129286fa0b5`; `$PS1` at +0x10; `AMD@`
+at +0xa0. Saved locally at `third_party/amd-fw/yellow_carp_vcn.bin`
+(gitignored, not committed); LICENSE.amdgpu already present. webfetch of
+the cgit log was blocked by Anubis; the file was read from a shallow clone
+of the same repository at the pinned commit.
+
+**Static bridge on 25G429** (`build/re/hwlibs.dis`):
+`AMDFirmwareDirectory::getFirmware` 0xc31cab0 (rdi dir, esi type u32,
+rdx name; type > 8 refused at c31cabe; returns AMDFirmware* in rax).
+`AMDFirmwareDirectory::putFirmware` 0xc31cb40 also refuses type > 8 at
+c31cb44, so the Phase 0 `putFirmware(9, fw)` alternative is impossible.
+`AMDFirmware::createFirmware` 0xc31cba0 allocates 0x20 B and stores
+name@+0, size@+8, header_size@+0xc, data@+0x10, +0x18=0; 5-arg overload
+0xc31cbf0 sets +0x18 from r9. `AmdTtlServices::getFirmware` 0xc31efb0
+(rdi this, rsi name, rdx _TtlFwInfo*; calls the directory at c31eff3;
+copies fw->data/+size into info on success and returns bool 1 at
+c31f185; failure logs "Firmware %s not found in directory, for deviceId
+0x%08x" at c31f0fe and returns 0). `cosReadFirmware` 0xc320440 returns
+0 on success, 1 when getFirmware fails ("Unable to get firmware %s" at
+c3204f8), 2 on NULL args. Chosen hook: `AMDFirmwareDirectory::getFirmware`
+symbol `__ZN20AMDFirmwareDirectory11getFirmwareE16_AMD_DEVICE_TYPEPKc`,
+first bytes push/mov/push (no branch), match by name for any type.
+
+**Implementation.** New pure header `src/common/rb_vcn_fw.h` parses the
+container (bounds/overflow/zero/header checks) and validates `$PS1`/`AMD@`
+on the slice; refusal codes 1..13. `tools/vcn_fw_gen.py` generates the C
+array `build/plugin/gen/rb_vcn_fw_data.c` at build time from the local
+firmware; missing/unusable file produces an empty stub with exit 0.
+`src/plugin/kern_start.cpp` adds opt-in token `-rbgpuvcnfw` (not in
+`rb_defaults.h`, default off, `-rbgpustock` disables), installs the
+getFirmware hook only when armed, solves `AMDFirmware::createFirmware` and
+passes the 574800-byte image with header_size 0x300 as
+`ativvaxy_vcn3_1.dat`. Diagnostics: `vcnfw_on`, `vcnfw_refusal`,
+`vcnfw_size`, `vcnfw_hits`, `vcnfw_hooked`, `vcnfw_obj`; refusals 11
+(no image), 12 (no createFirmware), 13 (route) plus parser codes, logged;
+never panics. Token manual scan: no prefix collision with 211 existing
+`-rbgpu*` tokens.
+
+**Build/static checks.** `make hosttest` all passed (21 new vcn_fw
+cases, including real file off 0x100/size 0x8c550). Four break-it runs
+(offset-in-header, header-size floor, `$PS1`, `AMD@`) each produced a
+real `FAIL vcn_fw:` and passed after restore; `error:` checked. Plugin
+build: `make plugin RELEASE=1` succeeded, UUID
+`42C19BE3-2827-37BC-AA86-7B385B50C1F5`, binary sha256
+`87ca9e41cddd57f1117c0cff212371b1423638f84e21e03175851f01720adf12`.
+`kmutil libraries` 0 lines from SystemKernelExtensions.kc;
+`grep -c IOGraphicsFamily src/plugin/Info.plist` = 0. Build without
+yellow_carp_vcn.bin also succeeded with the empty stub (`len=0`); then
+the real image was restored and regenerated. Note: default dev
+`make plugin` in this worktree fails at the pre-existing missing
+`firmware/680m-vbios.rom`; unrelated to this change.
+
+**Not verified here.** PSP acceptance of the Linux-signed image and real
+engine start are user-hardware steps only; report has boot-arg add/remove,
+log/ioreg commands and rollback. 2cc stub and `-rbgpuhevc` remain
+untouched by design.

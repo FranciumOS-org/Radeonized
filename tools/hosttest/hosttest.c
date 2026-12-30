@@ -38,6 +38,7 @@ int dpdto_tests(const struct rb_disc *real);
 int dptx_tests(void);
 int otgprog_tests(void);
 int fwhdr_tests(void);
+int vcn_fw_tests(void);
 int atombios_tests(void);
 int hardening_ec_tests(void);   /* 3bnd-ec */
 int vfct_tests(void);
@@ -964,6 +965,7 @@ int main(int argc, char **argv)
     failures += dptx_tests();
     failures += otgprog_tests();
     failures += fwhdr_tests();
+    failures += vcn_fw_tests();
     failures += atombios_tests();
     failures += hardening_ec_tests();   /* 3bnd-ec */
     failures += vfct_tests();
