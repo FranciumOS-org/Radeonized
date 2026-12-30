@@ -39,7 +39,10 @@
   `AMDFirmwareDirectory::getFirmware` 注入 `ativvaxy_vcn3_1.dat`；构建 UUID
   `42C19BE3-2827-37BC-AA86-7B385B50C1F5`（release 树）。**静态/构建已验收，
   实机待验证**：见 `docs/local/vcn-p1-acceptance.md` §5（用户步骤）。
-  注意：本工作区缺 `firmware/680m-vbios.rom`，dev 构建需先恢复该文件。
+  `firmware/680m-vbios.rom` 已恢复（用户提供的 VFCT 镜像，sha256 `d8391903…`；
+  与旧 pin `27ed5802…` 不同，已按本机 VBIOS 更新 `tools/vbios_header.py` 与
+  `portpick_test.c` 实 ROM 期望，提交 `ee32367`）。dev 插件重建 UUID
+  `183780D7-C950-3033-A571-6AF07B7FFCD6`（`build/out/RembrandtGPU.kext`）。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
