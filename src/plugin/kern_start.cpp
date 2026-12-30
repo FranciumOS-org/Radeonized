@@ -12367,6 +12367,7 @@ static void rbgpu_vcnstat_sample(void)
 {
     struct rb_vcn_stat_raw raw;
     uint32_t dw_max = 0;
+    uint32_t ctl_dw = 0, b0_status_dw = 0, b0_power_dw = 0;
     if (g_vcnstat_on != 1)
         return;
     if (!rbgpu_hwlibs_patched()) {
@@ -12378,7 +12379,10 @@ static void rbgpu_vcnstat_sample(void)
         rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_E_NO_HW));
         return;
     }
-    if (rb_vcn_stat_dw(RB_VCN_STAT_REG_MAX, &dw_max) != 0) {
+    if (rb_vcn_stat_dw(RB_VCN_STAT_REG_MAX, &dw_max) != 0 ||
+        rb_vcn_stat_ctl_gbaddr_dw(&ctl_dw) != 0 ||
+        rb_vcn_stat_b0_dw(RB_VCN_STAT_REG_STATUS, &b0_status_dw) != 0 ||
+        rb_vcn_stat_b0_dw(RB_VCN_STAT_REG_POWER, &b0_power_dw) != 0) {
         rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_E_WINDOW));
         return;
     }
@@ -12395,8 +12399,11 @@ static void rbgpu_vcnstat_sample(void)
     raw.mastint_en  = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_MASTINT_EN) * 4u);
     raw.soft_reset  = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_SOFT_RESET) * 4u);
     raw.addr_config = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_GFX10_CFG) * 4u);
+    const uint32_t ctl_gbaddr = g_hw.rreg(g_hw.ctx, ctl_dw * 4u);
+    const uint32_t b0_status = g_hw.rreg(g_hw.ctx, b0_status_dw * 4u);
+    const uint32_t b0_power = g_hw.rreg(g_hw.ctx, b0_power_dw * 4u);
 
-    const uint32_t verdict = rb_vcn_stat_verdict(&raw);
+    const uint32_t verdict = rb_vcn_stat_verdict_ctl(&raw, ctl_gbaddr);
     g_vcnstat_samples++;
     rbgpu_diag_set_num("vcnst_samples", g_vcnstat_samples);
     rbgpu_diag_set_num("vcnst_status", raw.status);
@@ -12405,11 +12412,16 @@ static void rbgpu_vcnstat_sample(void)
     rbgpu_diag_set_num("vcnst_mastint", raw.mastint_en);
     rbgpu_diag_set_num("vcnst_softrst", raw.soft_reset);
     rbgpu_diag_set_num("vcnst_addrconfig", raw.addr_config);
+    rbgpu_diag_set_num("vcnst_ctl_gbaddr", ctl_gbaddr);
+    rbgpu_diag_set_num("vcnst_b0_status", b0_status);
+    rbgpu_diag_set_num("vcnst_b0_power", b0_power);
     rbgpu_diag_set_num("vcnst_verdict", verdict);
     rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_OK));
     if (g_vcnstat_first || raw.status != g_vcnstat_last_status) {
-        rbgpu_log("vcnst: status=0x%08x power=0x%08x vcpu_cntl=0x%08x verdict=%u sample=%u",
-                  raw.status, raw.power, raw.vcpu_cntl, verdict, g_vcnstat_samples);
+        rbgpu_log("vcnst: status=0x%08x power=0x%08x vcpu_cntl=0x%08x ctl_gbaddr=0x%08x "
+                  "b0_status=0x%08x b0_power=0x%08x verdict=%u sample=%u",
+                  raw.status, raw.power, raw.vcpu_cntl, ctl_gbaddr,
+                  b0_status, b0_power, verdict, g_vcnstat_samples);
         g_vcnstat_first = 0;
         g_vcnstat_last_status = raw.status;
     }

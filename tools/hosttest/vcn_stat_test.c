@@ -35,6 +35,45 @@ int vcn_stat_tests(void)
     CHECK(rb_vcn_stat_dw(RB_VCN_STAT_REG_STATUS, NULL) == -1,
           "null output refused");
 
+    /* vcn-p1f: same-sample positive control and VCN base[0] comparison. */
+    CHECK(RB_VCN_STAT_BASE0_DW == 0x7800 && RB_VCN_STAT_CTL_GC_SEG0_DW == 0x1260 &&
+          RB_VCN_STAT_CTL_GB_ADDR_CONFIG == 0x13de &&
+          RB_VCN_STAT_CTL_GBADDR_DW == 0x263e &&
+          RB_VCN_STAT_CTL_GBADDR_EXPECTED == 0x242,
+          "GC GB_ADDR_CONFIG control is seg0 0x1260 + dword 0x13de");
+    uint32_t ctl_dw = 0;
+    CHECK(rb_vcn_stat_ctl_gbaddr_dw(&ctl_dw) == 0 && ctl_dw == 0x263e,
+          "positive control resolves to dword 0x263e");
+    CHECK(rb_vcn_stat_ctl_gbaddr_dw(NULL) == -1,
+          "null positive control output refused");
+    CHECK(rb_vcn_stat_b0_dw(RB_VCN_STAT_REG_STATUS, &dw) == 0 && dw == 0x7880,
+          "base[0] UVD_STATUS resolves to dword 0x7880");
+    CHECK(rb_vcn_stat_b0_dw(RB_VCN_STAT_REG_POWER, &dw) == 0 && dw == 0x7804,
+          "base[0] UVD_POWER_STATUS resolves to dword 0x7804");
+    CHECK(rb_vcn_stat_b0_dw(RB_VCN_STAT_REG_STATUS, NULL) == -1,
+          "null base[0] output refused");
+
+    struct rb_vcn_stat_raw ctl_raw;
+    memset(&ctl_raw, 0, sizeof(ctl_raw));
+    ctl_raw.status = 0xffffffffu;
+    ctl_raw.power = 0xffffffffu;
+    CHECK(rb_vcn_stat_ctl_alive(0x242u) == 1 && rb_vcn_stat_ctl_alive(0xffffffffu) == 0,
+          "control alive unless all ones");
+    CHECK(rb_vcn_stat_verdict_ctl(&ctl_raw, 0xffffffffu) == RB_VCN_STAT_V_CTL_DEAD,
+          "all-ones positive control is CTL_DEAD, not UNREADABLE");
+    CHECK(rb_vcn_stat_verdict_ctl(&ctl_raw, 0x242u) == RB_VCN_STAT_V_UNREADABLE,
+          "live control keeps the VCN UNREADABLE verdict");
+    ctl_raw.status = RB_VCN_STATUS_IDLE;
+    ctl_raw.power = RB_VCN_POWER_TILES_OFF;
+    CHECK(rb_vcn_stat_verdict_ctl(&ctl_raw, 0x242u) == RB_VCN_STAT_V_VCPU_IDLE,
+          "live control keeps the VCPU_IDLE verdict");
+    CHECK(rb_vcn_stat_verdict_ctl(&ctl_raw, 0x0u) == RB_VCN_STAT_V_VCPU_IDLE,
+          "non-all-ones control is alive");
+    CHECK(rb_vcn_stat_verdict_ctl(NULL, 0xffffffffu) == RB_VCN_STAT_V_CTL_DEAD,
+          "dead control wins even with null raw");
+    CHECK(rb_vcn_stat_verdict_ctl(NULL, 0x242u) == RB_VCN_STAT_V_NONE,
+          "live control with null raw is NONE");
+
     struct rb_vcn_stat_raw raw;
     memset(&raw, 0, sizeof(raw));
     raw.status = RB_VCN_STATUS_IDLE;

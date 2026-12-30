@@ -734,7 +734,7 @@ static void test_real_table(const char *path, const uint8_t *bin, uint32_t len)
     CHECK(ip && ip->major == 13 && ip->minor == 0 && ip->revision == 3 && ip->base[0] == 0x16000);
     ip = rb_disc_find(&d, RB_HWID_VCN, 0);
     CHECK(ip && ip->major == 3 && ip->minor == 1 && ip->revision == 1 &&
-          ip->nbase >= 2 && ip->base[1] == 0x7e00);
+          ip->nbase >= 2 && ip->base[0] == 0x7800 && ip->base[1] == 0x7e00);
     uint32_t vcn_status_dw = 0;
     CHECK(rb_disc_reg(&d, RB_HWID_VCN, 0, RB_VCN_STAT_BASE_IDX,
                       RB_VCN_STAT_REG_STATUS, &vcn_status_dw) == 0 &&

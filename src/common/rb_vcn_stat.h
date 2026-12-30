@@ -48,7 +48,16 @@
 #define RB_VCN_STAT_HWID        12u
 #define RB_VCN_STAT_INST        0u
 #define RB_VCN_STAT_BASE_IDX    1u
+#define RB_VCN_STAT_BASE0_DW    0x7800u   /* discovery base[0], base[1] comparison */
 #define RB_VCN_STAT_BASE1_DW    0x7e00u   /* discovery base[1] */
+
+/* Same-sample positive control: GC seg0 (proven four ways, 2dl; GC reads in
+ * kern_start.cpp are (0x1260 + off) * 4) plus GB_ADDR_CONFIG dword 0x13de,
+ * BASE_IDX 0 (gc_10_3_0_offset.h; 2ky read 0x242 here). */
+#define RB_VCN_STAT_CTL_GC_SEG0_DW      0x1260u
+#define RB_VCN_STAT_CTL_GB_ADDR_CONFIG  0x13deu
+#define RB_VCN_STAT_CTL_GBADDR_DW       (RB_VCN_STAT_CTL_GC_SEG0_DW + RB_VCN_STAT_CTL_GB_ADDR_CONFIG)
+#define RB_VCN_STAT_CTL_GBADDR_EXPECTED 0x242u
 
 #define RB_VCN_STAT_REG_POWER       0x0004u
 #define RB_VCN_STAT_REG_GFX10_CFG   0x004au
@@ -105,6 +114,7 @@
 #define RB_VCN_STAT_V_BUSY       3u  /* UVD_STATUS__UVD_BUSY set */
 #define RB_VCN_STAT_V_VCPU_IDLE  4u  /* (status & 7) == UVD_STATUS__IDLE */
 #define RB_VCN_STAT_V_OTHER      5u  /* some other value */
+#define RB_VCN_STAT_V_CTL_DEAD   6u  /* positive control all ones: VCN read meaningless */
 
 struct rb_vcn_stat_raw {
     uint32_t status;
@@ -151,6 +161,29 @@ static inline int rb_vcn_stat_dw(uint32_t reg, uint32_t *out_dw)
     return 0;
 }
 
+static inline int rb_vcn_stat_b0_dw(uint32_t reg, uint32_t *out_dw)
+{
+    if (!out_dw)
+        return -1;
+    if (reg > 0xffffffffu - RB_VCN_STAT_BASE0_DW)
+        return -1;
+    *out_dw = RB_VCN_STAT_BASE0_DW + reg;
+    return 0;
+}
+
+static inline int rb_vcn_stat_ctl_gbaddr_dw(uint32_t *out_dw)
+{
+    if (!out_dw)
+        return -1;
+    *out_dw = RB_VCN_STAT_CTL_GBADDR_DW;
+    return 0;
+}
+
+static inline uint32_t rb_vcn_stat_ctl_alive(uint32_t ctl_gbaddr)
+{
+    return ctl_gbaddr != 0xffffffffu;
+}
+
 static inline uint32_t rb_vcn_stat_verdict(const struct rb_vcn_stat_raw *raw)
 {
     uint32_t s, p;
@@ -167,6 +200,14 @@ static inline uint32_t rb_vcn_stat_verdict(const struct rb_vcn_stat_raw *raw)
     if (s == 0u && p == 0u)
         return RB_VCN_STAT_V_OFF;
     return RB_VCN_STAT_V_OTHER;
+}
+
+static inline uint32_t rb_vcn_stat_verdict_ctl(const struct rb_vcn_stat_raw *raw,
+                                               uint32_t ctl_gbaddr)
+{
+    if (!rb_vcn_stat_ctl_alive(ctl_gbaddr))
+        return RB_VCN_STAT_V_CTL_DEAD;
+    return rb_vcn_stat_verdict(raw);
 }
 
 static inline void rb_vcn_stat_decode(const struct rb_vcn_stat_raw *raw,

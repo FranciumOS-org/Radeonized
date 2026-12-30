@@ -81624,3 +81624,54 @@ positive control, PSP/firmware acceptance becomes the main suspect.
 accept the firmware. It is "VCN register block not answering / not
 powered, access path verified" — Phase 1 hardware acceptance remains
 open. Report: `docs/local/vcn-p1e-boot-check-report.md` (uncommitted).
+
+---
+
+## vcn-p1f (2026-12-30) — same-sample GC positive control and VCN base[0] control in `-rbgpuvcnstat`; default behavior unchanged, no boot yet
+
+Branch `wujie14-680m`, baseline HEAD `98f262a`. Read-only implementation
+only; no hardware read/write was performed here, no kext install/load, no
+sudo, no boot-args change, no reboot, no push.
+
+**Positive control (same sample).** `rbgpu_vcnstat_sample()` now reads GC
+`GB_ADDR_CONFIG` through the same `g_hw.rreg` channel: GC seg0 is
+`0x1260` (proven four ways, 2dl; existing GC reads use `(0x1260 + off)*4`,
+`kern_start.cpp:28539-28543,28776,23366`), `GB_ADDR_CONFIG` is dword
+`0x13de` BASE_IDX 0 (`kern_start.cpp:26911-26929`, journal 2ky), so the
+absolute dword is `0x263e`, byte `0x98f8`. Published as
+`vcnst_ctl_gbaddr`; historical expected value is `0x242`
+(`JOURNAL:16374-16405`). A read of `0xFFFFFFFF` marks the control dead.
+
+**VCN base[0] control.** Same sample also reads `mmUVD_STATUS` and
+`mmUVD_POWER_STATUS` at discovery `base[0]=0x7800` (dwords `0x7880` and
+`0x7804`; offsets 0x0080/0x0004 from
+`build/re/linux-ref/vcn_3_0_0_offset.h:797-798,667-668`; these are
+`_BASE_IDX 1` in Linux so this is a comparison probe, not the Linux
+address). Published as `vcnst_b0_status`, `vcnst_b0_power`. With a live
+control: base[0] non-all-ones while base[1] is all-ones makes the base[1]
+selection/alias suspect; both bases all-ones excludes base choice and
+points at the whole block not answering.
+
+**Verdict.** `rb_vcn_stat.h` gains `RB_VCN_STAT_BASE0_DW`,
+`RB_VCN_STAT_CTL_*`, `rb_vcn_stat_b0_dw()`, `rb_vcn_stat_ctl_gbaddr_dw()`,
+`rb_vcn_stat_ctl_alive()`, `rb_vcn_stat_verdict_ctl()` and
+`RB_VCN_STAT_V_CTL_DEAD=6`. Existing `rb_vcn_stat_verdict()` is unchanged.
+Verdict 6 means the positive control read all ones, so the VCN reading is
+not interpretable (never silently labelled UNREADABLE). Still opt-in via
+`-rbgpuvcnstat` only; no writes, no new mapping, no change to 2cc,
+`-rbgpuhevc`, display path or defaults.
+
+**Build/static checks.** `make hosttest` all passed (new 12 `vcn_stat`
+cases; real-table check now also pins `base[0]=0x7800`). Two break-it
+runs produced real `FAIL vcn_stat:` lines with no `error:` and passed
+after restore: `rb_vcn_stat_ctl_alive()` forced true (3 FAILs);
+`RB_VCN_STAT_BASE0_DW` 0x7800→0x7e00 (3 FAILs). `make plugin` succeeded;
+UUID `562A15E7-75BC-30A2-81CC-335ED89A0229`, sha256
+`b156922bc21f5840518853cf16cc59946974aebfd720a45f09c65430289ac816`;
+`kmutil libraries -p` resolves 0 from SystemKernelExtensions.kc;
+`grep -c IOGraphicsFamily src/plugin/Info.plist` = 0.
+
+**Not verified.** No real boot readings; PSP acceptance, VCN power state
+and the new control values remain for the user boot (`-rbgpuvcnstat`
+with `-rbgpuvcnfw` retained, then read `RBGPUDiag`). Report:
+`docs/local/vcn-p1f-report.md` (uncommitted).
