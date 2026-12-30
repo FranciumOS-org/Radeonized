@@ -39,6 +39,13 @@
   `AMDFirmwareDirectory::getFirmware` 注入 `ativvaxy_vcn3_1.dat`；构建 UUID
   `42C19BE3-2827-37BC-AA86-7B385B50C1F5`（release 树）。**静态/构建已验收，
   实机待验证**：见 `docs/local/vcn-p1-acceptance.md` §5（用户步骤）。
+- VCN Phase 1 首 boot（vcn-p1c，`8c30539`，验收 `docs/local/vcn-p1c-acceptance.md`）：
+  用户已在 `-rbgpuvcnfw` 下启动，只读复核 `vcnfw_on=1`、`vcnfw_hooked=1`、
+  `vcnfw_hits=1`、`vcnfw_refusal=0`、`vcnfw_size=574800`（目录注入路径已在实机命中）；
+  VCN 实例计数与 3ftp-b 基线一致，1440 合同未回退。**仍缺硬件侧只读证据**
+  （PSP 接受/ VCPU 起动，如 `UVD_STATUS`/`UVD_POWER_STATUS`），阶段门未放开。
+  注：`ioreg -c RembrandtGPU` 类名错误，正确为 `RembrandtGPUPeer`；`log show`
+  不承载插件 `IOLog` 行。
   `firmware/680m-vbios.rom` 已恢复（用户提供的 VFCT 镜像，sha256 `d8391903…`；
   与旧 pin `27ed5802…` 不同，已按本机 VBIOS 更新 `tools/vbios_header.py` 与
   `portpick_test.c` 实 ROM 期望，提交 `ee32367`）。dev 插件重建 UUID
@@ -159,6 +166,8 @@
 | `vcn-p0-acceptance.md` | vcn-p0 Phase 0 验收报告（通过，签 Particle-1，2026-12-30） |
 | `vcn-p1-report.md` | vcn-p1 Phase 1 执行报告：固件切片、hook 依据、`-rbgpuvcnfw` 注入实现 |
 | `vcn-p1-acceptance.md` | vcn-p1 Phase 1 静态验收（通过）+ 实机验证步骤（待用户执行） |
+| `vcn-p1c-boot-check-report.md` | vcn-p1c 首 boot 只读检查报告：注入路径实机命中、硬件加载未证 |
+| `vcn-p1c-acceptance.md` | vcn-p1c 检查报告验收（通过，签 Particle-1，2026-12-30） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -195,6 +204,7 @@
 | `49320e4` | 3bnd-jj：开机最高亮度运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-brightness-runtime-*.md` |
 | `9b59265` | vcn-p0：Phase 0 VCN 只读研究（无源码改动、无硬件写） | `docs/JOURNAL.md` | `vcn-p0-hardware-report.md` |
 | `1f974f5` | vcn-p1：VCN 3.1 固件 prep + opt-in `-rbgpuvcnfw` 目录注入 | `src/common/rb_vcn_fw.h`、`src/plugin/kern_start.cpp`、`tools/vcn_fw_gen.py`、`tools/hosttest/vcn_fw_test.c`、`tools/hosttest/hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1-report.md`、`vcn-p1-acceptance.md` |
+| `8c30539` | vcn-p1c：首 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1c-boot-check-report.md` |
 
 ## 6. 证据边界
 
