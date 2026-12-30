@@ -24,6 +24,7 @@
 #include "rb_regs.h"
 #include "rb_dcn_deny.h"
 #include "rb_smu.h"
+#include "rb_vcn_stat.h"
 
 int smu13_tests(const struct rb_disc *real_table);   /* smu13_test.c */
 int agdc_tests(void);
@@ -39,6 +40,7 @@ int dptx_tests(void);
 int otgprog_tests(void);
 int fwhdr_tests(void);
 int vcn_fw_tests(void);
+int vcn_stat_tests(void);
 int atombios_tests(void);
 int hardening_ec_tests(void);   /* 3bnd-ec */
 int vfct_tests(void);
@@ -730,6 +732,13 @@ static void test_real_table(const char *path, const uint8_t *bin, uint32_t len)
     CHECK(ip && ip->major == 2 && ip->minor == 4 && ip->base[1] == 0x1a000);
     ip = rb_disc_find(&d, RB_HWID_MP0, 0);
     CHECK(ip && ip->major == 13 && ip->minor == 0 && ip->revision == 3 && ip->base[0] == 0x16000);
+    ip = rb_disc_find(&d, RB_HWID_VCN, 0);
+    CHECK(ip && ip->major == 3 && ip->minor == 1 && ip->revision == 1 &&
+          ip->nbase >= 2 && ip->base[1] == 0x7e00);
+    uint32_t vcn_status_dw = 0;
+    CHECK(rb_disc_reg(&d, RB_HWID_VCN, 0, RB_VCN_STAT_BASE_IDX,
+                      RB_VCN_STAT_REG_STATUS, &vcn_status_dw) == 0 &&
+          vcn_status_dw == 0x7e80);
     CHECK(d.gc.present == 1 && d.gc.v1[RB_GC_NUM_SE] == 1 && d.gc.v1[RB_GC_NUM_SA_PER_SE] == 2 &&
           d.gc.v1[RB_GC_NUM_WGP0_PER_SA] == 3);   /* 1 x 2 x 3 WGP = 12 CUs */
 
@@ -966,6 +975,7 @@ int main(int argc, char **argv)
     failures += otgprog_tests();
     failures += fwhdr_tests();
     failures += vcn_fw_tests();
+    failures += vcn_stat_tests();
     failures += atombios_tests();
     failures += hardening_ec_tests();   /* 3bnd-ec */
     failures += vfct_tests();

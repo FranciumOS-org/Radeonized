@@ -40,6 +40,7 @@ extern "C" {
 /* Hardware IDs used by this project (docs/linux-ref/soc15_hw_ip.h). */
 #define RB_HWID_MP1    1
 #define RB_HWID_GC     11
+#define RB_HWID_VCN    12
 #define RB_HWID_MMHUB  34
 #define RB_HWID_NBIF   108
 #define RB_HWID_MP0    255

@@ -33,6 +33,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_dcn_addr.h"
 #include "rb_fwhdr.h"   /* 3fxe: slice the embedded AMD firmware containers */
 #include "rb_vcn_fw.h"  /* vcn-p1: slice/validate yellow_carp_vcn.bin */
+#include "rb_vcn_stat.h" /* vcn-p1d: read-only VCN status register decode */
 #include "rb_dmubfw.h"  /* 3bnd-h: -rbgpudmubfw, the id-35 DMCUB swap decision */
 #include "rb_atombios.h" /* 3vb-c: is this buffer an ATOM VBIOS?            */
 #include "rb_vfct.h"     /* 3vb-c: find our image inside the ACPI VFCT     */
@@ -12340,9 +12341,123 @@ static void rbgpu_dmub_live_arm(void) {
     thread_call_enter_delayed(g_dmub_live_call, deadline);
 }
 
+/* vcn-p1d: -rbgpuvcnstat.  Opt-in, default off, READ ONLY.
+ *
+ * Reads a handful of VCN 3.1 status registers through the same g_hw.rreg
+ * channel the SMU/GC code already uses (Apple's CGS register read), never
+ * through a write.  VCN instance 0 base[1] = 0x7e00 from this machine's
+ * discovery table (tests/data/rembrandt-680m-tufa15.bin, UVD/VCN id 12
+ * inst 0 v3.1.1.0); Linux SOC15_REG_OFFSET(VCN, 0, reg) adds that BASE_IDX 1
+ * segment to each mmUVD_* dword offset and the byte address is *4.
+ *
+ * Sampling starts only after processHWLibs() has run (rbgpu_hwlibs_patched)
+ * and repeats every 2 s, so a boot that leaves VCN gated and a later engine
+ * start are both visible.  No VCN control register is written; there is no
+ * write path in this block at all.  Refusals are refusals, not silence. */
+#define RB_VCN_STAT_PERIOD_MS 2000u
+static int           g_vcnstat_on = -1;
+static thread_call_t g_vcnstat_call = nullptr;
+static uint32_t      g_vcnstat_samples = 0;
+static uint32_t      g_vcnstat_first = 1;
+static uint32_t      g_vcnstat_last_status = 0xffffffffu;
+
+int rbgpu_hwlibs_patched(void);   /* 3fx, defined at processHWLibs */
+
+static void rbgpu_vcnstat_sample(void)
+{
+    struct rb_vcn_stat_raw raw;
+    uint32_t dw_max = 0;
+    if (g_vcnstat_on != 1)
+        return;
+    if (!rbgpu_hwlibs_patched()) {
+        rbgpu_diag_set_num("vcnst_wait", 1u);
+        return;
+    }
+    rbgpu_diag_set_num("vcnst_wait", 0u);
+    if (!g_hw.rreg) {
+        rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_E_NO_HW));
+        return;
+    }
+    if (rb_vcn_stat_dw(RB_VCN_STAT_REG_MAX, &dw_max) != 0) {
+        rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_E_WINDOW));
+        return;
+    }
+    const uint64_t highest = (static_cast<uint64_t>(dw_max) + 1ull) * 4ull;
+    if (g_hw.mmio_len != 0u && highest > g_hw.mmio_len) {
+        rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_E_WINDOW));
+        rbgpu_log("vcnst: REFUSED %u - VCN registers end at byte 0x%llx, window 0x%x",
+                  RB_VCN_STAT_E_WINDOW, highest, g_hw.mmio_len);
+        return;
+    }
+    raw.status      = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_STATUS) * 4u);
+    raw.power       = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_POWER) * 4u);
+    raw.vcpu_cntl   = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_VCPU_CNTL) * 4u);
+    raw.mastint_en  = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_MASTINT_EN) * 4u);
+    raw.soft_reset  = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_SOFT_RESET) * 4u);
+    raw.addr_config = g_hw.rreg(g_hw.ctx, (RB_VCN_STAT_BASE1_DW + RB_VCN_STAT_REG_GFX10_CFG) * 4u);
+
+    const uint32_t verdict = rb_vcn_stat_verdict(&raw);
+    g_vcnstat_samples++;
+    rbgpu_diag_set_num("vcnst_samples", g_vcnstat_samples);
+    rbgpu_diag_set_num("vcnst_status", raw.status);
+    rbgpu_diag_set_num("vcnst_power", raw.power);
+    rbgpu_diag_set_num("vcnst_vcpucntl", raw.vcpu_cntl);
+    rbgpu_diag_set_num("vcnst_mastint", raw.mastint_en);
+    rbgpu_diag_set_num("vcnst_softrst", raw.soft_reset);
+    rbgpu_diag_set_num("vcnst_addrconfig", raw.addr_config);
+    rbgpu_diag_set_num("vcnst_verdict", verdict);
+    rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_OK));
+    if (g_vcnstat_first || raw.status != g_vcnstat_last_status) {
+        rbgpu_log("vcnst: status=0x%08x power=0x%08x vcpu_cntl=0x%08x verdict=%u sample=%u",
+                  raw.status, raw.power, raw.vcpu_cntl, verdict, g_vcnstat_samples);
+        g_vcnstat_first = 0;
+        g_vcnstat_last_status = raw.status;
+    }
+    rbgpu_request_diag_refresh();
+}
+
+static void rbgpu_vcnstat_action(thread_call_param_t a, thread_call_param_t b)
+{
+    (void)a; (void)b;
+    rbgpu_vcnstat_sample();
+    if (g_vcnstat_on == 1 && g_vcnstat_call) {
+        uint64_t deadline = 0;
+        clock_interval_to_deadline(RB_VCN_STAT_PERIOD_MS, kMillisecondScale, &deadline);
+        thread_call_enter_delayed(g_vcnstat_call, deadline);
+    }
+}
+
+static void rbgpu_vcnstat_tick(void)
+{
+    if (g_vcnstat_on >= 0)
+        return;
+    g_vcnstat_on = (rbgpu_arg("-rbgpuvcnstat") && !rbgpu_stock()) ? 1 : 0;
+    rbgpu_diag_set_num("vcnst_on", static_cast<uint32_t>(g_vcnstat_on));
+    rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_OK));
+    rbgpu_diag_set_num("vcnst_base", RB_VCN_STAT_BASE1_DW);
+    rbgpu_diag_set_num("vcnst_samples", 0u);
+    rbgpu_diag_set_num("vcnst_verdict", RB_VCN_STAT_V_NONE);
+    rbgpu_diag_set_num("vcnst_wait", g_vcnstat_on ? 1u : 0u);
+    rbgpu_log("vcnst: -rbgpuvcnstat %s (read-only, VCN base[1]=0x%x)",
+              g_vcnstat_on ? "ARMED" : "off", RB_VCN_STAT_BASE1_DW);
+    if (g_vcnstat_on != 1)
+        return;
+    g_vcnstat_call = thread_call_allocate(rbgpu_vcnstat_action, nullptr);
+    if (!g_vcnstat_call) {
+        rbgpu_diag_set_num("vcnst_refusal", static_cast<uint32_t>(RB_VCN_STAT_E_TIMER));
+        rbgpu_log("vcnst: thread_call_allocate FAILED - no status sampler this boot");
+        g_vcnstat_on = 0;
+        return;
+    }
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(RB_VCN_STAT_PERIOD_MS, kMillisecondScale, &deadline);
+    thread_call_enter_delayed(g_vcnstat_call, deadline);
+}
+
 /* 3bnd-f: the peer's periodic refresh calls this, before its own lock. Bounded
  * by RB_DMUB_SAMPLE_MAX and by the gate, so it costs nothing when the arm is off. */
 void rbgpu_dmub_refresh(void) {
+    rbgpu_vcnstat_tick();
     rbgpu_dmub_live_arm();
     rbgpu_dmub_publish_sample();
 }

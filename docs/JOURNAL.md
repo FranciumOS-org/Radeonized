@@ -81498,3 +81498,60 @@ Verdict: injection path succeeds (hook installed, lookup hit once, no
 refusal); Phase 1 hardware acceptance NOT established — no VCN register /
 PSP acceptance reading yet. Report: `docs/local/vcn-p1c-boot-check-report.md`
 (uncommitted).
+
+---
+
+## vcn-p1d (2026-12-30) — read-only VCN status probe `-rbgpuvcnstat`; VCN base[1]=0x7e00 from the machine's own discovery table; no boot yet
+
+Branch `wujie14-680m`, baseline HEAD `a26aa2a`. No hardware reads or
+writes were performed here; no kext install/load, no sudo, no boot-args,
+no reboot, no push.
+
+**VCN instance base.** `tests/data/rembrandt-680m-tufa15.bin` is this
+machine's own IP discovery table (2EF, JOURNAL:61091). `build/out/rbdump`
+prints `UVD/VCN id 12 inst 0 3.1.1.0 bases 0x7800 0x7e00 0x2403000`
+(dword). Linux `SOC15_REG_OFFSET(VCN, 0, reg)` adds the BASE_IDX segment
+to the offset (`rb_disc_reg` = base[base_idx]+reg); all six target
+registers are BASE_IDX 1, so their BAR5 byte address is
+`(0x7e00 + reg) * 4`: `mmUVD_POWER_STATUS` 0x0004 -> 0x1f810,
+`mmUVD_GFX10_ADDR_CONFIG` 0x004a -> 0x1f928, `mmUVD_STATUS` 0x0080 ->
+0x1fa00, `mmUVD_SOFT_RESET` 0x0084 -> 0x1fa10, `mmUVD_MASTINT_EN` 0x00a1
+-> 0x1fa84, `mmUVD_VCPU_CNTL` 0x0156 -> 0x1fd58 (offsets/lines from
+`build/re/linux-ref/vcn_3_0_0_offset.h` 667/759/797/805/863/1105;
+masks from `vcn_3_0_0_sh_mask.h` and `amdgpu_vcn.h` recorded in
+`src/common/rb_vcn_stat.h`).
+
+**Implementation (opt-in, default off, read-only).** New pure header
+`src/common/rb_vcn_stat.h` (offsets, bit masks, `rb_vcn_stat_dw`,
+`rb_vcn_stat_verdict`, `rb_vcn_stat_decode`); `rb_discovery.h` gains
+`RB_HWID_VCN 12`. `src/plugin/kern_start.cpp` adds `-rbgpuvcnstat`
+(not in `rb_defaults.h`, `rbgpu_stock()` excluded) and a 2 s `thread_call`
+sampler that starts only after `rbgpu_hwlibs_patched()` (processHWLibs)
+and reads six dwords through the existing `g_hw.rreg` channel — the same
+CGS read path the SMU/GC code uses; no `wreg`, no new mapping, no VCN
+control write. Diagnostics on `RembrandtGPUPeer`: `vcnst_on`,
+`vcnst_refusal` (0 ok, 1 no HW channel, 2 window, 3 timer alloc),
+`vcnst_base`, `vcnst_wait`, `vcnst_samples` (monotonic), `vcnst_status`,
+`vcnst_power`, `vcnst_vcpucntl`, `vcnst_mastint`, `vcnst_softrst`,
+`vcnst_addrconfig`, `vcnst_verdict` (0 none, 1 unreadable, 2 off,
+3 busy, 4 VCPU_IDLE where `(status & 7) == UVD_STATUS__IDLE=0x2`,
+5 other). Token scan: 256 `-rbgpu*` tokens; only shared prefix with
+`-rbgpuvcnfw` is `-rbgpuvcn`, neither is a full-token prefix of the other.
+
+**Build/static checks.** `make hosttest` all passed (new `vcn_stat` 20
+cases; real-table check pins VCN 3.1.1, base[1]=0x7e00, status dw=0x7e80).
+Three break-it runs all produced real `FAIL vcn_stat:` lines and passed
+after restore (busy guard off; VCPU_REPORT shift 1->0; base 0x7e00 ->
+0x7800). `make plugin` succeeded; UUID
+`8888C201-320D-3D17-B2A5-CB273C9557AF`, sha256
+`239be863ed61986b6c418a92bd5f712990b2e645eff67ca1485f720d486da330`;
+`kmutil libraries -p` resolves 0 from SystemKernelExtensions.kc;
+`grep -c IOGraphicsFamily src/plugin/Info.plist` = 0.
+
+**Not verified.** No real boot/readings yet; PSP acceptance and VCPU
+start remain unproven until the user adds `-rbgpuvcnstat` (with
+`-rbgpuvcnfw` for injection) and reads `RBGPUDiag`. `vcnst_verdict=4`
+(status idle/VCPU report) is the hardware-side success reading; `OFF`
+may be normal lazy VCN loading, not proof of rejection; a register
+reading never proves decode/visual success. Report:
+`docs/local/vcn-p1d-report.md` (uncommitted).
