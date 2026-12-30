@@ -33,7 +33,14 @@
   Phase 1 计划：从 linux-firmware 取 `amdgpu/yellow_carp_vcn.bin`，切 PSP 镜像，
   用 opt-in boot token 注入并只读验证 `UVD_STATUS`/日志。详见
   `docs/local/vcn-plan.md`、`docs/local/vcn-p0-hardware-report.md`、
-  `docs/local/vcn-p0-acceptance.md`。此前图形加速/显示修复状态不变：
+  `docs/local/vcn-p0-acceptance.md`。
+- VCN Phase 1（vcn-p1，提交 `1f974f5`）：固件注入实现完成——`amdgpu/yellow_carp_vcn.bin`
+  切出 PSP 镜像（574800 B），`-rbgpuvcnfw`（opt-in，默认关）hook
+  `AMDFirmwareDirectory::getFirmware` 注入 `ativvaxy_vcn3_1.dat`；构建 UUID
+  `42C19BE3-2827-37BC-AA86-7B385B50C1F5`（release 树）。**静态/构建已验收，
+  实机待验证**：见 `docs/local/vcn-p1-acceptance.md` §5（用户步骤）。
+  注意：本工作区缺 `firmware/680m-vbios.rom`，dev 构建需先恢复该文件。
+- 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
 - 可用分辨率：
@@ -147,6 +154,8 @@
 | `vcn-plan.md` | VCN 硬件编解码研究总计划（Phase 0–5、决策门、子代理规范） |
 | `vcn-p0-hardware-report.md` | vcn-p0 Phase 0 只读研究：VCN 3.1.1、固件路径、寄存器表、Apple 符号、决策门（推荐路线 A） |
 | `vcn-p0-acceptance.md` | vcn-p0 Phase 0 验收报告（通过，签 Particle-1，2026-12-30） |
+| `vcn-p1-report.md` | vcn-p1 Phase 1 执行报告：固件切片、hook 依据、`-rbgpuvcnfw` 注入实现 |
+| `vcn-p1-acceptance.md` | vcn-p1 Phase 1 静态验收（通过）+ 实机验证步骤（待用户执行） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -182,6 +191,7 @@
 | `dbedd9a` | 3bnd-ji：亮度热键实验与开机最高亮度分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-switch-brightness-sync-runtime2-*.md` |
 | `49320e4` | 3bnd-jj：开机最高亮度运行时分析（无源码改动） | `docs/JOURNAL.md` | `hidpi-b3-boot-brightness-runtime-*.md` |
 | `9b59265` | vcn-p0：Phase 0 VCN 只读研究（无源码改动、无硬件写） | `docs/JOURNAL.md` | `vcn-p0-hardware-report.md` |
+| `1f974f5` | vcn-p1：VCN 3.1 固件 prep + opt-in `-rbgpuvcnfw` 目录注入 | `src/common/rb_vcn_fw.h`、`src/plugin/kern_start.cpp`、`tools/vcn_fw_gen.py`、`tools/hosttest/vcn_fw_test.c`、`tools/hosttest/hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1-report.md`、`vcn-p1-acceptance.md` |
 
 ## 6. 证据边界
 
