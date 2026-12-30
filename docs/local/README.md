@@ -50,6 +50,11 @@
   与旧 pin `27ed5802…` 不同，已按本机 VBIOS 更新 `tools/vbios_header.py` 与
   `portpick_test.c` 实 ROM 期望，提交 `ee32367`）。dev 插件重建 UUID
   `183780D7-C950-3033-A571-6AF07B7FFCD6`（`build/out/RembrandtGPU.kext`）。
+- VCN Phase 1d（vcn-p1d，提交 `5039c11`，验收 `docs/local/vcn-p1d-acceptance.md`）：
+  opt-in 只读探针 `-rbgpuvcnstat`（默认关，只 `g_hw.rreg` 读 6 个 VCN 状态寄存器，
+  基址 base[1]=0x7e00，hosttest `vcn_stat` 全过、3 项 break-it、构建 UUID
+  `8888C201-320D-3D17-B2A5-CB273C9557AF`）。**实机读数待用户采集**（§4 步骤）；
+  `vcnst_verdict=4` 才算 VCPU 起动证据。阶段门仍未放开。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -168,6 +173,8 @@
 | `vcn-p1-acceptance.md` | vcn-p1 Phase 1 静态验收（通过）+ 实机验证步骤（待用户执行） |
 | `vcn-p1c-boot-check-report.md` | vcn-p1c 首 boot 只读检查报告：注入路径实机命中、硬件加载未证 |
 | `vcn-p1c-acceptance.md` | vcn-p1c 检查报告验收（通过，签 Particle-1，2026-12-30） |
+| `vcn-p1d-report.md` | vcn-p1d 只读 VCN 状态探针报告（`-rbgpuvcnstat`，基址证据、判读表） |
+| `vcn-p1d-acceptance.md` | vcn-p1d 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -205,6 +212,7 @@
 | `9b59265` | vcn-p0：Phase 0 VCN 只读研究（无源码改动、无硬件写） | `docs/JOURNAL.md` | `vcn-p0-hardware-report.md` |
 | `1f974f5` | vcn-p1：VCN 3.1 固件 prep + opt-in `-rbgpuvcnfw` 目录注入 | `src/common/rb_vcn_fw.h`、`src/plugin/kern_start.cpp`、`tools/vcn_fw_gen.py`、`tools/hosttest/vcn_fw_test.c`、`tools/hosttest/hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1-report.md`、`vcn-p1-acceptance.md` |
 | `8c30539` | vcn-p1c：首 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1c-boot-check-report.md` |
+| `5039c11` | vcn-p1d：只读 VCN 状态探针 `-rbgpuvcnstat` | `src/common/rb_vcn_stat.h`、`rb_discovery.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/vcn_stat_test.c`、`hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1d-report.md`、`vcn-p1d-acceptance.md` |
 
 ## 6. 证据边界
 
