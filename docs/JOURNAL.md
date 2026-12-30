@@ -81555,3 +81555,72 @@ start remain unproven until the user adds `-rbgpuvcnstat` (with
 may be normal lazy VCN loading, not proof of rejection; a register
 reading never proves decode/visual success. Report:
 `docs/local/vcn-p1d-report.md` (uncommitted).
+
+---
+
+## vcn-p1e (2026-12-30) — first `-rbgpuvcnstat` boot: all six VCN regs read 0xFFFFFFFF; not PSP-rejection evidence
+
+Read-only check, branch `wujie14-680m`, HEAD `e640b23` (confirmed). Boot
+`kern.boottime` Wed Dec 30 22:28:38 2026; boot-args contain `-rbgpuvcnfw`
+and `-rbgpuvcnstat`; `rbgpu-boot=1`, `rbgpu-safe=0`; loaded plugin UUID
+`8888C201-320D-3D17-B2A5-CB273C9557AF` (same as p1d build). Same-boot
+`RBGPUDiag`: `vcnst_on=1 vcnst_wait=0 vcnst_refusal=0 vcnst_base=32256
+vcnst_verdict=1`, `vcnst_samples` rising (user 36→54; recheck 130→153→
+163→182→297); `vcnst_status/power/vcpucntl/mastint/softrst/addrconfig`
+all `4294967295` (0xFFFFFFFF). `vcnfw_hits=1`, `vcnfw_hooked=1`,
+`vcnfw_refusal=0`, `vcnfw_size=574800`; display contract intact
+(`RBFBScaledActive=Yes`, `RBFBAmtrFlipPitchBad=0`, `RBFBReadbackOk=1`).
+
+**Reading path is sound; the block does not answer.** `smu13HwRreg`
+(`kern_start.cpp:587-596`) divides the byte offset by 4 and calls the CGS
+read accessor; the probe passes `(0x7e00+reg)*4` (`:12392-12397`), so the
+dword index is `0x7e00+reg` (no double *4). Same boot, same accessor
+positive control (`:722-745`): `fb_base_reg=62464` (0xF400),
+`fb_top_reg=62591` (0xF4FF), `fb_off_reg=928`, `fb_regs_sane=1` (and
+`gc_fb_*` identical), consistent with the 0xF4_0000_0000..0xF4_FFFF_FFFF
+carve-out. All target bytes (0x1f810..0x1fd58) are inside
+`window_limit=524288`; `vcnst_refusal=0`. Journal 2dk already records that
+an undecoded address returns 0xffffffff harmlessly (JOURNAL:1480-1514),
+and hub-1 reads all-ones while hub-0 works (JOURNAL:10366-10383):
+0xFFFFFFFF is a raw "no register answered" read, not an accessor error.
+`rb_vcn_stat_verdict()` labels it `V_UNREADABLE=1` (rb_vcn_stat.h:103,
+154-170).
+
+**Base is right by source.** `build/out/rbdump tests/data/rembrandt-680m-tufa15.bin`
+prints `UVD/VCN 12 0 3.1.1.0 0x7800 0x7e00 0x2403000`. All six target
+registers are `_BASE_IDX 1` in `build/re/linux-ref/vcn_3_0_0_offset.h`
+(lines 667/759/797/805/863/1105); `SOC15_REG_OFFSET` = base[base_idx]+reg
+and this project's `rb_disc_reg()` implements exactly that
+(rb_discovery.c:283-293); p1d hosttest pins base[1]=0x7e00 and
+mmUVD_STATUS dw 0x7e80. So (b) wrong base and (d) double *4 are excluded.
+
+**Most likely explanation: VCN block is power-gated/uninitialized at
+sample time (candidate a).** It cannot be separated from "firmware not
+accepted → block unpowered" (e) with the current six registers; the CGS
+accessor restriction candidate (c) has no source support but is only
+fully eliminated by a direct MM_INDEX/BAR5 cross-read. Apple's two
+`AMDVCN3HWEngine` objects exist and were initialized in the boot
+(IOKitDiagnostics count 2; JOURNAL:73538-73542) and `AMDVCN3HWEngine::init`
+(0xbe4a65a) calls the helper with id 0xc (VCN HWIP); that does not mean
+the register block was powered. `vcnfw_hits=1` shows the injected
+`ativvaxy_vcn3_1.dat` was requested from the firmware directory once
+early in the boot (hook increments only on a returned object;
+kern_start.cpp:20859-20875) and stayed 1; no PSP acceptance is implied.
+Historical evidence for VCN inactivity: `Commands Submitted 0` /
+`contextVideoCount 0` (JOURNAL:73529,73558). No dedicated "VCN not
+powered" record exists in the journal.
+
+**Minimal next read-only plan (not implemented here).** (1) In the same
+sample add a known-good positive control through `g_hw.rreg` (GC
+`GB_ADDR_CONFIG` dword 0x13de expecting 0x242, or MMHUB FB_LOCATION
+expecting 0xF400) beside the VCN reads; (2) also read base[0]=0x7800's
+UVD_STATUS/POWER_STATUS; (3) cross-check the exact byte address (e.g.
+0x1fa00) with the existing read-only probe/MM_INDEX path; (4) only then
+trigger a user-level decode client and watch whether the registers leave
+all-ones (tests lazy power-up). If all-ones persists with a live
+positive control, PSP/firmware acceptance becomes the main suspect.
+
+**Verdict:** this boot is NOT evidence that PSP rejected or did not
+accept the firmware. It is "VCN register block not answering / not
+powered, access path verified" — Phase 1 hardware acceptance remains
+open. Report: `docs/local/vcn-p1e-boot-check-report.md` (uncommitted).
