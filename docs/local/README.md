@@ -135,6 +135,7 @@
 | `hidpi-b3-defer-publish-runtime-report.md` / `-acceptance.md` | 3bnd-iz 发布修复实机复测：4 次切换发布值即时正确、无花屏、计数对应 |
 | `hidpi-b3-defer-default-report.md` / `-acceptance.md` | 3bnd-ja 将 `-rbgpufb3defer` 提升为默认开启（UUID `8942657C…`，负 token `-rbgpunofb3defer`，待实机复测） |
 | `hidpi-b3-defer-default-runtime-report.md` / `-acceptance.md` | 3bnd-jb 默认开启实机复测：无正 token 下 `Armed=Yes`，4 次切换无花屏、发布值与计数正确 |
+| `upstream-issue-scaled-hidpi.md` | 英文上游 issue 草稿：scaled HiDPI PoC 结果、测量、限制与视频占位 |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
