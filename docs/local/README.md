@@ -60,6 +60,11 @@
   寄存器全 0xFFFFFFFF（`vcnst_verdict=1`）；同通道阳性对照 `fb_base_reg=0xF400`
   正常。结论：VCN 块无应答，最可能是 power-gate/未初始化，**不构成 PSP 拒绝证据**；
   Phase 1 硬件侧仍未证。下一步建议 p1f：同一采样加阳性对照与 base[0] 读数。
+- VCN Phase 1f（vcn-p1f，提交 `480c1e3`，验收 `docs/local/vcn-p1f-acceptance.md`）：
+  `-rbgpuvcnstat` 增加同采样阳性对照 `vcnst_ctl_gbaddr`（GC `GB_ADDR_CONFIG`，期望
+  0x242）与 base[0] 读数 `vcnst_b0_status`/`vcnst_b0_power`，对照失效记
+  `vcnst_verdict=6`。hosttest 全过、break-it 2 项、构建 UUID
+  `562A15E7-75BC-30A2-81CC-335ED89A0229`。**实机读数待用户采集**。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -182,6 +187,8 @@
 | `vcn-p1d-acceptance.md` | vcn-p1d 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p1e-boot-check-report.md` | vcn-p1e 首探针 boot 检查：全 1 读数含义与候选排序 |
 | `vcn-p1e-acceptance.md` | vcn-p1e 检查验收（通过，签 Particle-1，2026-12-30） |
+| `vcn-p1f-report.md` | vcn-p1f 同采样阳性对照与 VCN base[0] 读数报告 |
+| `vcn-p1f-acceptance.md` | vcn-p1f 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -221,6 +228,7 @@
 | `8c30539` | vcn-p1c：首 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1c-boot-check-report.md` |
 | `5039c11` | vcn-p1d：只读 VCN 状态探针 `-rbgpuvcnstat` | `src/common/rb_vcn_stat.h`、`rb_discovery.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/vcn_stat_test.c`、`hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1d-report.md`、`vcn-p1d-acceptance.md` |
 | `29488db` | vcn-p1e：首探针 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1e-boot-check-report.md` |
+| `480c1e3` | vcn-p1f：`-rbgpuvcnstat` 加同采样阳性对照与 VCN base[0] 读数 | `src/common/rb_vcn_stat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/vcn_stat_test.c`、`hosttest.c`、`docs/JOURNAL.md` | `vcn-p1f-report.md`、`vcn-p1f-acceptance.md` |
 
 ## 6. 证据边界
 
