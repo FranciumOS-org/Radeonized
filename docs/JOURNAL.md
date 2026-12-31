@@ -82251,3 +82251,56 @@ controls should read 0. Rollback: `sudo tools/efi.sh bootarg remove
 boot reading. Re-check earlier X6000-based static conclusions from p1i/p1..p1n
 against X6800.
 Report: `docs/local/vcn-p1p-report.md` (uncommitted).
+
+## vcn-p1q (2026-12-31) — vcn-p1p boot: PSP accepted and completed VCN0 firmware load (status 2 -> 0, LOADED); Phase 1 hardware-side pass
+
+Branch `wujie14-680m`, HEAD `a277729`. User boot with vcn-p1p UUID
+`466C88CF-157F-31F3-B6A9-37C8BBE0E239`, `-rbgpupspstat -rbgpuvcnfw`.
+
+Readings: `pspinit_calls=1`, `arg_count=16`, `same_obj=1`, `ret=0`,
+`post_count=16`, `post_ok14=1`, `post_status14=2`, `verdict=1`.
+`pspnp_in_count=16`, `in_ok14=1`, `in_size14=574800`, `in_status14=2`;
+`out_count=16`, `out_ok14=1`, `out_size14=574800`, `out_status14=0`,
+`refusal=0`. `pspstat_count=16`, `entry_ok=1`, `entry_size=574800`,
+`status=0`, `loaded=1`, `verdict=1`, `samples=37`, `wait=0`, `refusal=0`,
+`slot=4294967295`; old X6000-offset controls `old_count=0`, `old_status14=0`,
+`old_status42=0`. Display contract still `RBFBScaledActive=Yes`,
+`RBFBAmtFlipPitchBad=0`, `RBFBReadbackOk=1`.
+
+Interpretation (static recheck of loaded X6800HWLibs): `_psp_np_fw_load`
+0x125a6578 writes status 2 at 0x125a67d2 before `_psp_cmd_km_submit`
+(0x125a67ed). With waitflag 0 (`psp+0x28 & 1` = 0) submit takes the synchronous
+path: fence wait, then `_psp_cmd_km_resp_check` (0x125a538f) copies the PSP
+response status from +0x360 into the status record (0x125a542f); 0 is success.
+So `pspnp_in_status14=2 -> out_status14=0` and persistent `pspstat_status=0`
+are the PSP completion response, not just a submit ack. `pspstat_loaded=1`
+requires entry + status 0 and is stable over 37 samples. `pspnp_out_count=16`
+is the registration list retained by design, not an unloaded/unsent list.
+Limit: status 0 proves PSP accepted/completed the cmd 6 load; it does not prove
+VCN firmware is executing or the engine is powered.
+
+VCN1 (id 42): `in/out_ok42=0`, `entry_ok=0`, `vcn1_verdict=4 (NO_ENTRY)`,
+`vcn1_status=2` is only `_psp_np_fw_init`'s blanket write of 2 to all 0x37
+records (0x125a5ce1..0x125a5d0a). Single VCN instance on this VCN 3.1.1 part
+(one `yellow_carp_vcn.bin`; only CGS 20 -> PSP 14 registered) explains the
+absent id 42; no effect on VCN0. Not fully ruled out second-instance
+registration failure, but not required.
+
+Recommendation: Phase 1 (firmware loading) hardware-side acceptance passes
+(PSP acceptance and load completion shown), pending commander sign-off. Still
+missing for later phases: VCN registers remain 0xFFFFFFFF (engine not powered;
+p1e/p1g/p1h, belongs to Phase 3 engine init, not Phase 1), no VCN VCPU
+execution/decode frame, 2cc stub not retested against real firmware,
+`-rbgpuhevc`/HEVC session not retested, and X6000HWLibs static conclusions
+must be rechecked against loaded X6800HWLibs (regenerate `build/re/hwlibs.dis`;
+re-verify `psp_np_fw_load`, `getFirmware` chain, TTL/SW init, engine_impl
+fields, id maps).
+
+Next steps (Apple stack, low to high risk): (1) zero-hardware static X6800
+recheck; (2) read-only H.264 decode-session attempt to trigger VCN
+`initHardware`/power-on and observe VCN registers; (3) opt-in, default-off
+token to conditionally disable the 2cc stub and test real
+`AMDVCN2EncChannel::allocateMemoryResources` (one user boot); (4) then
+`-rbgpuhevc` HEVC capability/session test; (5) static user-space/VA-driver and
+IODVDBundleName gap check. Only (2)-(4) need user boots; (1) and (5) are
+static. Report: `docs/local/vcn-p1q-boot-check-report.md` (uncommitted).
