@@ -82029,3 +82029,54 @@ User steps: `sudo tools/efi.sh install` -> `sudo tools/efi.sh bootarg add
 grep -aoE '"(pspnp_[a-z0-9_]+|pspstat_[a-z0-9_]+)" ?= ?[0-9]+'` -> read
 in_count/in_ok14/in_status14 vs out_status14 -> rollback `bootarg remove`.
 Report: `docs/local/vcn-p1l-report.md` (uncommitted).
+
+---
+
+## vcn-p1m (2026-12-31) — entry/exit snapshot is all zero: init never ran on the observed PSP object
+
+Branch `wujie14-680m`, baseline HEAD `5c61195`; probe UUID `579DB68F-...`
+(`84e7956`) installed by the user with `-rbgpuvcnfw -rbgpupspstat`. User read:
+`pspnp_{in,out}_count=0`, all `ok14/ok42/size*/status*` 0, refusal 0; sampler
+`pspstat_calls=1`, `count=0`, `status=0`, `entry_ok=0`, `slot=0xffffffff`,
+`verdict=4`, `samples=50`, `waitflag=0`.
+
+Static (25G429 `build/re/hwlibs.dis`): `_psp_np_fw_init` (0xc2c0a98) has exactly
+**one** xref — `_psp_hw_init` 0xc2bc3c7. Its count/ptr are built by
+`_ipi_psp_hw_init` (0xc315f5b) at 0xc3160bf from TTL `ttl+0x7b0`/`ttl+0xa8`
+(`_IpiSetFwEntry` 0xc30d6cf, VCN register call `_ipi_vcn_sw_init_instance`
+0xc318daf), and `_ttl_initialize` (0xc3036c3) runs `_ttl_sw_init` (0xc30375e)
+before `_ttl_hw_init` (0xc303775), so VCN registration should precede
+`_psp_np_fw_init` by design. On the `_psp_hw_init` path `_psp_np_fw_init` is
+always before its `_psp_np_fw_load` call (0xc2bc3c7 -> 0xc2bc3d1 -> ... ->
+0xc2bc137 -> 0xc2bc13a). `_psp_np_fw_load` early-returns at 0xc2c1483 when
+`0x34a0==0`; no cmd 6, no writes. The other two xrefs of `_psp_np_fw_load` are
+`_psp_event_notification` (tail jump 0xc2bcd24) and `_psp_power_up_event`
+(0xc2bd249), neither of which calls `_psp_np_fw_init`.
+
+Key correction to p1k: `_psp_np_fw_init` writes **2** into all 0x37 status
+records unconditionally (0xc2c0b6d..0xc2c0b96), even when count=0; a successful
+cmd 6 response is what later writes 0 (0xc2c02bb). The read
+`pspnp_in_status14=0` therefore proves the observed PSP object **never went
+through `_psp_np_fw_init`**: count=0 and status=0 are both untouched zero
+memory. The single hooked load most plausibly came from the non-init event /
+power-up call site (or `_psp_hw_init` did not run / failed before init / saw a
+different object). So `pspstat_status=0` is **not** success evidence this boot.
+
+VCN firmware was read into the engine buffer at VCN SW init (`vcnfw_hits=1`;
+`engine_3_0_set_fw_entry_info` 0xc301008, engine_impl+0x270) but was **not**
+submitted to PSP (the only PSP submission path early-returned on an empty list).
+`engine_hw_init`'s VCPU-cache copy (0xc2f3e28/0xc2f3fd1) is not a PSP path.
+PSP acceptance of VCN stays UNKNOWN.
+
+Next, read-only, zero code/reboot: read this boot's existing keys —
+`psp_hw_sub_calls`, `psp_hw_sub_ret`, `psp_hw_init_calls/ret`,
+`psp_sw_init_calls/ret`, `psp_sw_init_sub_calls/ret`, `psp_np_fw_load_calls/ret`,
+`psp_dtm_init_ret` — and the `_psp_hw_init entered: psp_buf=` vs
+`_psp_np_fw_load entered: psp_buf=` log lines. `psp_hw_sub_calls=0` confirms
+init never ran (event-path load); `>0 && ret=0` would contradict the zero
+status record and needs an instrument check; `ret!=0` identifies the failing
+step. If unresolved: new opt-in read-only hook on `_psp_np_fw_init` logging its
+count and source entries (then TTL registration), only then consider
+`_IpiSetFwEntry`/TTL count hooks. Do not call the Apple status-wait functions
+or use VCN MMIO. Report: `docs/local/vcn-p1m-boot-check-report.md`
+(uncommitted).
