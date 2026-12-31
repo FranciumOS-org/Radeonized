@@ -867,6 +867,12 @@ $(OUT)/vtcaps: tools/vtcaps.m | $(OUT)
 	      -framework Foundation -framework VideoToolbox -framework CoreMedia \
 	      -framework CoreFoundation
 
+vtdec: $(OUT)/vtdec
+$(OUT)/vtdec: tools/vtdec.m | $(OUT)
+	clang -O2 -Wall -Wextra -fobjc-arc -o $@ $< \
+	      -framework Foundation -framework VideoToolbox -framework CoreMedia \
+	      -framework CoreVideo -framework CoreFoundation
+
 fbprobe: $(OUT)/fbprobe
 $(OUT)/fbprobe: tools/fbprobe.c | $(OUT)
 	clang -O2 -Wall -Werror -o $@ $< \

@@ -82567,3 +82567,37 @@ kext load/unload, boot-arg change, reboot, push or main change. Report
   properties/capabilities are connected (all six properties, H.264/HEVC decode
   YES, VA2 loaded). It does **not** prove actual decoding, encoding, or VCN
   engine power; those remain open.
+
+## vcn-p2e (2026-12-31) — read-only `vtdec` probe: hardware-required decode session fails (-12913 H.264, 1 HEVC), no frames
+
+Branch `wujie14-680m`, baseline HEAD `a5df322`, no kernel/plugin change, no
+register/mailbox writes, no sudo, no kext install/load, no boot-arg change, no
+reboot/push/main. Report `docs/local/vcn-p2e-report.md` uncommitted.
+
+- **New tool `tools/vtdec.m`** (Makefile target `vtdec` -> `build/out/vtdec`):
+  software `VTCompressionSession` (hardware encode disabled) encodes 3
+  synthetic 320x240 NV12 gradient frames per codec, then creates a
+  hardware-required `VTDecompressionSession`
+  (`kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder=true`)
+  and decodes the samples. Prints encode/decode session error, per-frame
+  dimensions/pixel format/luma/checksum, decoded frame count, overall pixel
+  checksum and a verdict: `SESSION_FAILED`, `NO_FRAMES`, `MISMATCH`, `OK`
+  (only OK means session was created, all frames decoded, dimensions and luma
+  mean matched the source). Purely userspace VideoToolbox; no hardware
+  registers touched.
+- **Build:** `env -u DYLD_INSERT_LIBRARIES make vtdec` succeeded (clang -O2
+  -Wall -Wextra -fobjc-arc; frameworks Foundation/VideoToolbox/CoreMedia/
+  CoreVideo/CoreFoundation).
+- **Trial in current boot (no `-rbgpuvcnstat`, no VCN register writes):**
+  `./build/out/vtdec` exited 1. H.264: software encode OK (3 frames),
+  `decode session err -12913` (`kVTVideoDecoderNotAvailableNowErr`), frames
+  decoded 0, checksum 0x0, verdict `SESSION_FAILED`. HEVC: software encode OK
+  (3 frames), `decode session err 1`, frames 0, checksum 0x0, verdict
+  `SESSION_FAILED`. This does not prove hardware decode; it establishes the
+  probe executes and reports refusal honestly. No decoder output occurred.
+- **Push to real-machine test:** run the same tool in a boot with
+  `-rbgpuvcnfw -rbgpuvahw -rbgpuvcnstat`; before/after compare
+  `vcnst_verdict`/`vcnst_status`/`vcnst_power`/`vcnst_vcpucntl` and
+  `vcnst_samples`. `vtdec` verdict `OK` plus `vcnst_verdict` 4 (or 3/5, i.e.
+  not 1/2) is the hardware-decode success evidence; all-ones/unchanged is
+  not. Rollback `bootarg remove -rbgpuvcnstat`.
