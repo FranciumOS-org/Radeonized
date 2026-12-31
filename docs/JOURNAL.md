@@ -82506,3 +82506,64 @@ change. No user hardware reading yet. Report
   observe whether H.264/HEVC become YES and VA2 loads. Property publication
   is advertising, not proof of a working decoder; VCN power/session remains
   unverified.
+
+## vcn-p2d (2026-12-31) — `-rbgpuvahw` boot: official video properties published and H.264/HEVC VT decode YES; encode still -12903; VA2 loaded
+
+Branch `wujie14-680m`, baseline HEAD `a1d3ed2`. Read-only analysis of the
+user's `-rbgpuvahw -rbgpuvcnfw` boot; no source/test/Makefile change, no sudo,
+kext load/unload, boot-arg change, reboot, push or main change. Report
+`docs/local/vcn-p2d-boot-check-report.md` uncommitted.
+
+- **Properties published (`vahw_*` are state codes/bitmap, not counts):**
+  `vahw_on=1`, `vahw_refusal=0`, `vahw_tries=1`, `vahw_was_*=0` (absent
+  before), `vahw_set=63=0x3f` (all six `setProperty` bits: bundle, codec,
+  decode, encode, decode caps, encode caps), readback `bundle/codec/dec/enc=3`
+  (present and matches), `caps_dec=2`, `caps_enc=2` (official values). Live
+  `ioreg -rc AMDRadeonX6000_AMDNavi21GraphicsAccelerator -l` shows
+  `IODVDBundleName=AMDRadeonVADriver2`, `IOGVACodec=AMDVCN2`,
+  `IOGVAHEVCDecode/Encode="1"` and both capability dictionaries;
+  `IOPersonalityPublisher=com.rembrandtgpu.plugin`. Loaded plugin UUID
+  `5194557F-0692-3D13-823F-5A37D0421063`.
+- **`vtcaps` changed:** DECODE H.264 YES and HEVC YES (was all no in p2b);
+  VP9/AV1 no. ENCODE hardware-required H.264 and HEVC `-12903`, VP9/AV1
+  `-12908`. LIST `18 encoders, 3 hardware`: Apple H.264 (HW), Apple HEVC (HW),
+  Apple Muxed Alpha-Apple HEVC (HW); LIST and ENCODE still disagree. HEVC
+  "listed but session -12903" is the same pattern as the historical
+  `-rbgpuhevc` boot (`JOURNAL.md:74824`), so not a regression; H.264 becoming
+  YES and H.264 (HW) appearing are the new results, consistent with p2b's
+  prediction that H.264 depends on `IOGVACodec` + VA.
+- **`-12903` is `kVTInvalidSessionErr`** (VTErrors.h), not
+  `kVTVideoEncoderNotAvailableNowErr` (that is `-12915`); `-12908` is
+  `kVTCouldNotFindVideoEncoderErr`. `VTEncoderXPCService` logs show the inner
+  failure: `GVA error: AVDCreateGPUAccelerators: Error loading GPU renderer`;
+  `GVA encoder error: AVFQTXENC_CreateInstance fails with error -12915,
+  unsupported usage 0`; `Encoder failed for all vendors`; `HW Encoder is not
+  available`. So the encoder is found but GVA/VA session init fails.
+- **VA2 is actually loaded despite 0 log lines:** `AMDRadeonVADriver2` is a
+  userspace `BNDL` in the dyld shared cache; no kext event and no dylib-load
+  record at default log level. Same-boot `vmmap` shows
+  `AMDRadeonVADriver2.bundle/Contents/MacOS/AMDRadeonVADriver2` mapped in
+  `VTEncoderXPCService` (pid 1446) and `avconferenced` (pid 606);
+  `VTEncoderXPCService` also maps `AppleGVA` and `AppleGVAHEVCEncoder`.
+  `/usr/bin/log show ... AMDRadeonVADriver` matched only the query process
+  itself (2 lines); a plain zsh `log` is not `/usr/bin/log`.
+- **2cc:** stub unchanged and unconditional true
+  (`kern_start.cpp:5772-5780`, route `:26602-26611`); the decode channel is
+  not stubbed, so 2cc cannot explain decode. Encode failure is inside
+  `AVFQTXENC_CreateInstance`; whether `allocateMemoryResources` was reached is
+  unproven (`2cc:` plugin log line not found in unified log; absence there is
+  not a measurement). 2cc remains an untested encode suspect, not a proven
+  bottleneck.
+- **Display regression:** `RBFBScaledActive=Yes`, `RBFBAmtrFlipPitchBad=0`,
+  `RBFBReadbackOk=1`.
+- **Next (risk order):** (A) read-only real `VTDecompressionSession`
+  H.264/HEVC probe with frame output, plus a boot with `-rbgpuvcnstat` to see
+  whether VCN registers leave all-ones (new userspace probe; one boot-arg
+  reboot); (B) only after decode: opt-in 2cc real-allocation token
+  `-rbgpuvcn2ccreal` (design in p2a §7.2, not implemented; needs kernel code +
+  reboot) to see if encode `-12903` clears; (C) read-only deeper GVA XPC logs.
+  `-rbgpuvahw` stays opt-in/default-off; rollback by removing it.
+- **Conclusion:** this boot is acceptance evidence that the Apple-stack video
+  properties/capabilities are connected (all six properties, H.264/HEVC decode
+  YES, VA2 loaded). It does **not** prove actual decoding, encoding, or VCN
+  engine power; those remain open.
