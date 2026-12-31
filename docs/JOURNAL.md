@@ -81737,3 +81737,81 @@ alive, display contract intact) for the cheap step (1); rollback only if
 unstable or no longer needed: `sudo tools/efi.sh bootarg remove
 -rbgpuvcnstat` (and `-rbgpuvcnfw` if desired), reboot. Report:
 `docs/local/vcn-p1g-boot-check-report.md` (uncommitted).
+
+---
+
+## vcn-p1h (2026-12-31) — Infuse before/after leaves both VCN bases all-ones with control 0x242; static trace: firmware read is boot VCN SW init, VCN power-on is per-queue initHardware, not boot
+
+Branch `wujie14-680m`, baseline HEAD `9fbc0ad`. Read-only analysis; no source,
+test or Makefile change, no hardware access/write, no sudo, no kext load/unload,
+no boot-args change, no reboot, no push. The user had already removed
+`-rbgpuvcnstat` and `-rbgpuvcnfw` and rebooted after capturing the comparison
+boot; the subagent did not read that boot live.
+
+**User comparison (given, same boot).** Before/after opening Infuse:
+`vcnst_ctl_gbaddr` 578 (0x242) on both sides; `vcnst_base` 32256 (0x7e00);
+base[1] `addrconfig/status/power/vcpucntl/mastint/softrst` all 0xFFFFFFFF;
+base[0] `b0_status/b0_power` all 0xFFFFFFFF; `vcnst_on=1`, `vcnst_verdict=1`,
+`vcnst_refusal=0`, `vcnst_wait=0`; `vcnst_samples` 560 -> 584. Read path and
+same-sample control stay good; no VCN register moves. Known baseline (3gva):
+no hardware decoder registered, VT encoder list has no IsHardwareAccelerated,
+hardware-required `VTCompressionSessionCreate` returns -12908; opening a player
+is not evidence of a VideoToolbox hardware decode request and this is not a
+valid lazy-power-up test (the all-ones result is consistent with Apple never
+touching VCN and does not deny lazy power-up).
+
+**Static firmware-consumption chain (25G429, `build/re/AMDRadeonX6000HWLibs`).**
+Only caller of `AMDFirmwareDirectory::getFirmware` 0xc31cab0 is
+`AmdTtlServices::getFirmware` 0xc31efb0 (call at 0xc31eff3), whose only caller
+is `cosReadFirmware` 0xc320440 (call at 0xc320485). `initializeCos` 0xc320bb0
+stores `cosReadFirmware` at object +0xf0 (0xc320c92 -> 0xc320c99);
+`internal_cos_read_fw` 0xc2f30f9 calls it via cos table +0xa0 (call at
+0xc2f3143). `engine_3_0_set_fw_entry_info` 0xc301008 (mapping 0xc7c0660) calls
+`internal_cos_read_fw` at 0xc301080, saves the buffer into the engine struct;
+installed at engine +0x3e8 by `engine_init_pfn_ptr` 0xc2f3aec (0xc2f3beb) and
+called by `engine_sw_init` 0xc2f3778 (call *0x3e8 at 0xc2f3a94), itself called
+by `vcn_sw_init` 0xc2f2c8b (0xc2f2d37). `vcn_sw_init`/`vcn_hw_init` are the
+VCN SWIP entries registered by `_ipi_vcn_create_context` (0xc318892/0xc31889d).
+At boot `AMDHardware::init` 0xbe2ebb2 calls `initializeHWEngines` 0xbe2fcb8
+(vtable 0x600 at 0xbe2f044), which calls engine vtable +0x118 at 0xbe2fcde =
+`AMDVCN3HWEngine::init` 0xbe4a65a (VCN3 vtable 0xbf413a8/+0x118 ->
+0xbf414d0). So `vcnfw_hits=1` is the once-per-boot VCN engine SW init firmware
+registration (reads the image into the engine buffer); it is not PSP
+acceptance. PSP side: `psp_hw_init` 0xc2bbfe2 calls `psp_np_fw_load` 0xc2c1404
+at 0xc2bc13a (and `psp_power_up_event` at 0xc2bd249); it submits PSP cmd 6
+(0xc2c1679) over the entry list initialised by `psp_np_fw_init` 0xc2c0a98
+(called at 0xc2bc3c7). Whether that list contains VCN is still untraced.
+
+**Static VCN power/init triggers (`build/re/AMDRadeonX6000`, HWLibs).** Boot
+`initializeHWEngines` -> VCN3 `init` only registers/allocates channels+rings
+(no VCN register writes); `AMDHardware::powerUp` 0xbe300fc calls
+`powerUpHWEngines`/`startHWEngines` (0x608/0x618 at 0xbe3015c/0xbe3016c), whose
+VCN3 slots +0x138/+0x140/+0x148 are return-1 stubs (0xbe4aa2e/36/3e). The
+runtime path: `AMDAccelShared::CreateVcnContext` 0xbde2090 calls VCN vtable
++0x258 = `AMDVCNHWEngine::startQueue` 0xbe48c4c with channel 9 at 0xbde2220
+(after SetVCNClocks/SetVcnPMClientState); startQueue calls vtable +0x2d0 =
+`AMDVCN3HWEngine::initHardware` 0xbe4a976 (sites 0xbe48cb8 etc.), which
+forwards to the HW interface +0x118 (id 0xc). HWLibs writes live in
+`engine_3_0_static_initialize` 0xc2ff59b (`mmUVD_STATUS` 0x80 |= 4 at
+0xc2ff60e, `mmUVD_VCPU_CNTL` 0x156 |= 0x200 at 0xc2ff658, `mmUVD_MASTINT_EN`
+0xa1, `mmUVD_LMI_CTRL` 0x4a8) and `engine_3_0_disable_power_gating` 0xc2ffa3c/
+`engine_3_0_dpg_unsecure_initialize` 0xc300364 (`mmUVD_POWER_STATUS` 0x4),
+reached from `engine_initialize` 0xc2f4521 <- `vcn_start_queue` 0xc2f4cf8.
+So VCN is powered only when a VCN queue/context starts, not at boot. No
+existing read-only key exposes PSP fw status or an initHardware attempt.
+
+**Candidate order (risk low -> high).** A: static confirm whether VCN is in
+the PSP NP fw list passed to `psp_np_fw_init`; add an opt-in read-only PSP fw
+status key (existing `queryFwLoadingStatus`/CGS status, no mailbox write) if
+needed - no new code for the static part, new read-only code + reboot for
+runtime. B: probe/MM_INDEX direct read of `0x1fa00`/`0x1e200` with 0x98f8
+control - new read-only code + reboot. D: make Apple's real
+`CreateVcnContext`/`startQueue` path run (needs a hardware VideoToolbox
+session; currently not available) - medium risk, approval. C: direct VCN
+register writes or calling `initHardware` - highest risk, user approval, not
+done here.
+
+**Verdict.** This boot does not change p1g: control 0x242 good, VCN bases
+all-ones, PSP acceptance neither proven nor refuted; firmware-directory
+injection is proven, hardware acceptance is not; Phase 1 gate stays closed.
+Report: `docs/local/vcn-p1h-boot-check-report.md` (uncommitted).
