@@ -82801,3 +82801,59 @@ user's force run 22:06:36-37 (`vtdec[18756]`, `VTDecoderXPCService[18758]`).
   `AVD_CreateAVDAccelerator` returns 5 and fails before VCN. The smallest next
   step is read-only static confirmation of the VA2 failure sub-branch, not
   another hardware experiment.
+
+## vcn-p2i (2026-12-31) — VA2 err=5 pinned to identify device-id whitelist (0x1681 rejected); initDriverCapability is not the source
+
+Branch `wujie14-680m`, baseline HEAD `171d0f0073dab4ecbbfc89505ad90d3c3f16f224`,
+pure static read-only. No source/test/Makefile/system change, no sudo, no
+kext install/load, no boot-arg change, no reboot/push/main, no vtdec run.
+Report `docs/local/vcn-p2i-va2-identify-report.md` uncommitted. Bases
+re-derived: VA2 `0x7ffb10b00000`, AppleGVA `0x7ffa0c5c9000`.
+
+- **err=5 exact path:** VA2 `AVD_CreateAVDAccelerator` (`0x7ffb10b009e0`)
+  calls `IOAccelVideoContextGetConnect` (`0x7ffb10b8754e`), then
+  `identify` (`0x7ffb10b00d98`, flag=1) which does
+  `IOConnectCallMethod(connect, selector 0x100, …, out=&0x7ffb439ab9c0,
+  size=0x118)` and reads the u16 at `0x7ffb439ab9c4` (out+4) as the GPU
+  device-id. `identify` dispatch masks accept only AMD PCI IDs:
+  class0 0x67c0-0x67df subset, class1 0x67e0-0x67ff, class2 0x6860-0x687f,
+  class3 0x69a0-0x69af, class4 0x66a0-0x66af, class5 0x7310-0x731f,
+  class6 0x7360, class7 0x7340-0x7347, class8 0x73a0-0x73bf,
+  class9 0x73c0-0x73df, class10 0x73e0-0x73ff; anything else returns
+  default 11. `0x1681` is in none. Caller at `0x7ffb10b00b9a`
+  (`addl $-0xb; cmpl $1; ja 0xbf2`) sends 11/12 into the cleanup path,
+  which returns `r12d=5` at `0x7ffb10b00b43`. Therefore the logged
+  `AVD_api.Create failed err=5` is identify's hardcoded device-id whitelist
+  rejecting Rembrandt 0x1681 (PCI `device-id=<81160000>`).
+- **Other ret-5 paths ruled out:** null args (`0xa01`) not possible (GVA
+  passes stack pointers); config index/mask/table check (`0xac3/0xacc ->
+  0xb18`) passes because both GVA call sites build index=0,
+  mask=0xffffffff, table=&node+0x450, node is `bzero`'d (`node+0x44c=0`)
+  and `node+0x450` is a non-zero IOService id. No IORegistry property or
+  SWIP/`EnableSwVCN*` gate exists in VA2 (only `com.apple.spot`
+  CFPreferences perf keys); no VCN power/firmware interaction. **Correction
+  to p2h:** `initDriverCapability` nonzero failure returns **1**, not 5
+  (`0xc79` failure -> cleanup -> `0xb0e` -> `0xb3d movl $1,%r12d`), so it
+  cannot be the source of err=5.
+- **Patchability/gates:** VA2 has no signature/entitlement checks (imports
+  only CF/IOKit/IOAccelerator/IOSurface/libc). AppleGVA dlopens it and
+  searches `/Library/GPUBundles/` before `/System/Library/Extensions/`
+  (table at `0x7ffa0c691a24`, index 0 vs 1, `.bundle/Contents/MacOS/`
+  suffix `0x7ffa0c69935b`). `VTDecoderXPCService` has
+  `com.apple.security.cs.disable-library-validation=true`, so it will load
+  non-Apple dylibs. System VA2 is cache-only (cannot edit; RULES 24).
+- **Next-step ranking (design only, needs approval):** (1) cheapest
+  decisive test: in-process hook of identify inside `VTDecoderXPCService`
+  mapping 0x1681 to a supported class (e.g. 10) to see whether anything
+  past the whitelist works; reversible per-process, no SIP change, but
+  requires a user-space injection method that is not a launchd env var
+  (RULES 21); (2) if that works, persistent shadow bundle in
+  `/Library/GPUBundles` (needs rebuilding a loadable VA2 from the shared
+  cache — significant Mach-O work); (3) custom VA front-end over X6000
+  VCN (`AMDAccelVCNContext` exists) if Apple tables remain wrong for
+  Rembrandt VCN 3.1; (4) never patch system cache/SIP.
+- **Conclusion:** not a hardware wall — it is Apple VA2's user-space
+  device-id whitelist. Worth one low-risk whitelist-bypass experiment to
+  learn if the post-identify family tables/VCN path is usable; otherwise
+  stop or switch to a non-VA2 front-end. Do not add IOGVA properties or
+  board-id patches for this err=5.
