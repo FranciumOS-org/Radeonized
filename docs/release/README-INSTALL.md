@@ -1,12 +1,12 @@
-# Radeonized v2.0.1 - install notes
+# Radeonized v2.0.2 - install notes
 
-Read `RELEASE-v2.0.1.md` first: what is new, what does not work, and how to try an
+Read `RELEASE-v2.0.2.md` first: what is new, what does not work, and how to try an
 external display on another laptop.
 
 | Bundle | UUID | Goes to |
 |---|---|---|
-| `RembrandtGPU.kext` | `A4D6DFEF-5E06-30FC-B4D7-97C7082ABC4C` | OpenCore `EFI/OC/Kexts`, right after `Lilu.kext` |
-| `RBAMDFramebuffer.kext` | `4380DA62-099F-3D01-987A-DDD4242D48F3` | `/Library/Extensions`, then rebuild the auxiliary kext collection |
+| `RembrandtGPU.kext` | `82098723-8B9C-30F3-A7D5-CFBFEA32F722` | OpenCore `EFI/OC/Kexts`, right after `Lilu.kext` |
+| `RBAMDFramebuffer.kext` | `29EC0CBA-98EE-3BEA-8CB5-024ED69AE770` | `/Library/Extensions`, then rebuild the auxiliary kext collection |
 
 Replace **both**. Keep a way to boot without them.
 

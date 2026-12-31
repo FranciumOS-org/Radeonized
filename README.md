@@ -23,7 +23,7 @@
 Measured on one machine, an ASUS FA507NU (Ryzen 7 7735HS) on macOS Tahoe 26.7,
 with the firmware set to iGPU-only (Eco) mode. Everything is recorded in
 `docs/JOURNAL.md`; what changed in the latest release is in
-[`docs/RELEASE-v2.0.md`](docs/RELEASE-v2.0.md).
+[`docs/RELEASE-v2.0.2.md`](docs/RELEASE-v2.0.2.md).
 
 - **Metal 3 acceleration**, with Apple's compositor on the GPU. Geekbench 7
   Metal about 25k with 3 GB of video memory.

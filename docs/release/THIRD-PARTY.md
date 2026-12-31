@@ -34,6 +34,10 @@ twelve times on an accelerated boot and are functionally required, not ballast.
 what the PSP is handed. AMD's licence sets no condition about distributing the
 files unmodified; it grants distribution of copies in binary form.
 
+The plugin binary also carries `amdgpu/yellow_carp_vcn.bin` (video engine) from
+linux-firmware, under the same licence and terms. It is used only by opt-in
+video engine experiments.
+
 ## AMD display microcontroller firmware (DMCUB)
 
 The plugin binary also carries `amdgpu/yellow_carp_dmcub.bin` from
