@@ -69,6 +69,12 @@
   同采样阳性对照 `vcnst_ctl_gbaddr=0x242` 正常；VCN base[0] 与 base[1] 全部 `0xFFFFFFFF`
   → 整块无应答（未上电/未初始化最可能），PSP 接受与否仍未证。下一步：保持采样器运行做
   一次用户级解码尝试并前后对比 `vcnst_*`；`vcnst_verdict=1`。
+- VCN Phase 1h Infuse 对照（vcn-p1h，`5c3f4a3`，验收 `docs/local/vcn-p1h-acceptance.md`）：
+  打开 Infuse 前后 VCN 全部寄存器仍 `0xFFFFFFFF`（对照 0x242 正常，samples 560→584）；
+  静态：`vcnfw_hits=1` 是 boot 期 VCN 引擎 SW init 的 `cosReadFirmware` 调用，不是
+  PSP 接受证据；Infuse 未形成硬件解码请求，不是有效懒上电测试。下一步建议先做
+  静态的 PSP NP fw 列表确认（A），再做 MM_INDEX 只读交叉验证（B）。用户已移除探针
+  token 并重启。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -195,6 +201,8 @@
 | `vcn-p1f-acceptance.md` | vcn-p1f 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p1g-boot-check-report.md` | vcn-p1g 对照 boot 检查：阳性对照 0x242，VCN 两 base 全 1 |
 | `vcn-p1g-acceptance.md` | vcn-p1g 检查验收（通过，签 Particle-1，2026-12-30） |
+| `vcn-p1h-boot-check-report.md` | vcn-p1h Infuse 对照检查 + Apple 固件消费/上电路径静态追踪 |
+| `vcn-p1h-acceptance.md` | vcn-p1h 检查验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -236,6 +244,7 @@
 | `29488db` | vcn-p1e：首探针 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1e-boot-check-report.md` |
 | `480c1e3` | vcn-p1f：`-rbgpuvcnstat` 加同采样阳性对照与 VCN base[0] 读数 | `src/common/rb_vcn_stat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/vcn_stat_test.c`、`hosttest.c`、`docs/JOURNAL.md` | `vcn-p1f-report.md`、`vcn-p1f-acceptance.md` |
 | `51417c3` | vcn-p1g：对照 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1g-boot-check-report.md` |
+| `5c3f4a3` | vcn-p1h：Infuse 对照与固件/上电路径静态追踪（无源码改动） | `docs/JOURNAL.md` | `vcn-p1h-boot-check-report.md` |
 
 ## 6. 证据边界
 
