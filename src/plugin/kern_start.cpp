@@ -12599,6 +12599,11 @@ static void rbgpu_vcnstat_tick(void)
  * Refusals are codes; an invalid pointer is never dereferenced. */
 #define RB_PSPSTAT_PERIOD_MS  2000u
 #define RB_PSPSTAT_SETTLE_MS  1000u
+/* vcn-p1p: X6000 offsets (the unloaded kext's layout) kept as an in-boot
+ * control: on the loaded X6800 layout these must read 0 after init ran. */
+#define RB_PSPSTAT_X6000_COUNT_OFF    0x34a0u
+#define RB_PSPSTAT_X6000_STATUS14_OFF 0x106cu
+#define RB_PSPSTAT_X6000_STATUS42_OFF 0x1b5cu
 static int      g_pspstat_on = -1;
 static uint32_t g_pspstat_samples = 0;
 static uint64_t g_pspstat_last_ms = 0;
@@ -12676,6 +12681,12 @@ static void rbgpu_pspstat_sample(void)
     const uint32_t count = rbgpu_pspstat_rd32(psp, RB_PSPSTAT_COUNT_OFF);
     rbgpu_diag_set_num("pspstat_waitflag", flags & 1u);
     rbgpu_diag_set_num("pspstat_count", count);
+    rbgpu_diag_set_num("pspstat_old_count",
+                       rbgpu_pspstat_rd32(psp, RB_PSPSTAT_X6000_COUNT_OFF));
+    rbgpu_diag_set_num("pspstat_old_status14",
+                       rbgpu_pspstat_rd32(psp, RB_PSPSTAT_X6000_STATUS14_OFF));
+    rbgpu_diag_set_num("pspstat_old_status42",
+                       rbgpu_pspstat_rd32(psp, RB_PSPSTAT_X6000_STATUS42_OFF));
     if (count > RB_PSPSTAT_LIST_CAP) {
         rbgpu_diag_set_num("pspstat_refusal",
                            static_cast<uint32_t>(RB_PSPSTAT_E_COUNT));
@@ -12757,6 +12768,9 @@ static void rbgpu_pspstat_tick(void)
         rbgpu_diag_set_num("pspstat_vcn1_entry_ptr", 0u);
         rbgpu_diag_set_num("pspstat_waitflag", 0u);
         rbgpu_diag_set_num("pspstat_count", 0u);
+        rbgpu_diag_set_num("pspstat_old_count", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_old_status14", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_old_status42", 0xffffffffu);
         rbgpu_diag_set_num("pspstat_wait", g_pspstat_on ? 1u : 0u);
         rbgpu_diag_set_num("pspstat_obj", 0u);
         rbgpu_log("pspstat: -rbgpupspstat %s (read-only PSP NP fw fields, ids 14/42)",

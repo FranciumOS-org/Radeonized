@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* vcn-p1j: rb_pspstat.h against the 25G429 PSP field offsets and decoding. */
+/* vcn-p1j/p1p: rb_pspstat.h against the X6800 PSP field offsets and decoding. */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -21,19 +21,26 @@ int pspstat_tests(void)
 
     CHECK(RB_PSPSTAT_FW_ID_VCN0 == 14 && RB_PSPSTAT_FW_ID_VCN1 == 42,
           "VCN NP firmware ids are 14 and 42");
-    CHECK(RB_PSPSTAT_REC_BASE == 0xb58 && RB_PSPSTAT_REC_STRIDE == 0x64 &&
-          RB_PSPSTAT_SLOT_BASE == 0x2b28 && RB_PSPSTAT_SLOT_STRIDE == 4 &&
-          RB_PSPSTAT_LIST_BASE == 0x2c08 && RB_PSPSTAT_LIST_STRIDE == 0x28 &&
-          RB_PSPSTAT_COUNT_OFF == 0x34a0,
-          "offsets match _psp_np_fw_load/_psp_np_fw_init disassembly");
+    CHECK(RB_PSPSTAT_REC_BASE == 0xb08 && RB_PSPSTAT_REC_STRIDE == 0x64 &&
+          RB_PSPSTAT_SLOT_BASE == 0x2ad8 && RB_PSPSTAT_SLOT_STRIDE == 4 &&
+          RB_PSPSTAT_LIST_BASE == 0x2bb8 && RB_PSPSTAT_LIST_STRIDE == 0x28 &&
+          RB_PSPSTAT_COUNT_OFF == 0x3450 &&
+          RB_PSPSTAT_INIT_FLAGS_OFF == 0x3454 &&
+          RB_PSPSTAT_SNAP_SPAN == 0x3454,
+          "offsets match loaded X6800 _psp_np_fw_load/_psp_np_fw_init disassembly");
+    CHECK(0x34a0u - RB_PSPSTAT_COUNT_OFF == 0x50u &&
+          0x106cu - (RB_PSPSTAT_REC_BASE + RB_PSPSTAT_REC_STRIDE * 13u) == 0x50u &&
+          0x2c08u - RB_PSPSTAT_LIST_BASE == 0x50u &&
+          0x2b28u - RB_PSPSTAT_SLOT_BASE == 0x50u,
+          "X6000 offsets are exactly 0x50 above the loaded X6800 layout");
 
     uint32_t off = 0;
-    CHECK(rb_pspstat_rec_off(RB_PSPSTAT_FW_ID_VCN0, &off) == 0 && off == 0x106c,
-          "id 14 status record is psp+0x106c");
-    CHECK(rb_pspstat_rec_off(RB_PSPSTAT_FW_ID_VCN1, &off) == 0 && off == 0x1b5c,
-          "id 42 status record is psp+0x1b5c");
-    CHECK(rb_pspstat_rec_off(RB_PSPSTAT_FW_ID_MAX, &off) == 0 && off == 0x200c,
-          "id 54 status record is psp+0x200c");
+    CHECK(rb_pspstat_rec_off(RB_PSPSTAT_FW_ID_VCN0, &off) == 0 && off == 0x101c,
+          "id 14 status record is psp+0x101c");
+    CHECK(rb_pspstat_rec_off(RB_PSPSTAT_FW_ID_VCN1, &off) == 0 && off == 0x1b0c,
+          "id 42 status record is psp+0x1b0c");
+    CHECK(rb_pspstat_rec_off(RB_PSPSTAT_FW_ID_MAX, &off) == 0 && off == 0x1fbc,
+          "id 54 status record is psp+0x1fbc");
     CHECK(rb_pspstat_rec_off(0, &off) == -1 && rb_pspstat_rec_off(0x37, &off) == -1,
           "record id 0 and 0x37 refused");
     uint32_t keep = 0x5a5a5a5au;
@@ -43,12 +50,12 @@ int pspstat_tests(void)
     CHECK(rb_pspstat_rec_off(RB_PSPSTAT_FW_ID_VCN0, NULL) == -1,
           "null record output refused");
 
-    CHECK(rb_pspstat_slot_off(RB_PSPSTAT_FW_ID_VCN0, &off) == 0 && off == 0x2b60,
-          "id 14 completion slot is psp+0x2b60");
-    CHECK(rb_pspstat_slot_off(RB_PSPSTAT_FW_ID_VCN1, &off) == 0 && off == 0x2bd0,
-          "id 42 completion slot is psp+0x2bd0");
-    CHECK(rb_pspstat_slot_off(RB_PSPSTAT_FW_ID_MAX, &off) == 0 && off == 0x2c00,
-          "id 54 completion slot stays below the list at 0x2c08");
+    CHECK(rb_pspstat_slot_off(RB_PSPSTAT_FW_ID_VCN0, &off) == 0 && off == 0x2b10,
+          "id 14 completion slot is psp+0x2b10");
+    CHECK(rb_pspstat_slot_off(RB_PSPSTAT_FW_ID_VCN1, &off) == 0 && off == 0x2b80,
+          "id 42 completion slot is psp+0x2b80");
+    CHECK(rb_pspstat_slot_off(RB_PSPSTAT_FW_ID_MAX, &off) == 0 && off == 0x2bb0,
+          "id 54 completion slot stays below the list at 0x2bb8");
     CHECK(rb_pspstat_slot_off(0, &off) == -1 && rb_pspstat_slot_off(0x37, &off) == -1,
           "slot id 0 and 0x37 refused");
     CHECK(rb_pspstat_slot_off(RB_PSPSTAT_FW_ID_VCN0, NULL) == -1,
@@ -119,6 +126,35 @@ int pspstat_tests(void)
           "id 14 entry ok/size and status record decoded");
     CHECK(snap.ok42 == 1 && snap.size42 == sz42 && snap.status42 == st42,
           "id 42 entry ok/size and status record decoded (entry 0)");
+
+    /* vcn-p1p: a real X6800 post-_psp_np_fw_init object.  New offsets carry
+     * count 16, status 2 (id14/id42) and two list entries; the old X6000
+     * status offsets hold a sentinel that must never be reported. */
+    memset(buf, 0, sizeof(buf));
+    uint32_t xcnt = 16, xst = RB_PSPSTAT_ST_SUBMITTED;
+    uint32_t xid14 = RB_PSPSTAT_FW_ID_VCN0, xid42 = RB_PSPSTAT_FW_ID_VCN1;
+    uint32_t xsz14 = 574800u, xsz42 = 574800u;
+    uint32_t old_sentinel = 0xdeadbeefu;
+    memcpy(buf + 0x3450, &xcnt, 4);
+    memcpy(buf + 0x101c, &xst, 4);
+    memcpy(buf + 0x1b0c, &xst, 4);
+    memcpy(buf + 0x2bb8 + RB_PSPSTAT_LIST_ID_OFF, &xid14, 4);
+    memcpy(buf + 0x2bb8 + RB_PSPSTAT_LIST_SIZE_OFF, &xsz14, 4);
+    memcpy(buf + 0x2bb8 + RB_PSPSTAT_LIST_STRIDE + RB_PSPSTAT_LIST_ID_OFF, &xid42, 4);
+    memcpy(buf + 0x2bb8 + RB_PSPSTAT_LIST_STRIDE + RB_PSPSTAT_LIST_SIZE_OFF, &xsz42, 4);
+    memcpy(buf + 0x106c, &old_sentinel, 4);
+    memcpy(buf + 0x1b5c, &old_sentinel, 4);
+    rc = rb_pspstat_snap_scan(buf, sizeof(buf), &snap);
+    CHECK(rc == RB_PSPSTAT_OK && snap.refusal == RB_PSPSTAT_OK &&
+          snap.count == 16,
+          "X6800 post-init count is read at psp+0x3450");
+    CHECK(snap.ok14 == 1 && snap.status14 == RB_PSPSTAT_ST_SUBMITTED &&
+          snap.size14 == 574800u &&
+          snap.ok42 == 1 && snap.status42 == RB_PSPSTAT_ST_SUBMITTED &&
+          snap.size42 == 574800u,
+          "X6800 post-init id14/id42 decode at 0x101c/0x1b0c, not old 0x106c/0x1b5c");
+    CHECK(snap.status14 != old_sentinel && snap.status42 != old_sentinel,
+          "old X6000 status offsets are never reported");
 
     count = RB_PSPSTAT_LIST_CAP + 1u;
     memcpy(buf + RB_PSPSTAT_COUNT_OFF, &count, 4);

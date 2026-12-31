@@ -82206,3 +82206,48 @@ entry_ok=1, status=0, verdict=1 (LOADED). Withdraw p1k/p1m/p1n conclusions
 built on X6000 offsets ("list empty / init never ran / status 0 uninit");
 PSP acceptance of VCN remains UNKNOWN until the corrected read.
 Report: `docs/local/vcn-p1o-boot-check-report.md` (uncommitted).
+
+## vcn-p1p (2026-12-31) — `rb_pspstat.h` migrated to the loaded X6800HWLibs offsets; rebuild + hosttest + plugin ready for boot
+
+Branch `wujie14-680m`, baseline HEAD `e289e94`. Applied the vcn-p1o root
+cause: every PSP object offset moved by -0x50 from the unloaded X6000HWLibs
+layout to the loaded X6800HWLibs layout (`_psp_np_fw_init 0x125a5c0c`,
+`_psp_np_fw_load 0x125a6578`, `_psp_np_fw_load_wait_and_get_status 0x125a6a2e`,
+`_psp_get_firmware_load_status 0x125a1cfa`).
+
+| constant | old X6000 | new X6800 |
+|---|---:|---:|
+| `RB_PSPSTAT_COUNT_OFF` | 0x34a0 | 0x3450 |
+| `RB_PSPSTAT_INIT_FLAGS_OFF` (new) | 0x34a4 | 0x3454 |
+| `RB_PSPSTAT_REC_BASE` | 0xb58 | 0xb08 |
+| `RB_PSPSTAT_SLOT_BASE` | 0x2b28 | 0x2ad8 |
+| `RB_PSPSTAT_LIST_BASE` | 0x2c08 | 0x2bb8 |
+| `RB_PSPSTAT_SNAP_SPAN` | 0x34a4 | 0x3454 |
+| id14 / id42 status (derived) | 0x106c / 0x1b5c | 0x101c / 0x1b0c |
+
+`RB_PSPSTAT_SNAP_SPAN = COUNT_OFF + 4 = 0x3454` still covers the last inline
+list entry (0x3444). `pspstat_test.c` now asserts id14=0x101c, id42=0x1b0c,
+count=0x3450, list=0x2bb8, slot=0x2ad8, flags=0x3454, span=0x3454, and
+decodes a simulated X6800 post-init object with old-offset sentinels; it also
+checks the X6000 offsets are exactly +0x50. Break-it (restore old constants):
+11 real `FAIL pspstat` lines, 0 `error:`, exit 2; restoring X6800 constants:
+`hosttest: all passed`, 56 `ok pspstat` lines. Plugin built, UUID
+`466C88CF-157F-31F3-B6A9-37C8BBE0E239`, `kmutil libraries` SystemKernelExtensions.kc
+count 0, IOGraphicsFamily in plugin Info.plist 0.
+
+Added 3 optional in-boot old-offset controls to the `-rbgpupspstat` sampler:
+`pspstat_old_count` (psp+0x34a0), `pspstat_old_status14` (psp+0x106c),
+`pspstat_old_status42` (psp+0x1b5c); expected 0 after the X6800 init ran.
+No change to 2cc, `-rbgpuhevc`, display path, or default tokens.
+
+Next (user, not run by the subagent): `sudo tools/efi.sh install`,
+`sudo tools/efi.sh bootarg add -rbgpuvcnfw -rbgpupspstat`, reboot, then
+`ioreg -rl -c RembrandtGPUPeer | grep -aoE '"(pspinit_[a-z0-9_]+|pspnp_[a-z0-9_]+|pspstat_[a-z0-9_]+)" ?= ?[0-9]+'`.
+Expected: `pspinit_post_count=16`, `pspinit_post_status14=2`,
+`pspinit_verdict=1`, `pspnp_in_count=16`, `pspnp_in_ok14=1`,
+`pspnp_in_size14=574800`; `pspstat_verdict` may become 1/2/3; old-offset
+controls should read 0. Rollback: `sudo tools/efi.sh bootarg remove
+-rbgpuvcnfw -rbgpupspstat`. PSP acceptance of VCN still UNKNOWN until this
+boot reading. Re-check earlier X6000-based static conclusions from p1i/p1..p1n
+against X6800.
+Report: `docs/local/vcn-p1p-report.md` (uncommitted).
