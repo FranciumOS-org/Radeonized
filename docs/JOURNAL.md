@@ -81815,3 +81815,61 @@ done here.
 all-ones, PSP acceptance neither proven nor refuted; firmware-directory
 injection is proven, hardware acceptance is not; Phase 1 gate stays closed.
 Report: `docs/local/vcn-p1h-boot-check-report.md` (uncommitted).
+
+---
+
+## vcn-p1i (2026-12-31) — static: VCN is in the PSP NP fw list; engine fw buffer goes to PSP cmd 6
+
+Branch `wujie14-680m`, baseline HEAD `c1ab7aa` (confirmed). Pure static
+analysis of 25G429 `build/re/AMDRadeonX6000HWLibs`; no code/hardware changes,
+no sudo, no boot-args, no reboot, no push.
+
+- `psp_np_fw_load` 0xc2c1404 traverses a generic list: count `psp+0x34a0`,
+  records at `psp+0x2c08` stride 0x28 (id +0x04, buffer ptr +0x10, size
+  +0x18; `psp_np_fw_init` 0xc2c0a98 copies it at 0xc2c0ad6, sets flags at
+  psp+0x34a4). Per entry it copies the image to a PSP buffer
+  (psp+0x20e8/0x20f8 or 0xb38/0xb48, 0xc2c15e5), submits PSP cmd 6 at
+  0xc2c1679; id->GFX type via `_psp_cmd_km_fw_id_map` 0xc2c05dc (table
+  0xc637614).
+- The list is built from TTL set-entries (`ttl+0xa8`, count `ttl+0x7b0`)
+  appended by `_IpiSetFwEntry` 0xc30d6cf. `_ipi_vcn_sw_init_instance`
+  0xc318a31 calls `_IpiSetFwEntry` at 0xc318daf after the VCN SWIP callback
+  `vcn_sw_init` succeeds (0xc318d3a), with CGS id 0x14 (inst 0) / 0x15
+  (0xc318d8c-0xc318d96) and the engine fw ptr/size/handle. `_ipiPspCgsFwToPspFw`
+  0xc3163d9 (table 0xc77c5ec) maps 20->14, 21->42; the PSP id map maps
+  14->13 (GFX_FW_TYPE_VCN), 42->58. Failure strings: id 14 "VCN0 FW failed to
+  load", id 42 "VCN1 FW failed to load".
+- `_ipi_psp_hw_init` 0xc315f5b builds the PSP 0x28-byte array from the TTL
+  list; `psp_hw_init` 0xc2bbfe2 calls `psp_np_fw_init` at 0xc2bc3c7, runs
+  hardware init, then calls `psp_np_fw_load` at 0xc2bc13a. SW init (VCN
+  registration) runs before HW init (`_ttl_sw_init` 0xc30384e -> `_TlsSwInit`
+  0xc30aefb at 0xc303b44; `_ttl_hw_init` 0xc303b62 -> `_TlsHwInit` 0xc30b446
+  at 0xc303b9a).
+- `engine_3_0_set_fw_entry_info` 0xc301008 reads the image into the 1 MiB
+  engine buffer engine_impl+0x270 (alloc 0xc2f3a84, copy call 0xc301080) and
+  stores valid/+0x278, ptr/+0x280, size/+0x288, handle/+0x290 (0xc3010a8-
+  0xc3010c4); +0x298 set by `_set_fw_version`. `engine_sw_init` copies these
+  to out+0x28..0x48 (0xc2f3aac-adf, gated on engine_impl+0x2e0 == 0), which
+  `_ipi_vcn_sw_init_instance` turns into the TTL entry (0xc318d84-d9c); the
+  same ptr/size later feed `engine_hw_init` 0xc2f3e28 VCPU-cache setup
+  (check_fw_header 0xc2f3f03; copy 0xc2f3fd1). The AMDFirmware object is not
+  stored, only its copied bytes.
+- Linux: `amdgpu_vcn_setup_ucode` registers `AMDGPU_UCODE_ID_VCN + i`;
+  `amdgpu_psp_get_fw_type` maps VCN->GFX_FW_TYPE_VCN; `psp_load_non_psp_fw`
+  calls `psp_execute_ip_fw_load`. TOC is separate: `yellow_carp_toc.bin`
+  decodes (RLC_TABLE_OF_CONTENT at 0x200, ids 1..36) with no VCN id; VCN is
+  not in the TOC/autoload list.
+- Verdict: `vcnfw_hits=1` is followed (in the same SW init, on success) by
+  registration of the VCN entry in the PSP NP list, and boot PSP HW init
+  submits it via cmd 6 — not merely engine-local bookkeeping. Static wiring:
+  confirmed. That the injected boot actually registered/submitted:
+  likely/high (the VCN SW init return and engine_impl+0x2e0 are not in the
+  telemetry). PSP acceptance/loaded remains unknown: cmd 6 submit returning 0
+  (`psp_np_fw_load_ret=0`) only means `_psp_cmd_km_submit` accepted each
+  submission. Read-only next: read existing `psp_np_fw_load_ret` /
+  `psp_np_fw_load_calls`; or add opt-in read-only query of
+  `psp_get_firmware_load_status` 0xc2bcb84 (`_psp_np_fw_load_wait_and_get_
+  status` 0xc2c18ba) for id 14 (state psp+0xb58+0x64*(id-1), completion
+  psp+0x2b28+id*4; no new mailbox command). Do not use VCN MMIO/all-ones as a
+  PSP verdict, and no mailbox writes.
+Report: `docs/local/vcn-p1i-report.md` (uncommitted).
