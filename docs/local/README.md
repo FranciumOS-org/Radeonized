@@ -277,6 +277,8 @@
 | `vcn-p2a-acceptance.md` | vcn-p2a 静态复核验收（通过，签 Particle-1，2026-12-31） |
 | `vcn-p2b-va-driver-report.md` | vcn-p2b VA 驱动匹配与 VT 解码 no 的原因调查 |
 | `vcn-p2b-acceptance.md` | vcn-p2b 调查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p2c-report.md` | vcn-p2c `-rbgpuvahw` 视频属性发布报告 |
+| `vcn-p2c-acceptance.md` | vcn-p2c 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -330,6 +332,7 @@
 | `72966ef` | vcn-p1q：实机 PSP 加载读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1q-boot-check-report.md` |
 | `99d23fd` | vcn-p2a：X6800 静态复核（无源码改动） | `docs/JOURNAL.md` | `vcn-p2a-x6800-recheck-report.md` |
 | `32b92b4` | vcn-p2b：VA 驱动匹配静态调查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2b-va-driver-report.md` |
+| `3919308` | vcn-p2c：opt-in `-rbgpuvahw` 官方 Navi21 视频属性发布 | `src/common/rb_vahw.h`、`src/plugin/RembrandtGPUPeer.cpp/.hpp`、`tools/hosttest/vahw_test.c`、`hosttest.c`、`docs/JOURNAL.md` | `vcn-p2c-report.md`、`vcn-p2c-acceptance.md` |
 
 ## 6. 证据边界
 
