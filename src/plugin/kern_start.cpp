@@ -1581,15 +1581,61 @@ static int hooked_psp_dtm_init(void *psp_buf) {
     return ret;
 }
 
+/* vcn-p1l: read-only entry/exit snapshot of the PSP NP fw list, gated by the
+ * same opt-in token as the periodic sampler (-rbgpupspstat).  Never writes,
+ * never calls Apple's status function; invalid pointers and out-of-range
+ * counts publish a refusal code and are not dereferenced. */
+static void rbgpu_pspnp_publish(const char *side, const rb_pspstat_snap_t *s)
+{
+    char k[40];
+    snprintf(k, sizeof(k), "pspnp_%s_refusal", side);
+    rbgpu_diag_set_num(k, s->refusal);
+    snprintf(k, sizeof(k), "pspnp_%s_count", side);
+    rbgpu_diag_set_num(k, s->count);
+    snprintf(k, sizeof(k), "pspnp_%s_ok14", side);
+    rbgpu_diag_set_num(k, s->ok14);
+    snprintf(k, sizeof(k), "pspnp_%s_size14", side);
+    rbgpu_diag_set_num(k, s->size14);
+    snprintf(k, sizeof(k), "pspnp_%s_status14", side);
+    rbgpu_diag_set_num(k, s->status14);
+    snprintf(k, sizeof(k), "pspnp_%s_ok42", side);
+    rbgpu_diag_set_num(k, s->ok42);
+    snprintf(k, sizeof(k), "pspnp_%s_size42", side);
+    rbgpu_diag_set_num(k, s->size42);
+    snprintf(k, sizeof(k), "pspnp_%s_status42", side);
+    rbgpu_diag_set_num(k, s->status42);
+}
+
+static void rbgpu_pspnp_snapshot(void *psp_buf, const char *side)
+{
+    rb_pspstat_snap_t s;
+    s.refusal = RB_PSPSTAT_E_NO_PSP;
+    s.count = 0;
+    s.ok14 = s.size14 = s.status14 = 0;
+    s.ok42 = s.size42 = s.status42 = 0;
+    const uint64_t psp = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(psp_buf));
+    if (psp != 0 && rb_pspstat_ptr_ok(psp)) {
+        (void)rb_pspstat_snap_scan(
+            reinterpret_cast<const void *>(static_cast<uintptr_t>(psp)),
+            RB_PSPSTAT_SNAP_SPAN, &s);
+    }
+    rbgpu_pspnp_publish(side, &s);
+}
+
 static int hooked_psp_np_fw_load(void *psp_buf) {
     rbgpu_diag_inc("psp_np_fw_load_calls");
     rbgpu_log("_psp_np_fw_load entered: psp_buf=%p", psp_buf);
     if (psp_buf)
         g_pspstat_obj = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(psp_buf));
+    const int pspnp_on = rbgpu_arg("-rbgpupspstat") && !rbgpu_stock();
+    if (pspnp_on)
+        rbgpu_pspnp_snapshot(psp_buf, "in");
     int ret = 1;
     if (orig_psp_np_fw_load) {
         ret = orig_psp_np_fw_load(psp_buf);
     }
+    if (pspnp_on)
+        rbgpu_pspnp_snapshot(psp_buf, "out");
     rbgpu_log("_psp_np_fw_load returned %d", ret);
     rbgpu_diag_set_num("psp_np_fw_load_ret", ret);
     g_pspstat_load_seen++;

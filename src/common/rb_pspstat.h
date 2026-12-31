@@ -60,6 +60,22 @@
 #define RB_PSPSTAT_E_NO_PSP    1u
 #define RB_PSPSTAT_E_ID        2u
 #define RB_PSPSTAT_E_COUNT     3u
+#define RB_PSPSTAT_E_SPAN      4u
+#define RB_PSPSTAT_E_ARG       5u
+
+/* vcn-p1l: highest byte any snapshot read touches (count dword at 0x34a0). */
+#define RB_PSPSTAT_SNAP_SPAN   (RB_PSPSTAT_COUNT_OFF + 4u)
+
+typedef struct {
+    uint32_t refusal;
+    uint32_t count;
+    uint32_t ok14;
+    uint32_t size14;
+    uint32_t status14;
+    uint32_t ok42;
+    uint32_t size42;
+    uint32_t status42;
+} rb_pspstat_snap_t;
 
 #define RB_PSPSTAT_ST_LOADED       0u
 #define RB_PSPSTAT_ST_SUBMITTED    2u
@@ -117,6 +133,95 @@ static inline uint32_t rb_pspstat_verdict(uint32_t status, uint32_t entry_ok)
     if (status == RB_PSPSTAT_ST_SUBMITTED)
         return RB_PSPSTAT_V_PENDING;
     return RB_PSPSTAT_V_OTHER;
+}
+
+/* vcn-p1l: pure read-only entry/exit snapshot over a caller-provided span.
+ * Every load is bounded by span; count above the inline list capacity is
+ * refused with its value preserved (RULES 14), and nothing is dereferenced
+ * past span.  The plugin checks rb_pspstat_ptr_ok() before calling this. */
+static inline uint32_t rb_pspstat_rd32_bounded(const uint8_t *base,
+                                               uint32_t span, uint32_t off,
+                                               uint32_t *out)
+{
+    if (!base || !out || off > span || span - off < 4u)
+        return RB_PSPSTAT_E_SPAN;
+    uint32_t v;
+    const uint8_t *p = base + off;
+    v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    *out = v;
+    return RB_PSPSTAT_OK;
+}
+
+static inline uint32_t rb_pspstat_snap_id(const uint8_t *base, uint32_t span,
+                                          uint32_t count, uint32_t id,
+                                          uint32_t *ok, uint32_t *size,
+                                          uint32_t *status)
+{
+    uint32_t off = 0, v = 0;
+    uint32_t rc;
+    *ok = 0; *size = 0; *status = 0;
+    if (rb_pspstat_rec_off(id, &off) != 0)
+        return RB_PSPSTAT_E_ID;
+    rc = rb_pspstat_rd32_bounded(base, span, off, status);
+    if (rc != RB_PSPSTAT_OK)
+        return rc;
+    for (uint32_t i = 0; i < count && i < RB_PSPSTAT_LIST_CAP; i++) {
+        const uint32_t eoff = RB_PSPSTAT_LIST_BASE +
+                              i * RB_PSPSTAT_LIST_STRIDE;
+        if (eoff > span || span - eoff < RB_PSPSTAT_LIST_SIZE_OFF + 4u)
+            return RB_PSPSTAT_E_SPAN;
+        rc = rb_pspstat_rd32_bounded(base, span,
+                                     eoff + RB_PSPSTAT_LIST_ID_OFF, &v);
+        if (rc != RB_PSPSTAT_OK)
+            return rc;
+        if (v != id)
+            continue;
+        *ok = 1;
+        rc = rb_pspstat_rd32_bounded(base, span,
+                                     eoff + RB_PSPSTAT_LIST_SIZE_OFF, size);
+        if (rc != RB_PSPSTAT_OK)
+            return rc;
+        break;
+    }
+    return RB_PSPSTAT_OK;
+}
+
+static inline uint32_t rb_pspstat_snap_scan(const void *base, uint32_t span,
+                                            rb_pspstat_snap_t *out)
+{
+    const uint8_t *b = (const uint8_t *)base;
+    uint32_t count = 0, rc;
+    if (!b || !out)
+        return RB_PSPSTAT_E_ARG;
+    out->refusal = RB_PSPSTAT_E_ARG;
+    out->count = 0;
+    out->ok14 = out->size14 = out->status14 = 0;
+    out->ok42 = out->size42 = out->status42 = 0;
+    rc = rb_pspstat_rd32_bounded(b, span, RB_PSPSTAT_COUNT_OFF, &count);
+    if (rc != RB_PSPSTAT_OK) {
+        out->refusal = rc;
+        return rc;
+    }
+    out->count = count;
+    if (count > RB_PSPSTAT_LIST_CAP) {
+        out->refusal = RB_PSPSTAT_E_COUNT;
+        return RB_PSPSTAT_E_COUNT;
+    }
+    rc = rb_pspstat_snap_id(b, span, count, RB_PSPSTAT_FW_ID_VCN0,
+                            &out->ok14, &out->size14, &out->status14);
+    if (rc != RB_PSPSTAT_OK) {
+        out->refusal = rc;
+        return rc;
+    }
+    rc = rb_pspstat_snap_id(b, span, count, RB_PSPSTAT_FW_ID_VCN1,
+                            &out->ok42, &out->size42, &out->status42);
+    if (rc != RB_PSPSTAT_OK) {
+        out->refusal = rc;
+        return rc;
+    }
+    out->refusal = RB_PSPSTAT_OK;
+    return RB_PSPSTAT_OK;
 }
 
 #endif

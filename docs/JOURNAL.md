@@ -82000,3 +82000,32 @@ in_ok14. (3) Only if still unresolved: hook `_psp_np_fw_init` 0xc2c0a98 to
 log its count argument and source list. Do not call
 `_psp_get_firmware_load_status` (writes records/slots) and do not use VCN
 MMIO. Full report: `docs/local/vcn-p1k-boot-check-report.md` (uncommitted).
+
+---
+
+## vcn-p1l (2026-12-31) — read-only entry/exit snapshot in `hooked_psp_np_fw_load`
+
+Branch `wujie14-680m`, baseline HEAD `3f4c9b8`. Adds `rb_pspstat_snap_t` and a
+bounded scanner in `src/common/rb_pspstat.h` (`rb_pspstat_snap_scan`,
+`RB_PSPSTAT_SNAP_SPAN=0x34a4`; refusals `E_SPAN=4`, `E_ARG=5`), and calls it
+from `hooked_psp_np_fw_load` before and after `orig_psp_np_fw_load`. Snapshots
+read only: count `psp+0x34a0` (<=0x37), list entries `psp+0x2c08` stride 0x28
+for ids 14/42 (id `+0x04`, size `+0x18`) and status records
+`psp+0xb58+0x64*(id-1)`. Guarded by `rb_pspstat_ptr_ok` (kalloc range) and
+per-load span checks; invalid pointer/count/span publish refusal codes without
+dereference. Diagnostics are gated on the existing opt-in
+`-rbgpupspstat` (+ `!rbgpu_stock()`): `pspnp_{in,out}_{refusal,count,ok14,
+size14,status14,ok42,size42,status42}`; default boot unchanged.
+
+Hosttest: `env -u DYLD_INSERT_LIBRARIES make hosttest` all pass (new snapshot
+cases). Break-it: removing the count>0x37 guard gave 2 FAIL; removing the span
+guard first tripped `-Werror` (unused span), then with `(void)span` gave 1
+FAIL (`span shorter...`); restored and green. `make plugin` OK; UUID
+`579DB68F-C281-3259-82B3-BFBF55E42043`; `kmutil libraries` SystemKernelExtensions
+count 0; `IOGraphicsFamily` in Info.plist 0.
+
+User steps: `sudo tools/efi.sh install` -> `sudo tools/efi.sh bootarg add
+-rbgpuvcnfw -rbgpupspstat` -> reboot -> `ioreg -rl -c RembrandtGPUPeer |
+grep -aoE '"(pspnp_[a-z0-9_]+|pspstat_[a-z0-9_]+)" ?= ?[0-9]+'` -> read
+in_count/in_ok14/in_status14 vs out_status14 -> rollback `bootarg remove`.
+Report: `docs/local/vcn-p1l-report.md` (uncommitted).

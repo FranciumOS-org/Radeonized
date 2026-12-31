@@ -2,6 +2,7 @@
 /* vcn-p1j: rb_pspstat.h against the 25G429 PSP field offsets and decoding. */
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "rb_pspstat.h"
 
@@ -85,6 +86,58 @@ int pspstat_tests(void)
           "missing entry wins over status 4");
     CHECK(rb_pspstat_verdict(1, 1) == RB_PSPSTAT_V_OTHER,
           "unknown status with entry is OTHER");
+
+    /* vcn-p1l: entry/exit snapshot over a bounded span. */
+    static uint8_t buf[RB_PSPSTAT_SNAP_SPAN];
+    rb_pspstat_snap_t snap;
+    memset(buf, 0, sizeof(buf));
+    uint32_t rc = rb_pspstat_snap_scan(buf, sizeof(buf), &snap);
+    CHECK(rc == RB_PSPSTAT_OK && snap.refusal == RB_PSPSTAT_OK,
+          "snapshot of zeroed PSP object succeeds");
+    CHECK(snap.count == 0 && !snap.ok14 && !snap.ok42,
+          "empty list reports count 0 and no VCN entries");
+    CHECK(snap.status14 == 0 && snap.status42 == 0,
+          "status records are still read when the list is empty");
+
+    memset(buf, 0, sizeof(buf));
+    uint32_t count = 2;
+    memcpy(buf + RB_PSPSTAT_COUNT_OFF, &count, 4);
+    uint32_t st14 = 0x11223344u, st42 = 0x55667788u;
+    memcpy(buf + RB_PSPSTAT_REC_BASE + RB_PSPSTAT_REC_STRIDE * 13u, &st14, 4);
+    memcpy(buf + RB_PSPSTAT_REC_BASE + RB_PSPSTAT_REC_STRIDE * 41u, &st42, 4);
+    uint32_t id42 = 42, sz42 = 0xaaaa0001u;
+    memcpy(buf + RB_PSPSTAT_LIST_BASE + RB_PSPSTAT_LIST_ID_OFF, &id42, 4);
+    memcpy(buf + RB_PSPSTAT_LIST_BASE + RB_PSPSTAT_LIST_SIZE_OFF, &sz42, 4);
+    uint32_t id14 = 14, sz14 = 0xbbbb0002u;
+    const uint32_t e1 = RB_PSPSTAT_LIST_BASE + RB_PSPSTAT_LIST_STRIDE;
+    memcpy(buf + e1 + RB_PSPSTAT_LIST_ID_OFF, &id14, 4);
+    memcpy(buf + e1 + RB_PSPSTAT_LIST_SIZE_OFF, &sz14, 4);
+    rc = rb_pspstat_snap_scan(buf, sizeof(buf), &snap);
+    CHECK(rc == RB_PSPSTAT_OK && snap.count == 2,
+          "snapshot reads the list count");
+    CHECK(snap.ok14 == 1 && snap.size14 == sz14 && snap.status14 == st14,
+          "id 14 entry ok/size and status record decoded");
+    CHECK(snap.ok42 == 1 && snap.size42 == sz42 && snap.status42 == st42,
+          "id 42 entry ok/size and status record decoded (entry 0)");
+
+    count = RB_PSPSTAT_LIST_CAP + 1u;
+    memcpy(buf + RB_PSPSTAT_COUNT_OFF, &count, 4);
+    rc = rb_pspstat_snap_scan(buf, sizeof(buf), &snap);
+    CHECK(rc == RB_PSPSTAT_E_COUNT && snap.refusal == RB_PSPSTAT_E_COUNT &&
+          snap.count == RB_PSPSTAT_LIST_CAP + 1u,
+          "count above 0x37 refused with E_COUNT and value published");
+    CHECK(snap.ok14 == 0 && snap.ok42 == 0,
+          "refused count scans no entries");
+
+    rc = rb_pspstat_snap_scan(buf, RB_PSPSTAT_COUNT_OFF + 3u, &snap);
+    CHECK(rc == RB_PSPSTAT_E_SPAN && snap.refusal == RB_PSPSTAT_E_SPAN &&
+          snap.count == 0,
+          "span shorter than the count dword refused with E_SPAN, count 0");
+
+    rc = rb_pspstat_snap_scan(NULL, sizeof(buf), &snap);
+    CHECK(rc == RB_PSPSTAT_E_ARG, "null snapshot base refused");
+    rc = rb_pspstat_snap_scan(buf, sizeof(buf), NULL);
+    CHECK(rc == RB_PSPSTAT_E_ARG, "null snapshot output refused");
 
     return fails;
 }
