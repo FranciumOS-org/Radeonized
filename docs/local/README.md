@@ -281,6 +281,8 @@
 | `vcn-p2c-acceptance.md` | vcn-p2c 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p2d-boot-check-report.md` | vcn-p2d vahw 实机检查：vtcaps H.264/HEVC YES |
 | `vcn-p2d-acceptance.md` | vcn-p2d 检查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p2e-report.md` | vcn-p2e `vtdec` 硬件解码探针工具报告 |
+| `vcn-p2e-acceptance.md` | vcn-p2e 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -336,6 +338,7 @@
 | `32b92b4` | vcn-p2b：VA 驱动匹配静态调查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2b-va-driver-report.md` |
 | `3919308` | vcn-p2c：opt-in `-rbgpuvahw` 官方 Navi21 视频属性发布 | `src/common/rb_vahw.h`、`src/plugin/RembrandtGPUPeer.cpp/.hpp`、`tools/hosttest/vahw_test.c`、`hosttest.c`、`docs/JOURNAL.md` | `vcn-p2c-report.md`、`vcn-p2c-acceptance.md` |
 | `0574308` | vcn-p2d：vahw 实机读数检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2d-boot-check-report.md` |
+| `df6d576` | vcn-p2e：`tools/vtdec.m` 硬件解码探针工具 + Makefile target | `tools/vtdec.m`、`Makefile`、`docs/JOURNAL.md` | `vcn-p2e-report.md`、`vcn-p2e-acceptance.md` |
 
 ## 6. 证据边界
 
