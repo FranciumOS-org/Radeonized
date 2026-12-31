@@ -82662,3 +82662,78 @@ uncommitted.
 - **Conclusion:** this boot's failure is AppleGVA's `AVDCreateGPUAccelerators`
   ("Error loading GPU renderer") before any VA/VCN context; VCN all-ones is
   consistent. Next action is the read-only GVA AVD-list investigation.
+
+## vcn-p2g (2026-12-31) — AVD list empty because AppleGVA drops the AMD entries on this board-id, not because no AVD node exists
+
+Branch `wujie14-680m`, baseline HEAD `903f975`, read-only static + log/ioreg
+analysis on macOS 26.7.4 (25G429). No source/test/Makefile change, no sudo, no
+kext install/load, no boot-arg change, no reboot/push/main, no register or
+mailbox write, `vtdec` not run. Report
+`docs/local/vcn-p2g-avd-list-report.md` uncommitted. AppleGVA base re-derived
+on this OS: `0x7ffa0c5c9000` (`dscbase.sh`), same anchors as p2f.
+
+- **Who fills `0x7ffa43422140`:** the global is a linked-list head of 0x468-byte
+  AVD records. Only two stores target it in AppleGVA: `0x7ffa0c5ec475` (function
+  `0x7ffa0c5ec1d2`, offline codec table; device id `0x1080000 | n`) and
+  `0x7ffa0c5edbca` (function `0x7ffa0c5ed50a`, `AVDLoadAllGPUAccelerators`).
+  The online loader enumerates **all** `IOService` (`0x7ffa0c5ed935`), requires
+  property `IOGVACodec` (presence only, value not compared;
+  `0x7ffa0c5ed986-0x7ffa0c5ed999`), skips nodes with `IOPCITunnelled`
+  (`0x7ffa0c5ed9a9`), requires `IODVDBundleName` (`0x7ffa0c5eda7f`) and
+  `IOVARendererID` (`0x7ffa0c5edc21`, stored at node +0x428), opens the bundle
+  via `/System/Library/Extensions/<bundle>.bundle/Contents/MacOS/` (fallback
+  `/Library/GPUBundles/`) and dlsyms `AVD_CreateAVDAccelerator` /
+  `AVD_DestroyAVDAccelerator` (`0x7ffa0c5ec533`; node +0x438/+0x440), then
+  marks the record active (+0x463=1) if `IOGVACodec` is present
+  (`0x7ffa0c5edd06-0x7ffa0c5edd3d`). The live node satisfies all four
+  properties (`IOGVACodec=AMDVCN2`, `IODVDBundleName=AMDRadeonVADriver2`,
+  `IOVARendererID=16908292 = 0x1020004`, no `IOPCITunnelled`).
+- **`AVDGetGPUAccelerators` (`0x7ffa0c5ecbac`) filters by board-id:**
+  it scans the list and puts device id `0x1020004` into the AMD array
+  (`0x7ffa0c5eccf2 btl %edi,%ecx` with mask 0x15) rather than the single
+  `%r14` entry (`0x1080001..` group). Before returning it reads `board-id`
+  through `0x7ffa0c5ee1bf` (IOPlatformExpertDevice key `board-id`) and compares
+  it to three hardcoded values: `Mac-F60DEB81FF30ACF6` (`0x7ffa0c699893` →
+  `0x7ffa0c5ecea3`), `Mac-7BA5B2D9E42DDD94` (`0x7ffa0c69987e` →
+  `0x7ffa0c5ecf03`), `Mac-27AD2F918AE68F61` (`0x7ffa0c6998a8` →
+  `0x7ffa0c5ecf25`). On no match only `%r14` is returned
+  (`0x7ffa0c5ece30 testq %r14,%r14; 0x7ffa0c5ece33 je 0x7ffa0c5ecfe5`); since
+  `%r14` is empty, the AMD array is discarded → empty vector.
+- **Force bypass (not taken):** before the board check, four CFPreferences
+  booleans in domain `com.apple.AppleGVA` are read (`0x7ffa0c5ecd50-0x7ffa0c5ecdc2`):
+  `gvaForceAMDAVCDecode` with flow 2, `gvaForceAMDAVCEncode` with flow 11,
+  `gvaForceAMDHEVCDecode` with flow 14, `gvaForceAMDKE` any flow. If matched
+  it logs `force AMD for flow_id %d` and appends the AMD array
+  (`0x7ffa0c5ece4d`).
+- **Read-only live evidence:** `ioreg -c IOPlatformExpertDevice -d 2` gives
+  `board-id = <"Mac-5F9802EFE386AA28">` (model `MacBookPro16,2`) — not one of
+  the three. `defaults read com.apple.AppleGVA` → domain does not exist, so no
+  force flag. This boot log has 6 `AVDCreateGPUAccelerators: Error loading GPU
+  renderer` lines (20:42, 21:33, 21:37, ...) and **no** AppleGVA
+  `AVDGetGPUAccelerators`/`no plugin`/`invalid boardId`/`LoadAllGPUAccelerators`
+  line (the 5 substring matches are the `log` command's own argv). Absence of
+  `no plugin` (`0x7ffa0c5ecd27`, string `0x7ffa0c699814`, same log level as the
+  error that did appear) means the raw list was not empty; the AMD node was
+  dropped at the board gate.
+- **Caller:** `0x7ffa0c5ed01c` calls `0x7ffa0c5ecbac` at `0x7ffa0c5ed065`;
+  `0x7ffa0c5ed07b` sees begin==end and jumps to `0x7ffa0c5ed32d`, logs the
+  string via `0x7ffa0c5ed332` (string `0x7ffa0c699407`) and returns `0xa`
+  (`0x7ffa0c5ed374`). It also re-checks device ids (accepts `0x1020004`) and
+  requires node +0x438 non-null (`0x7ffa0c5ed18f`), never reached.
+- **Next (risk order):** (1) read-only: keep defaults/board-id/log as evidence,
+  and on the next `vtdec` run use `log stream --level debug` for
+  `VTDecoderXPCService|vtdec` to catch the `force AMD`/`no plugin` line;
+  (2) user-run, no code, no reboot: set a per-user `com.apple.AppleGVA`
+  force flag, first `gvaForceAMDHEVCDecode` for HEVC decode then
+  `gvaForceAMDAVCDecode` for AVC decode, run the existing `vtdec` case, watch
+  whether `AVD_CreateAVDAccelerator` is reached (rollback
+  `defaults delete com.apple.AppleGVA`); (3) no `IOGVA*` property additions —
+  the node already carries the official keys and the device id is accepted;
+  (4) only if force is rejected/fails, consider new code (GVA board-id gate or
+  an allowed SMBIOS board-id) in a new approved phase.
+- **Conclusion:** the AVD list AppleGVA returns is empty because the machine's
+  board-id `Mac-5F9802EFE386AA28` is not in `AVDGetGPUAccelerators`'s
+  three-board allowlist and no `gvaForceAMD*` preference is set. The VA2 node
+  exists and passes LoadAll; `AVDCreateGPUAccelerators` fails at its empty
+  check. The smallest next test is a user-level CFPreferences force key, not a
+  property or source change.
