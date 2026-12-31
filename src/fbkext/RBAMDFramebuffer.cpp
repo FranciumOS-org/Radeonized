@@ -13,6 +13,9 @@
 #include "rb_dpdto.h" /* 3bnd-dq: DTO PHASE, the pixel clock, for the native rate */
 #include "rb_aux.h"     /* #13: RB_AUX_COUNT */
 #include "rb_osver.h"
+#include "rb_cursor.h"   /* 3bnd-ii: rb_resv_end, rb_aty_offset */
+#include "rb_dmubrgn.h"
+
 #include <libkern/version.h>
 
 #include <IOKit/IOLib.h>
@@ -1378,8 +1381,19 @@ bool RBAMDFramebuffer::start(IOService *provider)
                         want, mb);
                 }
             }
-            UInt64 offset = (UInt64)mb << 20;
+            /* 3bnd-ii (#16): move the window above what the plugin reserves
+             * at the bottom of video memory and above the boot picture. */
+            PE_Video pv {};
+            getPlatform()->getConsoleInfo(&pv);
+            const uint64_t boot = (uint64_t)pv.v_rowBytes * pv.v_height;
+            const uint64_t resvEnd = rb_resv_end(
+                argOn("-rbgpudmubmove") ? RB_DMUBRGN_NDRV1_WIDE : 0u,
+                argOn("-rbgpufbcursor"), boot);
+            UInt64 offset = rb_aty_offset((uint64_t)mb << 20, resvEnd, boot);
             UInt64 size   = geoAper;
+            setProperty("RBFBAtyResvEnd", resvEnd, 64);
+            setProperty("RBFBAtyShifted", offset != ((UInt64)mb << 20));
+            mb = (UInt32)(offset >> 20);
 
             setProperty("ATY,fb_offset", &offset, (unsigned int)sizeof(offset));
             setProperty("ATY,fb_size",   &size,   (unsigned int)sizeof(size));

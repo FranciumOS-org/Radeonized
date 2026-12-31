@@ -6766,14 +6766,13 @@ static int g_reserve_rec_count = 0;
 
 /* 3bnd-gr: how far Apple's permanent reservation has to reach on this boot. */
 static uint64_t rbgpu_resv_end(void) {
-    uint64_t end = rbgpu_arg("-rbgpudmubmove") ? RB_DMUBRGN_NDRV1_WIDE : 0u;
-    if (rbgpu_arg("-rbgpufbcursor") && IOService::getPlatform()) {
-        PE_Video v {};
+    PE_Video v {};
+    const bool cursor = rbgpu_arg("-rbgpufbcursor") && IOService::getPlatform();
+    if (cursor) {
         IOService::getPlatform()->getConsoleInfo(&v);
-        const uint64_t cur = rb_cursor_vram_off(static_cast<uint64_t>(v.v_rowBytes) * v.v_height);
-        if (cur && cur + RB_CUR_RESV_BYTES > end) end = cur + RB_CUR_RESV_BYTES;
     }
-    return end;
+    return rb_resv_end(rbgpu_arg("-rbgpudmubmove") ? RB_DMUBRGN_NDRV1_WIDE : 0u, cursor,
+                       static_cast<uint64_t>(v.v_rowBytes) * v.v_height);
 }
 
 static bool hooked_AMDHWMemory_reserve(void *this_ptr, void *elem, uint64_t offset, uint64_t size, bool flag, int originator) {
@@ -20011,21 +20010,14 @@ void RGPU::init() {
     rbgpu_diag_set_num("fbaccel_on", g_fbaccel_on ? 1 : 0);
 
     g_vbl_on = rbgpu_arg("-rbgpuvbl");
-    char vblbuf[32] {};
+    // 3bnd-ii (#16): XNU hands `name=<digits>` over as a binary int, so the old
+    // string read parsed it to 0 and the argument never applied.
     uint32_t vblraw = 0;   /* #8: the value the arg asked for, accepted or not */
-    if (lilu_get_boot_args("rbgpuvblhz", vblbuf, sizeof(vblbuf) - 1) && vblbuf[0]) {
-        uint32_t v = 0;
-        for (const char *c = vblbuf; *c >= '0' && *c <= '9'; c++)
-            v = v * 10 + static_cast<uint32_t>(*c - '0');
-        /* #8: recorded BEFORE the bound test, so a refused value is a reading
-         * rather than indistinguishable from an absent one. */
-        vblraw = v;
-        if (v >= 20000 && v <= 400000) {    // 20-400 Hz, refuse nonsense
-            g_vbl_mhz = v;
-        } else {
-            rbgpu_log("2ou: rbgpuvblhz=%s is outside 20000-400000 mHz - ignored, "
-                      "keeping %u", vblbuf, g_vbl_mhz);
-        }
+    if (rbgpu_boot_argn_u32("rbgpuvblhz", 20000, 400000, &vblraw, &vblraw)) {
+        g_vbl_mhz = vblraw;
+    } else if (vblraw) {
+        rbgpu_log("2ou: rbgpuvblhz=%u is outside 20000-400000 mHz - ignored, keeping %u",
+                  vblraw, g_vbl_mhz);
     }
     // 2ov: the vblank pump, separate from -rbgpuvbl so the two halves stay
     // independently attributable. The period follows the same rate.
@@ -20040,7 +20032,7 @@ void RGPU::init() {
      * 20000-400000 mHz bound) is distinguishable from an absent one rather
      * than both reading as the default. */
     rbgpu_diag_set_num("vbl_mhz", g_vbl_mhz);
-    rbgpu_diag_set_num("vbl_mhz_arg", vblbuf[0] ? (uint64_t)vblraw : 0);
+    rbgpu_diag_set_num("vbl_mhz_arg", vblraw);
     rbgpu_log("2ov: vblank pump %s (period %u us)",
               g_vblp_on ? "ARMED by -rbgpuvblpump" : "off (add -rbgpuvblpump)",
               g_vblp_us);

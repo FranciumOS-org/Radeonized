@@ -80066,3 +80066,22 @@ bringup. The login app's HEVC session: allocated -> controllers in **26 ms**
 (was 25 s). `vcnstatic_applied` 0: the setting is read before power, so this is
 Apple's own secure DPG start, working. The PSP hang was an unpowered VCN;
 `-rbgpuvcnstatic` is not needed. No frame encoded yet.
+
+## 3bnd-ii (2026-12-31): #16, the ATY window overlapped the cursor reservation
+
+Panels whose boot picture puts the cursor at 16 MB (2560x1600) had the NDRV
+reservation end at 17 MB while `ATY,fb_offset` stayed 16 MB, so Apple's reserve
+failed and the panel stayed on the boot frame. `rb_resv_end` / `rb_aty_offset`
+(rb_cursor.h) are now shared by plugin and framebuffer; the window also clears
+the boot picture (4K). `RBFBAtyResvEnd`, `RBFBAtyShifted`. 1080p unchanged.
+Also from the report: `rbgpuvblhz` was read as a string, but XNU gives a binary
+int, so it never applied. hosttest breaks fire. Built; not run on any panel
+that needs it (the reporter verified their own version of the same fix).
+
+## 3bnd-ij (2026-12-24, recorded late): a frame reaches VCN, which never finishes
+
+With VCN powered and `-rbgpummhub`, the 1-frame encode got past SDMA; then
+`VCN0EncLLQ` TS 1 never completed (ring enabled, 0 VM faults) and the GPU reset
+every few seconds until reboot (the stuck job stays queued after the process
+is killed). Lead, unchecked: doorbell range for VCN on this NBIO. User removed
+`-rbgpuhevc -rbgpuvcnstatic` (Claude ran `efi.sh` at their request).

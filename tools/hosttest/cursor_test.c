@@ -97,5 +97,21 @@ int cursor_tests(void) {
         if (fails) break;
     }
     ck(rb_cursor_vram_off(0) == 0 && rb_cursor_vram_off(1ull << 31) == 0, "unknown or absurd: none");
+    /* 3bnd-ii (#16): the framebuffer's window starts above the reservation. */
+    {
+        const uint64_t mb = 1ull << 20, want = 16 * mb, dmub = 10 * mb;
+        const uint64_t p1080 = 1920 * 1080 * 4, p1600 = 2560 * 1600 * 4, p4k = 3840 * 2160 * 4;
+        ck(rb_aty_offset(want, rb_resv_end(dmub, 1, p1080), p1080) == want, "1080p: stays at 16 MB");
+        ck(rb_resv_end(dmub, 1, p1600) == 17 * mb &&
+           rb_aty_offset(want, rb_resv_end(dmub, 1, p1600), p1600) == 17 * mb,
+           "2560x1600: above the cursor's 17 MB");
+        ck(rb_aty_offset(want, rb_resv_end(dmub, 0, p1600), p1600) == want,
+           "2560x1600 without the cursor: 16 MB");
+        ck(rb_aty_offset(want, rb_resv_end(dmub, 1, p4k), p4k) >= p4k + RB_CUR_RESV_BYTES &&
+           rb_aty_offset(want, rb_resv_end(0, 0, p4k), p4k) >= p4k, "4K: above the boot picture");
+        ck(rb_aty_offset(32 * mb, rb_resv_end(dmub, 1, p1600), p1600) == 32 * mb,
+           "a higher boot-arg value is kept");
+        ck(rb_aty_offset(want, 0, 1ull << 31) == want, "an absurd picture size is ignored");
+    }
     return fails;
 }

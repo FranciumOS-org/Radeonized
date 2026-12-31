@@ -117,6 +117,27 @@ static inline uint64_t rb_cursor_vram_off(uint64_t boot_bytes) {
     return off <= RB_CUR_VRAM_MAX ? off : 0u;
 }
 
+/* 3bnd-ii (#16): how far the reservation at the bottom of video memory reaches
+ * (the moved DMCUB region and the cursor buffers), and the first byte the
+ * framebuffer's ATY window may use. The window must start above both it and the
+ * boot picture: an overlap of 1 MB left a 2560x1600 panel on the boot frame.
+ * The plugin and the framebuffer both ask here. */
+static inline uint64_t rb_resv_end(uint64_t dmub_end, int cursor_on, uint64_t boot_bytes) {
+    uint64_t end = dmub_end;
+    if (cursor_on) {
+        const uint64_t cur = rb_cursor_vram_off(boot_bytes);
+        if (cur && cur + RB_CUR_RESV_BYTES > end) { end = cur + RB_CUR_RESV_BYTES; }
+    }
+    return end;
+}
+
+static inline uint64_t rb_aty_offset(uint64_t want, uint64_t resv_end, uint64_t boot_bytes) {
+    uint64_t low = resv_end;
+    if (boot_bytes <= RB_CUR_VRAM_MAX && boot_bytes > low) { low = boot_bytes; }
+    low = (low + 0xFFFFFull) & ~0xFFFFFull;
+    return want > low ? want : low;
+}
+
 /* 3bnd-gn: the DAL's idea of where video memory starts is 0x1_00000000; this
  * chip's is 0xF4_00000000 (same offsets, as in the DMCUB windows). For pipes
  * 1..3 the cursor's address-high word is translated, or HUBP fetches nothing it
