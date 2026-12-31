@@ -80095,3 +80095,15 @@ gate exists to prevent. Now 25 ms polls to 20 s, then 250 ms to 120 s
 the sentinel's 180 s. Not reproduced here. Unknown: why HWLibs was late, and
 whether a WindowServer already running picks up a late accelerator
 (`hwlibs_gate_ms` > 20000 with Metal answers it).
+
+## 3bnd-im (2026-12-31): the engine read its ring; the doorbell is not the problem
+
+The hang report of 3bnd-ij, re-read: encoder ring registers are seg1 0x7eaa..
+(`_QueueBaseLo/../Wdptr` tables: idx1 = 0xaf..0xb3). Low-latency ring RPTR
+`0x20` = WPTR `0x20`: VCN fetched the frame. Only the completion write is
+missing. The report's MM fault status is `deadbeef` (Apple reads 2.0 offsets).
+MMHUB classes in X6000 have only the VM_REGS table. HWLibs picks the hub setup
+from the GC version (`_vm_ip_version_mapping`): 10.3.3 -> `vm_10_3_3` ->
+`mmhub_2_3_0` (right); 10.3.0 -> `mmhub_2_1_0` (Navi). Which one runs here is
+not known. Built: rbpoke may read 33 MMHUB registers (`rb_mmhub_rd`);
+`sudo sh build/out/mmhub.sh` prints them (needs `-rbgpudalpoke`).

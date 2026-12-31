@@ -88,6 +88,12 @@ int mmhub_tests(void)
             }
         }
         ok(bad == 0, "mmhub all 214 offsets match both headers by name");
+        for (unsigned i = bad = 0; i < RB_MMHUB_RD_N; i++) {
+            char idx[112];
+            snprintf(idx, sizeof(idx), "%s_BASE_IDX", rb_mmhub_rd[i].name);
+            bad += reg(h23, rb_mmhub_rd[i].name) != rb_mmhub_rd[i].off || reg(h23, idx) != 1;
+        }
+        ok(bad == 0, "mmhub read list matches the header by name");
     }
 
     for (unsigned i = 0; i < RB_MMHUB_REGS; i++) t[i] = 0x13200u + rb_mmhub_off(i, 0);
@@ -110,5 +116,8 @@ int mmhub_tests(void)
     memset(t, 0, sizeof(t));
     ok(rb_mmhub_remap(t, &base) == -1 && rb_mmhub_remap(0, &base) == -1,
        "mmhub refuses zeros and null");
+    ok(rb_mmhub_rd_listed(0x1a70c) && !rb_mmhub_rd_listed(0x1aa00) &&
+       !rb_mmhub_rd_listed(0x1a70f) && !rb_mmhub_rd_listed(0x70c),
+       "mmhub read list: fault status yes, semaphore and neighbours no");
     return fails;
 }

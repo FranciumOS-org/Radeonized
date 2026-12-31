@@ -43,6 +43,7 @@
 #include <stdint.h>
 
 #include "rb_dalwrite.h"    /* rb_dig2_allowed, rb_pipe_allowed */
+#include "rb_mmhub.h"   /* 3bnd-im: MMHUB read list */
 #include "rb_pipesnap.h"    /* rb_pipesnap_tbl, rb_dpg_in_wedge */
 #include "rb_poke_tbl.h"    /* rb_poke_inst0_tbl, rb_poke_io_tbl */
 
@@ -141,7 +142,7 @@ static inline int rb_poke_ih_listed(uint32_t dw)
 static inline int rb_poke_read_listed(uint32_t dw)
 {
     return (rb_poke_write_listed(dw) || rb_poke_snap_listed(dw) ||
-            rb_poke_ih_listed(dw) ||
+            rb_poke_ih_listed(dw) || rb_mmhub_rd_listed(dw) ||
             rb_poke_in_tbl(rb_poke_rd_tbl, RB_POKE_RD_COUNT, dw)) ? 1 : 0;
 }
 

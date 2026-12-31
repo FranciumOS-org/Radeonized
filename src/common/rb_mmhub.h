@@ -84,4 +84,49 @@ static inline int rb_mmhub_remap(uint32_t *t, uint32_t *old_base)
     return 0;
 }
 
+/* 3bnd-im: MMHUB state rbpoke may READ (never write). No semaphore register
+ * is here: reading one takes it. Offsets on segment 1, checked by name. */
+static const struct { uint16_t off; const char *name; } rb_mmhub_rd[] = {
+    { 0x8d7, "MMMC_VM_FB_OFFSET" },
+    { 0x8d8, "MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB" },
+    { 0x8d9, "MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB" },
+    { 0x8ec, "MMMC_VM_FB_LOCATION_BASE" },
+    { 0x8ed, "MMMC_VM_FB_LOCATION_TOP" },
+    { 0x8ee, "MMMC_VM_AGP_TOP" },
+    { 0x8ef, "MMMC_VM_AGP_BOT" },
+    { 0x8f0, "MMMC_VM_AGP_BASE" },
+    { 0x8f1, "MMMC_VM_SYSTEM_APERTURE_LOW_ADDR" },
+    { 0x8f2, "MMMC_VM_SYSTEM_APERTURE_HIGH_ADDR" },
+    { 0x8f3, "MMMC_VM_MX_L1_TLB_CNTL" },
+    { 0x700, "MMVM_L2_CNTL" },
+    { 0x701, "MMVM_L2_CNTL2" },
+    { 0x708, "MMVM_L2_PROTECTION_FAULT_CNTL" },
+    { 0x70c, "MMVM_L2_PROTECTION_FAULT_STATUS" },
+    { 0x70d, "MMVM_L2_PROTECTION_FAULT_ADDR_LO32" },
+    { 0x70e, "MMVM_L2_PROTECTION_FAULT_ADDR_HI32" },
+    { 0x740, "MMVM_CONTEXT0_CNTL" },
+    { 0x742, "MMVM_CONTEXT2_CNTL" },
+    { 0x940, "MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32" },
+    { 0x941, "MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32" },
+    { 0x942, "MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32" },
+    { 0x943, "MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32" },
+    { 0x944, "MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32" },
+    { 0x945, "MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32" },
+    { 0x950, "MMVM_CONTEXT2_PAGE_TABLE_BASE_ADDR_LO32" },
+    { 0x951, "MMVM_CONTEXT2_PAGE_TABLE_BASE_ADDR_HI32" },
+    { 0x952, "MMVM_CONTEXT2_PAGE_TABLE_START_ADDR_LO32" },
+    { 0x954, "MMVM_CONTEXT2_PAGE_TABLE_END_ADDR_LO32" },
+    { 0xa02, "MMVM_INVALIDATE_ENG0_ACK" },
+    { 0xa8a, "MMVM_INVALIDATE_ENG17_ACK" },
+};
+#define RB_MMHUB_RD_N (sizeof(rb_mmhub_rd) / sizeof(rb_mmhub_rd[0]))
+
+static inline int rb_mmhub_rd_listed(uint32_t dw)
+{
+    for (unsigned i = 0; i < RB_MMHUB_RD_N; i++)
+        if (dw == RB_MMHUB_YC_BASE + rb_mmhub_rd[i].off)
+            return 1;
+    return 0;
+}
+
 #endif /* RB_MMHUB_H */
