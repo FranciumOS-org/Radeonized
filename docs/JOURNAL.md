@@ -82304,3 +82304,84 @@ token to conditionally disable the 2cc stub and test real
 `-rbgpuhevc` HEVC capability/session test; (5) static user-space/VA-driver and
 IODVDBundleName gap check. Only (2)-(4) need user boots; (1) and (5) are
 static. Report: `docs/local/vcn-p1q-boot-check-report.md` (uncommitted).
+
+## vcn-p2a (2026-12-31) — X6800HWLibs static recheck; old X6000 offsets/addresses revised; Phase 2/3 read-only/opt-in design
+
+Branch `wujie14-680m`, HEAD `563d75a`. No source/test/Makefile change,
+no hardware access/write, no sudo, no kext load/unload, no boot-args change,
+no reboot, no push; no changes to defaults, 2cc stub, `-rbgpuhevc` or display
+paths. Only `docs/JOURNAL.md` committed; report
+`docs/local/vcn-p2a-x6800-recheck-report.md` uncommitted.
+
+- **Regenerated from loaded kext.** `kc_extract.py` re-extracted
+  `com.apple.kext.AMDRadeonX6800HWLibs` from
+  `/System/Library/KernelCollections/SystemKernelExtensions.kc` to
+  `build/re/AMDRadeonX6800HWLibs` (19,299,176 B), UUID
+  `C3C1D191-CC3D-38F3-BBBE-2F99B74FE0F1`, matching `kmutil showloaded`.
+  Disassembly regenerated as `build/re/hwlibs-x6800.dis` (609,311 lines;
+  provenance in `.provenance`). X6000 extraction and `hwlibs.dis` retained
+  for comparison only. Loaded main kext `build/re/AMDRadeonX6000` UUID
+  `B2AB1641-ED43-300D-82EC-4C412643CD9F` matches the running `AMDRadeonX6000`,
+  so p1h main-kext addresses stay valid.
+- **Firmware chain (all present in X6800 HWLibs).**
+  `AMDFirmwareDirectory::getFirmware` `0x125b3260` (still rejects type>8 at
+  `125b326e`), `AmdTtlServices::getFirmware` `0x125b5760` (calls directory at
+  `125b57a3`), `AmdTtlServices::cosReadFirmware` `0x125b6bf0` (calls
+  getFirmware at `125b6c35`), `AMDFirmware::createFirmware` `0x125b3350`
+  (4-arg; 5-arg `0x125b33a0`). `initializeCos` still stores cosReadFirmware
+  at `+0xf0` (`125b7449`). AmdTtlServices directory/device fields are
+  `+0x958/+0x950` (X6000 `+0x970/+0x968`, -0x18). vcn-p1 hook semantics hold.
+- **PSP (p1q holds).** `_psp_np_fw_init` `0x125a5c0c`, `_psp_np_fw_load`
+  `0x125a6578`, `_psp_np_fw_load_wait_and_get_status` `0x125a6a2e`,
+  `_psp_hw_init` `0x125a1158`, `_psp_get_firmware_load_status` `0x125a1cfa`.
+  Offsets confirmed: count `0x3450`, list `0x2bb8`, status rec `0xb08`
+  stride `0x64`, flags `0x3454`, slot `0x2ad8`; status 2 write `125a67d2`,
+  submit `125a67ed`, fail status 4 `125a682a`; resp_check `0x125a538f`
+  writes response status from `+0x360` to record at `125a542f`; p1q's
+  `2 -> 0` completion-response reading stands. Capability check
+  `0x125a5d3e` uses `psp+0x7d44`/`psp+0x38d0` (old `0x7d94`/`0x3920`).
+- **VCN chain / engine_impl -0x50.** `vcn_sw_init` `0x1257424b` calls
+  `engine_sw_init` `0x12574f5a` at `125742f7`; engine pfn slot for
+  `engine_3_0_set_fw_entry_info` `0x125827ec` is `+0x398` (call at
+  `12575276`), not X6000 `+0x3e8`; `internal_cos_read_fw` `0x1257472d`
+  call at `12582864`; name table `0x1283d6b0` (3.1 -> `ativvaxy_vcn3_1.dat`).
+  engine_impl fields shifted -0x50: buffer `+0x270`->`+0x220`, valid
+  `+0x278`->`+0x228`, ptr `+0x280`->`+0x230`, size `+0x288`->`+0x238`,
+  handle `+0x290`->`+0x240`, version `+0x298`->`+0x248`, config setting 3
+  `+0x2e0`->`+0x290`, fw-status id `+0x2a0`->`+0x250`. CGS map table
+  `0x12765bec` (20->14, 21->42); fw id map table `0x12772354` (14->13,
+  42->58).
+- **Main kext VCN path (unchanged, actually loaded X6000).**
+  `AMDAccelShared::CreateVcnContext` `0xbde2090` -> SetVCNClocks
+  `0xbde21d9` / SetVcnPMClientState `0xbde21ff` / startQueue vtable `+0x258`
+  at `0xbde2220`; `AMDVCNHWEngine::startQueue` `0xbe48c4c` (`*0x2d0` calls);
+  `AMDVCN3HWEngine::initHardware` `0xbe4a976` (type filter then interface
+  `+0x118`, esi=0xc/ecx=0); VCN3 power stubs `0xbe4aa2e/36/3e` (vtable slots
+  `+0x138/+0x140/+0x148` of `0xbf413a8`). 2cc target
+  `__ZN32AMDRadeonX6000_AMDVCN2EncChannel23allocateMemoryResourcesEv`
+  `0xbe4ae62`, first bytes `55 48 89 e5 53`, no branch; current plugin lines
+  `kern_start.cpp:5772-5780` / `:26602-26611` (acceptance line numbers drifted).
+- **Retract/revise:** p1h/p1i X6000 function addresses, PSP/engine offsets,
+  capability offsets, table addresses and engine pfn slot `+0x3e8` (replace
+  as above); p1j's X6000 PSP offsets/addresses; p1k/p1m/p1n old-offset
+  conclusions already withdrawn by p1o. Keep p1q PSP acceptance reading and
+  p1h main-kext addresses. VCN registers remain all-ones (no new hardware
+  reading; engine still not powered).
+- **Phase 2/3 design (not implemented):** (1) arm `-rbgpuvcnfw -rbgpuvcnstat
+  -rbgpupspstat`, trigger a hardware-required H.264 session; expect
+  `vcnst_verdict` leave 1, status/power/addrconfig leave all-ones, status
+  see `mmUVD_STATUS` 0x80 `|4` (X6800 `12580df7`), vcpu cntl 0x156, power
+  `|0x104` (X6800 `12581bba`), control `ctl_gbaddr=0x242`, display keys
+  unchanged; confirm `pspstat_loaded=1`. If still all-ones, add read-only
+  diagnostics around CreateVcnContext/startQueue/initHardware before any
+  write. (2) opt-in token `-rbgpuvcn2ccreal` (default off; requires
+  `-rbgpuvcnfw`) makes `hooked_vcn2enc_alloc_2cc` call
+  `orig_vcn2enc_alloc_2cc` and publish `vcn2cc_real/calls/ret`; rollback by
+  removing token + reboot; risk is encode-channel allocation failing into
+  Apple's original path, default stub protects display. (3) retry
+  `-rbgpuhevc` only after H.264 power-on evidence; require
+  `hevc_armed=1`, `hevc_gate=1`, hardware HEVC decode session succeeds with
+  VCN regs moved, and hardware HEVC encode session leaves old `-12903`
+  (H.264 was `-12908`); otherwise record exact error, do not treat as pass.
+  No code/hardware change in this task.
+Report: `docs/local/vcn-p2a-x6800-recheck-report.md` (uncommitted).
