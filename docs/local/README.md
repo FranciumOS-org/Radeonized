@@ -285,6 +285,8 @@
 | `vcn-p2e-acceptance.md` | vcn-p2e 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p2f-boot-check-report.md` | vcn-p2f 解码失败检查：AppleGVA AVD 列表为空 |
 | `vcn-p2f-acceptance.md` | vcn-p2f 检查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p2g-avd-list-report.md` | vcn-p2g AVD 列表空根因：GVA board-id 门 |
+| `vcn-p2g-acceptance.md` | vcn-p2g 检查验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -342,6 +344,7 @@
 | `0574308` | vcn-p2d：vahw 实机读数检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2d-boot-check-report.md` |
 | `df6d576` | vcn-p2e：`tools/vtdec.m` 硬件解码探针工具 + Makefile target | `tools/vtdec.m`、`Makefile`、`docs/JOURNAL.md` | `vcn-p2e-report.md`、`vcn-p2e-acceptance.md` |
 | `e529130` | vcn-p2f：解码失败检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2f-boot-check-report.md` |
+| `0852bda` | vcn-p2g：GVA AVD 列表 board-id 门分析（无源码改动） | `docs/JOURNAL.md` | `vcn-p2g-avd-list-report.md` |
 
 ## 6. 证据边界
 
