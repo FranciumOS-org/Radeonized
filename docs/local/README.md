@@ -121,6 +121,12 @@
   注入的 VCN0 固件**；旧偏移对照键全 0；显示合同未回退。未证：VCN 上电/解码/编码
   （Phase 2/3）。下一步：X6800 静态复核、只读触发解码会话看 VCN 上电、opt-in 试关 2cc stub、
   重试 `-rbgpuhevc` HEVC 会话。
+- VCN Phase 2a 静态复核（vcn-p2a，`99d23fd`，验收 `docs/local/vcn-p2a-acceptance.md`）：
+  重生成 `build/re/hwlibs-x6800.dis`（X6800 UUID C3C1D191…），重核地址（`getFirmware`
+  0x125b3260、`_psp_np_fw_init` 0x125a5c0c、`engine_3_0_set_fw_entry_info` 0x125827ec、
+  engine_impl 字段 −0x50）；主 kext VCN 路径与 2cc 目标（0xbe4ae62）不变。撤回 X6000
+  旧地址/偏移结论（p1h/p1i/p1j；p1k/p1m/p1n 已撤回）。下一步：只读触发 H.264 解码会话
+  观察 VCN 上电；2cc opt-in 设计（`-rbgpuvcn2ccreal`）待批准；`-rbgpuhevc` 重试。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -267,6 +273,8 @@
 | `vcn-p1p-acceptance.md` | vcn-p1p 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p1q-boot-check-report.md` | vcn-p1q 实机 PSP 读数判读：Phase 1 验收建议 |
 | `vcn-p1-final-acceptance.md` | **VCN Phase 1 最终验收（通过，签 Particle-1，2026-12-31）** |
+| `vcn-p2a-x6800-recheck-report.md` | vcn-p2a X6800 静态复核报告与 Phase 2/3 设计建议 |
+| `vcn-p2a-acceptance.md` | vcn-p2a 静态复核验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -318,6 +326,7 @@
 | `af96558` | vcn-p1o：X6000/X6800 错 kext 根因检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1o-boot-check-report.md` |
 | `381fcfb` | vcn-p1p：rb_pspstat.h 改用 X6800 偏移 + 旧偏移对照键 | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1p-report.md`、`vcn-p1p-acceptance.md` |
 | `72966ef` | vcn-p1q：实机 PSP 加载读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1q-boot-check-report.md` |
+| `99d23fd` | vcn-p2a：X6800 静态复核（无源码改动） | `docs/JOURNAL.md` | `vcn-p2a-x6800-recheck-report.md` |
 
 ## 6. 证据边界
 
