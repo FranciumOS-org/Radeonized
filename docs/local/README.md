@@ -291,6 +291,8 @@
 | `vcn-p2h-acceptance.md` | vcn-p2h 检查验收（通过，签 Particle-1，2026-12-31） |
 | `vcn-p2i-va2-identify-report.md` | vcn-p2i VA2 identify 白名单/err=5 静态分析 |
 | `vcn-p2i-acceptance.md` | vcn-p2i 分析验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p2j-va2-shim-report.md` | vcn-p2j 影子 VA2 shim 报告（identify patch） |
+| `vcn-p2j-acceptance.md` | vcn-p2j 静态验收（通过）+ 实机步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -351,6 +353,7 @@
 | `0852bda` | vcn-p2g：GVA AVD 列表 board-id 门分析（无源码改动） | `docs/JOURNAL.md` | `vcn-p2g-avd-list-report.md` |
 | `3549f6b` | vcn-p2h：force 实验检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2h-boot-check-report.md` |
 | `5d86951` | vcn-p2i：VA2 identify 白名单分析（无源码改动） | `docs/JOURNAL.md` | `vcn-p2i-va2-identify-report.md` |
+| `db9bd10` | vcn-p2j：`tools/vashim` 影子 VA2 shim（identify patch） | `tools/vashim/*`、`Makefile`、`docs/JOURNAL.md` | `vcn-p2j-va2-shim-report.md`、`vcn-p2j-acceptance.md` |
 
 ## 6. 证据边界
 
