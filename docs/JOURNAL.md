@@ -82737,3 +82737,67 @@ on this OS: `0x7ffa0c5c9000` (`dscbase.sh`), same anchors as p2f.
   exists and passes LoadAll; `AVDCreateGPUAccelerators` fails at its empty
   check. The smallest next test is a user-level CFPreferences force key, not a
   property or source change.
+
+## vcn-p2h (2026-12-31) — force bypass works; failure moves to VA2 AVD_CreateAVDAccelerator returning 5
+
+Branch `wujie14-680m`, baseline HEAD `bb148fd1a8a50fda2bacbf1dafa3580f274e1374`,
+read-only boot-log + static analysis. No source/test/Makefile change, no sudo,
+no kext install/load, no boot-arg change, no reboot/push/main, no register or
+mailbox write, `vtdec` not run by this task. Report
+`docs/local/vcn-p2h-boot-check-report.md` uncommitted. Boot 20:41:36 CST;
+user's force run 22:06:36-37 (`vtdec[18756]`, `VTDecoderXPCService[18758]`).
+
+- **Force did take effect:** log has `AVDGetGPUAccelerators, force AMD for
+  flow_id 2` (H.264 decode, 22:06:36.727) and `force AMD for flow_id 14`
+  (HEVC decode, 22:06:37.187). `defaults read com.apple.AppleGVA` now says
+  domain does not exist (user removed the keys), but the XPC service loaded
+  User CFPrefsD at 22:06:36.701 and executed both force branches; a fresh XPC
+  service per run needs no `killall`/restart.
+- **Old board-id failure gone from decoder path:** no
+  `AVDCreateGPUAccelerators: Error loading GPU renderer` in the 22:06
+  `VTDecoderXPCService` path (it appears at 20:42/21:33/21:37 before force, and
+  once from `vtdec[18756:15e35]` at 22:06:36.888 on the singular/other path).
+- **New failure:** both flows log `GVA error: AVD_api.Create failed err=5`
+  (22:06:36.729 / 22:06:37.187); HEVC then logs `[HEVC] GVA ERROR: Error
+  creating the physical accelerator`. H.264 outer chain: `GVAVideoDecoder
+  err=-12900`, `VTVideoDecoderSelection err=-12906`, `VT-DS err=-12913`;
+  HEVC: `VTVideoDecoderSelection err=-12906`, `VT-DS err=7`. `VTErrors.h` has
+  no +1/+7 (all documented VT errors are negative; `-12913 =
+  kVTVideoDecoderNotAvailableNowErr`, `-12906 =
+  kVTCouldNotFindVideoDecoderErr`), so 7 is a raw positive OSStatus from the
+  new failure layer, not a VCN error. H.264 keeping `-12913` is VT's mapping of
+  the same inner `AVD_api.Create err=5`, not evidence force missed H.264.
+- **AppleGVA static (macOS 26.7.4 re-derived):** AppleGVA `__TEXT`
+  `0x7ffa0c5c9000`; string `GVA error: AVD_api.Create failed err=%d` at
+  `0x7ffa0c6993de`, referenced at `0x7ffa0c5ec91a` (singular) and
+  `0x7ffa0c5ed21e` (plural); the call is `callq *0x438(%r12/%r14)` at
+  `0x7ffa0c5ec90e` / `0x7ffa0c5ed1cd` = dlsym'd `AVD_CreateAVDAccelerator`.
+  The log line therefore proves VA2 was loaded/dlsym'd and its function
+  pointer called (process exited, so no post-mortem vmmap).
+- **VA2 static:** cache image `AMDRadeonVADriver2` base `0x7ffb10b00000`;
+  `AVD_CreateAVDAccelerator` `0x7ffb10b009e0` returns 5 (generic failure) for
+  null args and for failure paths after `VAAcceleratorInfo::identify`
+  (`0x7ffb10b00d98`; default return 0xb = 11, supports only ranges around
+  0x67c0/0x699f/0x7310/0x73a0/0x9910, **not Rembrandt 0x1681**) or
+  `AvdCapability::initDriverCapability` (`0x7ffb10b010c4`; `getExtraIdInfo`
+  fail returns 0xa → upper returns 5). Current evidence says VA2 accelerator
+  creation fails before `VAIOConnect`/VCN.
+- **VCN untouched:** no `CreateVcnContext`/`Vcn2`/`VAIOConnect` log lines; live
+  `vcnst_samples=3244`, `vcnst_verdict=1`, status/power/vcpucntl/mastint/
+  softrst/addrconfig/b0_* still `4294967295`, `ctl_gbaddr=578`,
+  `base=32256`, `on=1`, `refusal=0`, `wait=0`.
+- **Root cause revised:** the board-id gate was real and is now bypassed; a
+  second blocker exists inside VA2 (`AVD_CreateAVDAccelerator` err=5), still
+  before VCN context. Do not retry property additions or board-id patches to
+  fix this.
+- **Next (risk order):** (1) zero-risk read-only: confirm the device id fed to
+  VA2 `identify` and which of its failure paths returns 5 (0x1681 rejection vs
+  `initDriverCapability`); (2) optional low-risk log-stream + live vmmap of
+  `VTDecoderXPCService` while forcing; (3) no `IOGVA*` additions; (4) new code
+  only after evidence (user-space VA2 identify/capability table hook or
+  equivalent VA backend for Rembrandt), with approval and a separate boot.
+- **Conclusion:** the force experiment changed the root-cause judgment: the
+  board-id gate is no longer the active blocker; VA2
+  `AVD_CreateAVDAccelerator` returns 5 and fails before VCN. The smallest next
+  step is read-only static confirmation of the VA2 failure sub-branch, not
+  another hardware experiment.
