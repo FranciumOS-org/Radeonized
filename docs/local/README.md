@@ -114,7 +114,13 @@
 - VCN Phase 1p 修正（vcn-p1p，提交 `381fcfb`，验收 `docs/local/vcn-p1p-acceptance.md`）：
   `rb_pspstat.h` 全部改为 X6800 偏移（COUNT 0x3450、LIST 0x2bb8、REC 0xb08、SLOT 0x2ad8、
   flags 0x3454、SPAN 0x3454），加旧偏移对照键 `pspstat_old_*`；hosttest 56 条全过、
-  break-it 11 FAIL、构建 UUID `466C88CF-157F-31F3-B6A9-37C8BBE0E239`。**实机重测待采集**。
+  break-it 11 FAIL、构建 UUID `466C88CF-157F-31F3-B6A9-37C8BBE0E239`。
+- **VCN Phase 1 最终验收通过**（`docs/local/vcn-p1-final-acceptance.md`，签 Particle-1，
+  2026-12-31；检查 `vcn-p1q` `72966ef`）：实机 `pspstat_loaded=1`、`status=0`、
+  `entry_ok=1`、`entry_size=574800`、`pspnp_out_status14=0` → **PSP 已接受并加载
+  注入的 VCN0 固件**；旧偏移对照键全 0；显示合同未回退。未证：VCN 上电/解码/编码
+  （Phase 2/3）。下一步：X6800 静态复核、只读触发解码会话看 VCN 上电、opt-in 试关 2cc stub、
+  重试 `-rbgpuhevc` HEVC 会话。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -259,6 +265,8 @@
 | `vcn-p1o-acceptance.md` | vcn-p1o 检查验收（通过，签 Particle-1，2026-12-31） |
 | `vcn-p1p-report.md` | vcn-p1p X6800 偏移修正报告 |
 | `vcn-p1p-acceptance.md` | vcn-p1p 静态验收（通过）+ 实机采集步骤（待用户） |
+| `vcn-p1q-boot-check-report.md` | vcn-p1q 实机 PSP 读数判读：Phase 1 验收建议 |
+| `vcn-p1-final-acceptance.md` | **VCN Phase 1 最终验收（通过，签 Particle-1，2026-12-31）** |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -309,6 +317,7 @@
 | `5be3fae` | vcn-p1n：只读 `_psp_np_fw_init` hook + `pspinit_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1n-report.md`、`vcn-p1n-acceptance.md` |
 | `af96558` | vcn-p1o：X6000/X6800 错 kext 根因检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1o-boot-check-report.md` |
 | `381fcfb` | vcn-p1p：rb_pspstat.h 改用 X6800 偏移 + 旧偏移对照键 | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1p-report.md`、`vcn-p1p-acceptance.md` |
+| `72966ef` | vcn-p1q：实机 PSP 加载读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1q-boot-check-report.md` |
 
 ## 6. 证据边界
 
