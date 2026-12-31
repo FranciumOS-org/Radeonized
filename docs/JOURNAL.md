@@ -82601,3 +82601,64 @@ reboot/push/main. Report `docs/local/vcn-p2e-report.md` uncommitted.
   `vcnst_samples`. `vtdec` verdict `OK` plus `vcnst_verdict` 4 (or 3/5, i.e.
   not 1/2) is the hardware-decode success evidence; all-ones/unchanged is
   not. Rollback `bootarg remove -rbgpuvcnstat`.
+
+## vcn-p2f (2026-12-31) — hardware-required decode fails in AppleGVA BEFORE VCN: AVDCreateGPUAccelerators finds no GPU renderer
+
+Branch `wujie14-680m`, baseline HEAD `60d5215`, read-only check of the
+`-rbgpuvcnfw -rbgpuvahw -rbgpuvcnstat` boot (plugin UUID
+`5194557F-0692-3D13-823F-5A37D0421063`). No source/test/Makefile change, no
+sudo, no kext install/load, no boot-arg change, no reboot/push/main, no
+register/mailbox write; report `docs/local/vcn-p2f-boot-check-report.md`
+uncommitted.
+
+- **Error codes:** H.264 `-12913` = `kVTVideoDecoderNotAvailableNowErr`
+  (`VTErrors.h:42`). The inner GVA log is
+  `20:42:57.687 E VTDecoderXPCService[1383] ... <<<< GVAVideoDecoder >>>> signalled err=-12900`
+  (`kVTPropertyNotSupportedErr`, `VTErrors.h:29`). HEVC `1` is not a documented
+  VT decoder error; `vtdec` prints the raw `VTDecompressionSessionCreate`
+  OSStatus (`tools/vtdec.m:290-293`), and the same call logs
+  `[HEVC] GVA ERROR: Error creating the virtual accelerator`. Both share the
+  same upstream failure.
+- **Actual failure point (this boot's log):**
+  `GVA error: AVDCreateGPUAccelerators: Error loading GPU renderer` at
+  20:42:57.687/20:42:58.095 in `VTDecoderXPCService`, at 20:42:57.808 in
+  `vtdec`, and also in `avconferenced`/`mediaanalysisd` (system-wide). No
+  `LoadAllGPUAccelerators`/`AVDLoadAllAccelerators`/`IOService IOGVACodec`
+  lines in the whole boot log.
+- **Static (macOS 26 cache, `dscbase.sh AppleGVA` = 0x7ffa0c5c9000):** error
+  string `0x7ffa0c699407` xref `0x7ffa0c5ed332`. Function `0x7ffa0c5ed01c`
+  calls `0x7ffa0c5ecbac` (AVD device/plugin list lookup); `0x7ffa0c5ed07b`
+  sees the list empty and jumps to the error, returning `0xa`. Singular entry
+  `0x7ffa0c5ec7a6` -> `0x7ffa0c5ec956` -> same lookup, empty at
+  `0x7ffa0c5ec7e3` -> error at `0x7ffa0c5ec87a`. So AppleGVA fails before the
+  VA driver creates an AVD GPU accelerator and before
+  `CreateVcnContext`/`startQueue`/`initHardware`. VCN all-ones/verdict 1 is
+  the expected consequence, not an independent VCN failure.
+- **VA2:** `vmmap 585` (`avconferenced`) maps `AMDRadeonVADriver2`,
+  `AppleGVA`, `AppleGVAHEVCDecoder`, `VideoToolbox` — the VA2 bundle is
+  present and loadable. VA2 image strings include `Vcn2DecCommand`,
+  `Vcn2Encoder`, `AVDVcn2*`, `VCNPowerManagement`, `ATIAVDVADriver`. The
+  plugin accelerator node is found by `ioreg -r -c IOAccelerator`.
+- **Official Navi21 personality:** GVA keys are `IODVDBundleName=AMDRadeonVADriver2`,
+  `IOGVACodec=AMDVCN2`, `IOGVAHEVCDecode/Capabilities`,
+  `IOGVAHEVCEncode/Capabilities` and `IOGVAH264EncodeCapabilities` (encode
+  only). `IOGVADeviceNodeName`/`IOGVACaps`/`IOGVAEngine` do not exist there
+  (0 hits), nor in the `AMDRadeonX6000` binary strings; live node already has
+  all decode-relevant official keys (`vahw_set=63`). Missing
+  `IOGVAH264EncodeCapabilities` and `SWIP_properties` do not explain the
+  empty AVD list. Do not add speculative keys.
+- **2cc:** `src/plugin/kern_start.cpp:5772-5780` stubs only
+  `AMDVCN2EncChannel::allocateMemoryResources`; decode channel is not stubbed.
+  Not the current decode blocker; leave for encode.
+- **Read-only live readings:** `vahw_on=1`, `refusal=0`, `set=63`, caps 2/2;
+  `vcnst_on=1`, `refusal=0`, `samples=92`, `verdict=1`,
+  `status/power/vcpucntl/mastint/softrst/addrconfig/b0_* = 4294967295`,
+  `ctl_gbaddr=578 (0x242)`, `base=32256`.
+- **Next (risk order):** (a) read-only deep dive into what populates the GVA
+  AVD list (0x7ffa43422140) / why `0x7ffa0c5ecbac` returns empty, plus a
+  `log stream` + `vmmap` capture during `vtdec` — no reboot; (b) continue
+  static VA2/GVA failure-path analysis; (c) 2cc only after decode works; (d)
+  no speculative `IOGVA*` additions.
+- **Conclusion:** this boot's failure is AppleGVA's `AVDCreateGPUAccelerators`
+  ("Error loading GPU renderer") before any VA/VCN context; VCN all-ones is
+  consistent. Next action is the read-only GVA AVD-list investigation.
