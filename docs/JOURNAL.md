@@ -82926,3 +82926,70 @@ writes.
   Rembrandt VCN 3.1.2. Offsets are specific to macOS 26.7.2 x86_64 and are
   guarded by the original-bytes memcmp. This is a one-shot whitelist probe, not
   a permanent solution.
+
+## vcn-p2k (2026-12-31) — shim+p2 patch bypasses identify whitelist; next failure is AppleGVA stream resolution property (HEVC -12907, H.264 -12900), VCN still untouched
+
+Branch `wujie14-680m`, baseline HEAD `14c170f`, read-only analysis of the
+user's real-boot shim result. No source/test/Makefile/system change, no sudo,
+no kext install/load, no boot-arg change, no reboot/push/main, `vtdec` not
+run by this task, no NootedRed/NootRX read, no hardware register/mailbox
+write. Report `docs/local/vcn-p2k-boot-check-report.md` uncommitted.
+
+- **Shim and patch proved effective on real hardware:** log has
+  `vashim: loaded pid=41199`, `real VA2 handle=0x6851fa988
+  create=0x7ffb29b409e0`, `patched=1 base=0x7ffb29b40000
+  site=0x7ffb29b40df2 0fb705cbabea32 -> b8ff7300009090` and
+  `vashim: forwarding AVD_CreateAVDAccelerator` for both flow_id 2 (H.264)
+  and flow_id 14 (HEVC).
+- **`AVD_api.Create failed err=5` is gone**; HEVC logs
+  `Successfully disposed ... physical accelerator`, so
+  `AVD_CreateAVDAccelerator` returned 0: identify accepted class 10,
+  `initDriverCapability` returned 0, and the VA2 success path
+  (`0x7ffb10b00cad..0x7ffb10b00d76`) installed its AVD method table and
+  returned 0 at `0x7ffb10b00d73`. **The VA2 device-id whitelist is
+  bypassable.**
+- **New HEVC failure point located:** AppleGVA function `0x7ffa0c6710a9`
+  calls `callq *0xb0(%r14)` with property id `0x11`
+  (`0x7ffa0c6714ea`); on nonzero return it logs the string at
+  `0x7ffa0c6aeaf3` `[HEVC] GVA ERROR: Couldn't set the stream resolution`
+  (xref `0x7ffa0c6714fe`) and sets `r12d = 0xffffcd95` = -12907
+  (`kVTCouldNotCreateInstanceErr`) at `0x7ffa0c67151f`. The same function
+  reads the class at `0x7ffa0c6711f1` (`0x20(%rbx)`) and sets `0x24(%rbx)`
+  to 2 for class 10, 1 for class 8, 0 otherwise — AppleGVA itself treats
+  class 8 and 10 differently. This failure is after AVD Create, not in
+  identify and not in VCN.
+- **H.264 `-12900` changed stage:** the line
+  `GVAVideoDecoder signalled err=-12900 at <>:1128` is emitted by
+  VideoToolbox's wrapper (`GVAVideoDecoder` strings at `0x7ff8158b119d`,
+  VideoToolbox base `0x7ff81525e000`); `-12900 =
+  kVTPropertyNotSupportedErr`. Previously it followed `AVD_api.Create
+  failed err=5`; now it follows a successful `AVD_CreateAVDAccelerator`
+  and is the next property/session refusal, not the whitelist failure.
+  AppleGVA has no `-12900` immediate, so the exact inner property id is
+  not pinned (H.264 has no `[HEVC]` error string).
+- **VCN untouched:** all VCN registers remain `0xFFFFFFFF`,
+  `vcnst_verdict=1`, `samples=5145`, `ctl_gbaddr=0x242`; no
+  `CreateVcnContext`/`Vcn2` log. VA2's Create success path does not create
+  a VCN context, so the new failures are still before VCN.
+- **Hypotheses:** (1) class 10 (Navi 23/VCN 3.0) `getExtraIdInfo` capability
+  table mismatches Rembrandt VCN 3.1.2 — most likely; the class jump table
+  is explicit (`0x7ffb10b016c9 cmpl $0xa`) and AppleGVA's class branch
+  differs for 8 vs 10; (2) VCN not yet powered/initialized — true but a
+  consequence, the failure is a property refusal before VCN; (3) a second
+  VA2 check of global device-id 0x1681 — largely excluded: the only
+  RIP-relative ref to `0x7ffb439ab9c4` is the patched `0x7ffb10b00df2`;
+  the other refs (`0x7ffb10b00dbc`, `0x7ffb10b016bf`) use the struct base
+  `0x7ffb439ab9c0`, not device-id.
+- **Next (risk order):** (1) shim A/B with class 8 (`0x73bf`) first, then
+  class 9 (`0x73df`), then older classes 5/7/6 (`0x731f`/`0x7347`/`0x7360`)
+  — only the 7-byte immediate changes, guarded and reversible; (2) if
+  still blocked, wrap/log the AVD method table callbacks after Create to
+  identify which VA2 function handles property 0x11 and its return code
+  (new code, approval needed); (3) do not patch global device-id — no
+  second `+4` check exists; (4) do not touch VCN registers until the
+  property path reaches `CreateVcnContext`.
+- **Conclusion:** the p2j experiment proved the VA2 identify whitelist is
+  bypassable and moved the failure past AVD Create; the next blocker is
+  AppleGVA's stream-resolution property call on the created accelerator
+  (HEVC -12907, H.264 -12900), with class capability mismatch the leading
+  hypothesis and VCN still untouched.
