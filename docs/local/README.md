@@ -75,6 +75,11 @@
   PSP 接受证据；Infuse 未形成硬件解码请求，不是有效懒上电测试。下一步建议先做
   静态的 PSP NP fw 列表确认（A），再做 MM_INDEX 只读交叉验证（B）。用户已移除探针
   token 并重启。
+- VCN Phase 1i 静态分析（vcn-p1i，`d28174a`，验收 `docs/local/vcn-p1i-acceptance.md`）：
+  `psp_np_fw_load` 的条目列表含 VCN（id 14/42），由 `_ipi_vcn_sw_init_instance` 注册、
+  `engine_3_0_set_fw_entry_info` 存指针；boot 期 `vcnfw_hits=1` 经 PSP cmd 6 提交（倾向高）；
+  PSP 是否接受仍未知。下一步建议 `vcn-p1j`：只读查询 `psp_get_firmware_load_status`
+  （0xc2bcb84）查 id 14，不写 mailbox。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -203,6 +208,8 @@
 | `vcn-p1g-acceptance.md` | vcn-p1g 检查验收（通过，签 Particle-1，2026-12-30） |
 | `vcn-p1h-boot-check-report.md` | vcn-p1h Infuse 对照检查 + Apple 固件消费/上电路径静态追踪 |
 | `vcn-p1h-acceptance.md` | vcn-p1h 检查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p1i-report.md` | vcn-p1i PSP 固件列表/加载路径静态分析 |
+| `vcn-p1i-acceptance.md` | vcn-p1i 静态分析验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -245,6 +252,7 @@
 | `480c1e3` | vcn-p1f：`-rbgpuvcnstat` 加同采样阳性对照与 VCN base[0] 读数 | `src/common/rb_vcn_stat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/vcn_stat_test.c`、`hosttest.c`、`docs/JOURNAL.md` | `vcn-p1f-report.md`、`vcn-p1f-acceptance.md` |
 | `51417c3` | vcn-p1g：对照 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1g-boot-check-report.md` |
 | `5c3f4a3` | vcn-p1h：Infuse 对照与固件/上电路径静态追踪（无源码改动） | `docs/JOURNAL.md` | `vcn-p1h-boot-check-report.md` |
+| `d28174a` | vcn-p1i：PSP 固件列表静态分析（无源码改动） | `docs/JOURNAL.md` | `vcn-p1i-report.md` |
 
 ## 6. 证据边界
 
