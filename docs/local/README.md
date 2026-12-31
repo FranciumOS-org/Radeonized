@@ -111,6 +111,10 @@
   0x2bb8、状态 0xb08、槽 0x2ad8）。p1k/p1m/p1n 的“空列表/init 未跑/status=0 未初始化”
   结论**撤回**；`pspinit` 已证原函数以 count=16 成功执行。PSP 是否接受仍 UNKNOWN。
   下一步 `vcn-p1p`：把 `rb_pspstat.h` 常量改为 X6800 偏移并重测。
+- VCN Phase 1p 修正（vcn-p1p，提交 `381fcfb`，验收 `docs/local/vcn-p1p-acceptance.md`）：
+  `rb_pspstat.h` 全部改为 X6800 偏移（COUNT 0x3450、LIST 0x2bb8、REC 0xb08、SLOT 0x2ad8、
+  flags 0x3454、SPAN 0x3454），加旧偏移对照键 `pspstat_old_*`；hosttest 56 条全过、
+  break-it 11 FAIL、构建 UUID `466C88CF-157F-31F3-B6A9-37C8BBE0E239`。**实机重测待采集**。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -253,6 +257,8 @@
 | `vcn-p1n-acceptance.md` | vcn-p1n 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p1o-boot-check-report.md` | vcn-p1o 根因报告：X6000/X6800 取错 kext，偏移 −0x50 |
 | `vcn-p1o-acceptance.md` | vcn-p1o 检查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p1p-report.md` | vcn-p1p X6800 偏移修正报告 |
+| `vcn-p1p-acceptance.md` | vcn-p1p 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -302,6 +308,7 @@
 | `67b9742` | vcn-p1m：pspnp 读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1m-boot-check-report.md` |
 | `5be3fae` | vcn-p1n：只读 `_psp_np_fw_init` hook + `pspinit_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1n-report.md`、`vcn-p1n-acceptance.md` |
 | `af96558` | vcn-p1o：X6000/X6800 错 kext 根因检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1o-boot-check-report.md` |
+| `381fcfb` | vcn-p1p：rb_pspstat.h 改用 X6800 偏移 + 旧偏移对照键 | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1p-report.md`、`vcn-p1p-acceptance.md` |
 
 ## 6. 证据边界
 
