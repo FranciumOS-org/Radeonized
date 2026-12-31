@@ -105,6 +105,12 @@
   （calls/arg_count/post_count/post_ok14/post_status14/same_obj/verdict）；`0x280001`/
   `0x200001` 解释为 IPI 包装 bool true + 高位残留（非错误）。hosttest 全过、break-it 2 项、
   构建 UUID `74F859AC-639B-33C3-AABB-F7345A78B517`。**实机读数待用户采集**。
+- VCN Phase 1o 根因修正（vcn-p1o，`af96558`，验收 `docs/local/vcn-p1o-acceptance.md`）：
+  **重大更正**——此前 `build/re/hwlibs.dis` 来自未加载的 `AMDRadeonX6000HWLibs`，本机实际
+  加载且插件目标为 `AMDRadeonX6800HWLibs`；PSP 对象偏移整体 −0x50（count 0x3450、列表
+  0x2bb8、状态 0xb08、槽 0x2ad8）。p1k/p1m/p1n 的“空列表/init 未跑/status=0 未初始化”
+  结论**撤回**；`pspinit` 已证原函数以 count=16 成功执行。PSP 是否接受仍 UNKNOWN。
+  下一步 `vcn-p1p`：把 `rb_pspstat.h` 常量改为 X6800 偏移并重测。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -245,6 +251,8 @@
 | `vcn-p1m-acceptance.md` | vcn-p1m 检查验收（通过，签 Particle-1，2026-12-31） |
 | `vcn-p1n-report.md` | vcn-p1n 只读 `_psp_np_fw_init` hook 报告 |
 | `vcn-p1n-acceptance.md` | vcn-p1n 静态验收（通过）+ 实机采集步骤（待用户） |
+| `vcn-p1o-boot-check-report.md` | vcn-p1o 根因报告：X6000/X6800 取错 kext，偏移 −0x50 |
+| `vcn-p1o-acceptance.md` | vcn-p1o 检查验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -293,6 +301,7 @@
 | `84e7956` | vcn-p1l：`psp_np_fw_load` 入口/出口只读快照 `pspnp_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1l-report.md`、`vcn-p1l-acceptance.md` |
 | `67b9742` | vcn-p1m：pspnp 读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1m-boot-check-report.md` |
 | `5be3fae` | vcn-p1n：只读 `_psp_np_fw_init` hook + `pspinit_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1n-report.md`、`vcn-p1n-acceptance.md` |
+| `af96558` | vcn-p1o：X6000/X6800 错 kext 根因检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1o-boot-check-report.md` |
 
 ## 6. 证据边界
 
