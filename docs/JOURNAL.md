@@ -82452,3 +82452,57 @@ or push; only `docs/JOURNAL.md` committed. Report
   VideoToolbox/AppleGVA consumer of `IOGVACodec`; if H.264 becomes YES but
   sessions fail, return to `vcn-p2a` §7.1 read-only VCN power/context
   observation. Do not mix in 2cc/encode retries.
+
+## vcn-p2c (2026-12-31) — opt-in `-rbgpuvahw` publishes official Navi21 video properties on the accelerator node
+
+Branch `wujie14-680m`, baseline HEAD `0d4cb2f778d42e5143fa7762880d9de6825eccb9`.
+Source/test/Makefile implementation only; no hardware register or mailbox
+writes; no sudo, kext load/unload, boot-arg change, reboot, push or main
+change. No user hardware reading yet. Report
+`docs/local/vcn-p2c-report.md` uncommitted.
+
+- **Token:** `-rbgpuvahw`, opt-in default off, effective only with
+  `-rbgpuvcnfw` and not stock (`rbgpu_stock()` false); no prefix collision
+  with the other `-rbgpuv*` tokens. Default personality unchanged; properties
+  are published at runtime via `setProperty`, no Info.plist edit.
+- **Official source:** `/System/Library/Extensions/AMDRadeonX6000.kext/Contents/Info.plist:346-426`,
+  Navi21 personality: `IODVDBundleName=AMDRadeonVADriver2` (`:360-361`),
+  `IOGVACodec=AMDVCN2` (`:362-363`), `IOGVAHEVCDecode="1"` (`:371-372`),
+  `IOGVAHEVCDecodeCapabilities` (`:373-399`: profiles 1/2/3 decode level 153,
+  profile array 1/2/3), `IOGVAHEVCEncode="1"` (`:400-401`),
+  `IOGVAHEVCEncodeCapabilities` (`:402-420`: profile 1 encode level 153,
+  `VTQualityRating=50`, `VTRating=350`, profile array [1]).
+  `IOGVAH264EncodeCapabilities` (`:364-370`) intentionally not copied (not
+  requested; H.264 encode branch unreachable per 3gva-b).
+- **Implementation:** `src/common/rb_vahw.h` holds the constants and pure gate
+  (`rb_vahw_path`: 0 OK, 1 token absent, 2 vcnfw absent, 3 accelerator not
+  ready, 4 stock; 5 alloc, 6 set, 7 readback in plugin);
+  `RembrandtGPUPeer::publishVideoPropsVAHW()` in
+  `src/plugin/RembrandtGPUPeer.cpp` builds fresh `OSDictionary`/`OSArray`/
+  `OSNumber` objects and sets the six properties on the accelerator node
+  (RULES 42, no borrowed-object mutation). Called from `handlePostRegister()`
+  after request 0x06 returns (`g_rb_peer_stage & 4`) and retried from
+  `performRefreshDiag()` until success.
+- **Diag keys:** `vahw_on`, `vahw_refusal`, `vahw_tries`, `vahw_was_bundle`,
+  `vahw_was_codec`, `vahw_was_dec`, `vahw_was_enc`, `vahw_set` (bit0 bundle,
+  bit1 codec, bit2 dec, bit3 enc, bit4 dec caps, bit5 enc caps),
+  `vahw_readback_bundle`, `vahw_readback_codec`, `vahw_dec`, `vahw_enc`
+  (0 absent, 1 wrong, 3 matches) and `vahw_caps_dec`, `vahw_caps_enc`
+  (0 absent, 1 malformed, 2 matches official values).
+- **Verification:** `env -u DYLD_INSERT_LIBRARIES make hosttest` passed
+  (`hosttest: all passed`; 13 `vahw` checks). Five break-it checks each
+  produced a real FAIL line (vcnfw gate, stock gate, token gate, accelerator
+  gate, bundle constant) and passed again after restore, with no `error:`.
+  `make plugin` succeeded; UUID `5194557F-0692-3D13-823F-5A37D0421063`;
+  `kmutil libraries -p build/out/RembrandtGPU.kext | grep -c SystemKernelExtensions.kc`
+  = 0; `grep -c IOGraphicsFamily src/plugin/Info.plist` = 0.
+- **User steps:** `sudo tools/efi.sh install` -> `sudo tools/efi.sh bootarg
+  add -rbgpuvcnfw -rbgpuvahw` -> reboot -> read `vtcaps`, `ioreg -rc
+  AMDRadeonX6000_AMDNavi21GraphicsAccelerator -l | grep -E
+  'IODVDBundleName|IOGVACodec|IOGVAHEVC'`, `ioreg -rc RembrandtGPUPeer |
+  grep -E 'vahw_'`, and logs for `AMDRadeonVADriver2`; rollback
+  `sudo tools/efi.sh bootarg remove -rbgpuvahw` and reboot. Expect
+  `vahw_on=1`, `vahw_refusal=0`, `vahw_set=3f`, readback values 3/2;
+  observe whether H.264/HEVC become YES and VA2 loads. Property publication
+  is advertising, not proof of a working decoder; VCN power/session remains
+  unverified.

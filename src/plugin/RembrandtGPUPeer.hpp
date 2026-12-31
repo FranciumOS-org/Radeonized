@@ -126,7 +126,10 @@ private:
      * called" - 2C2's drain bug spent a milestone in that gap. */
     uint32_t         atyNameDone{0};
     uint32_t         atyNameTries{0};
+    uint32_t         vahwDone{0};
+    uint32_t         vahwTries{0};
     void publishAtyName2CB();
+    void publishVideoPropsVAHW();
     /* 3bnd-ff: early framebuffer adoption via accelerator->requestProbe(1). */
     void probeEarlyFbAdoption();
 

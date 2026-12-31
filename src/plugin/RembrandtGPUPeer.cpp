@@ -22,6 +22,7 @@
 #include "rb_retire.h"   /* 2C2: RB_RETIRE_DRAIN_MAX for the dial's bound */
 #include "rb_dplinkset.h" /* 3dls: the dial ops and the accepted verdicts */
 #include "rb_gpuname.h"  /* 2CA: RB_GPUNAME_MAX for the handover buffer */
+#include "rb_vahw.h"     /* vcn-p2c: video property publication gate */
 #include "rb_pend.h"     /* 3bnd-af: hook-safe diag and log staging */
 #include "rb_authz.h"    /* 3bnd-dz: dial key test, kernel-address scrub */
 #include "rb_pipetry.h"  /* 3bnd-fe: one-shot rbgpu-pipetry */
@@ -4344,6 +4345,7 @@ void RembrandtGPUPeer::performRefreshDiag() {
      * case - so this is what eventually publishes it. One successful publish
      * and `atyNameDone` stops the retries; it is not a periodic write. */
     publishAtyName2CB();
+    publishVideoPropsVAHW();
     /* 3bnd-ff: retry early framebuffer adoption if ATY,Belknap or RBAMDFramebuffer
      * published after handlePostRegister. Single-branch no-op once done or disarmed. */
     probeEarlyFbAdoption();
@@ -4564,6 +4566,233 @@ void RembrandtGPUPeer::publishAtyName2CB() {
               family, device, pciDevice->getName(), family, device);
 }
 
+static unsigned rbgpu_vahw_str_state(IOService *svc, const char *key,
+                                     const char *want) {
+    OSObject *o = svc ? svc->getProperty(key) : nullptr;
+    if (!o) {
+        return 0;
+    }
+    OSString *s = OSDynamicCast(OSString, o);
+    if (!s) {
+        return 1;
+    }
+    return s->isEqualTo(want) ? 3u : 1u;
+}
+
+static int rbgpu_vahw_put_num(OSDictionary *d, const char *key, uint64_t v) {
+    OSNumber *n = OSNumber::withNumber(v, 32);
+    if (!n) {
+        return 0;
+    }
+    const bool ok = d->setObject(key, n);
+    n->release();
+    return ok ? 1 : 0;
+}
+
+static int rbgpu_vahw_put_profile(OSDictionary *pp, unsigned profile,
+                                  const char *levelKey) {
+    OSDictionary *pd = OSDictionary::withCapacity(1);
+    if (!pd) {
+        return 0;
+    }
+    char key[2] = { static_cast<char>('0' + profile), '\0' };
+    const bool ok = rbgpu_vahw_put_num(pd, levelKey, RB_VAHW_HEVC_LEVEL) &&
+                    pp->setObject(key, pd);
+    pd->release();
+    return ok ? 1 : 0;
+}
+
+static OSDictionary *rbgpu_vahw_dec_caps() {
+    OSDictionary *caps = OSDictionary::withCapacity(2);
+    OSDictionary *pp = OSDictionary::withCapacity(3);
+    OSArray *arr = OSArray::withCapacity(3);
+    if (!caps || !pp || !arr) {
+        if (caps) { caps->release(); }
+        if (pp) { pp->release(); }
+        if (arr) { arr->release(); }
+        return nullptr;
+    }
+    int ok = 1;
+    for (unsigned i = 1; i <= 3 && ok; i++) {
+        ok = rbgpu_vahw_put_profile(pp, i, "VTMaxDecodeLevel");
+        if (ok) {
+            OSNumber *n = OSNumber::withNumber(static_cast<uint64_t>(i), 32);
+            if (!n) {
+                ok = 0;
+            } else {
+                ok = arr->setObject(n) ? 1 : 0;
+                n->release();
+            }
+        }
+    }
+    if (ok) {
+        ok = caps->setObject("VTPerProfileDetails", pp) &&
+             caps->setObject("VTSupportedProfileArray", arr);
+    }
+    pp->release();
+    arr->release();
+    if (!ok) {
+        caps->release();
+        return nullptr;
+    }
+    return caps;
+}
+
+static OSDictionary *rbgpu_vahw_enc_caps() {
+    OSDictionary *caps = OSDictionary::withCapacity(4);
+    OSDictionary *pp = OSDictionary::withCapacity(1);
+    OSArray *arr = OSArray::withCapacity(1);
+    OSNumber *one = OSNumber::withNumber(1u, 32);
+    if (!caps || !pp || !arr || !one) {
+        if (caps) { caps->release(); }
+        if (pp) { pp->release(); }
+        if (arr) { arr->release(); }
+        if (one) { one->release(); }
+        return nullptr;
+    }
+    int ok = rbgpu_vahw_put_profile(pp, 1, "VTMaxEncodeLevel");
+    if (ok) {
+        ok = arr->setObject(one) ? 1 : 0;
+    }
+    one->release();
+    if (ok) {
+        ok = rbgpu_vahw_put_num(caps, "VTQualityRating", 50u) &&
+             rbgpu_vahw_put_num(caps, "VTRating", 350u) &&
+             caps->setObject("VTPerProfileDetails", pp) &&
+             caps->setObject("VTSupportedProfileArray", arr);
+    }
+    pp->release();
+    arr->release();
+    if (!ok) {
+        caps->release();
+        return nullptr;
+    }
+    return caps;
+}
+
+static unsigned rbgpu_vahw_caps_state(IOService *svc, const char *key,
+                                      int encode) {
+    OSDictionary *d = svc ? OSDynamicCast(OSDictionary, svc->getProperty(key))
+                          : nullptr;
+    if (!d) {
+        return svc && svc->getProperty(key) ? 1u : 0u;
+    }
+    OSDictionary *pp = OSDynamicCast(OSDictionary,
+                                     d->getObject("VTPerProfileDetails"));
+    OSArray *arr = OSDynamicCast(OSArray, d->getObject("VTSupportedProfileArray"));
+    if (!pp || !arr) {
+        return 1u;
+    }
+    const unsigned profiles = encode ? 1u : 3u;
+    if (arr->getCount() != profiles) {
+        return 1u;
+    }
+    for (unsigned i = 1; i <= profiles; i++) {
+        char k[2] = { static_cast<char>('0' + i), '\0' };
+        OSDictionary *pd = OSDynamicCast(OSDictionary, pp->getObject(k));
+        if (!pd) {
+            return 1u;
+        }
+        OSNumber *lv = OSDynamicCast(
+            OSNumber, pd->getObject(encode ? "VTMaxEncodeLevel"
+                                           : "VTMaxDecodeLevel"));
+        if (!lv || lv->unsigned64BitValue() != RB_VAHW_HEVC_LEVEL) {
+            return 1u;
+        }
+    }
+    if (encode) {
+        OSNumber *q = OSDynamicCast(OSNumber, d->getObject("VTQualityRating"));
+        OSNumber *r = OSDynamicCast(OSNumber, d->getObject("VTRating"));
+        if (!q || q->unsigned64BitValue() != 50u ||
+            !r || r->unsigned64BitValue() != 350u) {
+            return 1u;
+        }
+    }
+    return 2u;
+}
+
+void RembrandtGPUPeer::publishVideoPropsVAHW() {
+    if (vahwDone) {
+        return;
+    }
+    const int tokenOn = rbgpu_arg("-rbgpuvahw") ? 1 : 0;
+    const int stock = rbgpu_stock() ? 1 : 0;
+    const int vcnfwOn = (rbgpu_arg("-rbgpuvcnfw") && !rbgpu_stock()) ? 1 : 0;
+    rbgpu_diag_set_num("vahw_on", rb_vahw_armed(tokenOn, vcnfwOn, stock) ? 1u : 0u);
+    const int ready = accelerator && (g_rb_peer_stage & 4u) ? 1 : 0;
+    const int gate = rb_vahw_path(tokenOn, vcnfwOn, stock, ready);
+    rbgpu_diag_set_num("vahw_refusal", static_cast<uint32_t>(gate));
+    if (gate == RB_VAHW_E_TOKEN || gate == RB_VAHW_E_STOCK ||
+        gate == RB_VAHW_E_VCNFW) {
+        vahwDone = 1;
+        rbgpu_log("vahw: not armed (refusal %d; needs -rbgpuvahw and -rbgpuvcnfw, not stock)",
+                  gate);
+        return;
+    }
+    if (gate == RB_VAHW_E_NO_ACCEL) {
+        return;
+    }
+    vahwTries++;
+    rbgpu_diag_set_num("vahw_tries", vahwTries);
+    rbgpu_diag_set_num("vahw_was_bundle", rbgpu_vahw_str_state(
+        accelerator, "IODVDBundleName", RB_VAHW_BUNDLE_NAME));
+    rbgpu_diag_set_num("vahw_was_codec", rbgpu_vahw_str_state(
+        accelerator, "IOGVACodec", RB_VAHW_CODEC_NAME));
+    rbgpu_diag_set_num("vahw_was_dec", rbgpu_vahw_str_state(
+        accelerator, "IOGVAHEVCDecode", "1"));
+    rbgpu_diag_set_num("vahw_was_enc", rbgpu_vahw_str_state(
+        accelerator, "IOGVAHEVCEncode", "1"));
+
+    OSDictionary *decCaps = rbgpu_vahw_dec_caps();
+    OSDictionary *encCaps = rbgpu_vahw_enc_caps();
+    if (!decCaps || !encCaps) {
+        if (decCaps) { decCaps->release(); }
+        if (encCaps) { encCaps->release(); }
+        rbgpu_diag_set_num("vahw_refusal", static_cast<uint32_t>(RB_VAHW_E_ALLOC));
+        rbgpu_log("vahw: capability dictionary allocation failed");
+        return;
+    }
+
+    unsigned set = 0;
+    if (accelerator->setProperty("IODVDBundleName", RB_VAHW_BUNDLE_NAME)) { set |= 1u; }
+    if (accelerator->setProperty("IOGVACodec", RB_VAHW_CODEC_NAME)) { set |= 2u; }
+    if (accelerator->setProperty("IOGVAHEVCDecode", "1")) { set |= 4u; }
+    if (accelerator->setProperty("IOGVAHEVCEncode", "1")) { set |= 8u; }
+    if (accelerator->setProperty("IOGVAHEVCDecodeCapabilities", decCaps)) { set |= 16u; }
+    if (accelerator->setProperty("IOGVAHEVCEncodeCapabilities", encCaps)) { set |= 32u; }
+    decCaps->release();
+    encCaps->release();
+
+    const unsigned rbBundle = rbgpu_vahw_str_state(accelerator, "IODVDBundleName", RB_VAHW_BUNDLE_NAME);
+    const unsigned rbCodec = rbgpu_vahw_str_state(accelerator, "IOGVACodec", RB_VAHW_CODEC_NAME);
+    const unsigned rbDec = rbgpu_vahw_str_state(accelerator, "IOGVAHEVCDecode", "1");
+    const unsigned rbEnc = rbgpu_vahw_str_state(accelerator, "IOGVAHEVCEncode", "1");
+    const unsigned rbDecCaps = rbgpu_vahw_caps_state(accelerator, "IOGVAHEVCDecodeCapabilities", 0);
+    const unsigned rbEncCaps = rbgpu_vahw_caps_state(accelerator, "IOGVAHEVCEncodeCapabilities", 1);
+    rbgpu_diag_set_num("vahw_set", set);
+    rbgpu_diag_set_num("vahw_readback_bundle", rbBundle);
+    rbgpu_diag_set_num("vahw_readback_codec", rbCodec);
+    rbgpu_diag_set_num("vahw_dec", rbDec);
+    rbgpu_diag_set_num("vahw_enc", rbEnc);
+    rbgpu_diag_set_num("vahw_caps_dec", rbDecCaps);
+    rbgpu_diag_set_num("vahw_caps_enc", rbEncCaps);
+
+    const bool good = set == 63u && rbBundle == 3u && rbCodec == 3u &&
+                      rbDec == 3u && rbEnc == 3u && rbDecCaps == 2u &&
+                      rbEncCaps == 2u;
+    rbgpu_diag_set_num("vahw_refusal", static_cast<uint32_t>(
+        good ? RB_VAHW_OK : (set == 63u ? RB_VAHW_E_READBACK : RB_VAHW_E_SET)));
+    if (good) {
+        vahwDone = 1;
+        rbgpu_log("vahw: published IODVDBundleName=%s IOGVACodec=%s and HEVC "
+                  "decode/encode properties on %s",
+                  RB_VAHW_BUNDLE_NAME, RB_VAHW_CODEC_NAME, accelerator->getName());
+    } else if (vahwTries <= 3) {
+        rbgpu_log("vahw: publication incomplete set=0x%x rb=%u/%u/%u/%u caps=%u/%u",
+                  set, rbBundle, rbCodec, rbDec, rbEnc, rbDecCaps, rbEncCaps);
+    }
+}
+
 void RembrandtGPUPeer::handlePostRegister() {
     g_rb_peer_stage |= 2;
     /* 2CB: the accelerator exists by now, so its parent chain is final and
@@ -4584,6 +4813,7 @@ void RembrandtGPUPeer::handlePostRegister() {
     rbgpu_diag_set_num("ret_0x06", static_cast<uint64_t>(ret06));
     g_rb_peer_ret06 = static_cast<uint32_t>(ret06);
     g_rb_peer_stage |= 4;
+    publishVideoPropsVAHW();
 
     // 2fr (2026-10-14): request 0x1B is NOT sent when powerUpHW failed.
     //
