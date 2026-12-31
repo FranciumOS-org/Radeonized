@@ -80,6 +80,11 @@
   `engine_3_0_set_fw_entry_info` 存指针；boot 期 `vcnfw_hits=1` 经 PSP cmd 6 提交（倾向高）；
   PSP 是否接受仍未知。下一步建议 `vcn-p1j`：只读查询 `psp_get_firmware_load_status`
   （0xc2bcb84）查 id 14，不写 mailbox。
+- VCN Phase 1j（vcn-p1j，提交 `9076087`，验收 `docs/local/vcn-p1j-acceptance.md`）：
+  `-rbgpupspstat`（opt-in、默认关）只读 PSP 结构字段（`psp+0xb58+0x64*(id-1)`、
+  完成槽、`psp+0x2c08` 列表），捕获自既有 PSP hook 的 `rdi`；新键 `pspstat_*` /
+  `pspstat_vcn1_*`；`pspstat_loaded=1` 且 `entry_ok=1` 才算 PSP 已加载。hosttest 全过、
+  9 项 break-it、构建 UUID `2CA302B6-EC41-3189-911F-A358AA5891E0`。**实机读数待用户采集**。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -210,6 +215,8 @@
 | `vcn-p1h-acceptance.md` | vcn-p1h 检查验收（通过，签 Particle-1，2026-12-31） |
 | `vcn-p1i-report.md` | vcn-p1i PSP 固件列表/加载路径静态分析 |
 | `vcn-p1i-acceptance.md` | vcn-p1i 静态分析验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p1j-report.md` | vcn-p1j 只读 PSP 固件加载状态探针报告 |
+| `vcn-p1j-acceptance.md` | vcn-p1j 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -253,6 +260,7 @@
 | `51417c3` | vcn-p1g：对照 boot 只读检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1g-boot-check-report.md` |
 | `5c3f4a3` | vcn-p1h：Infuse 对照与固件/上电路径静态追踪（无源码改动） | `docs/JOURNAL.md` | `vcn-p1h-boot-check-report.md` |
 | `d28174a` | vcn-p1i：PSP 固件列表静态分析（无源码改动） | `docs/JOURNAL.md` | `vcn-p1i-report.md` |
+| `9076087` | vcn-p1j：只读 `-rbgpupspstat` PSP 固件加载状态探针 | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1j-report.md`、`vcn-p1j-acceptance.md` |
 
 ## 6. 证据边界
 
