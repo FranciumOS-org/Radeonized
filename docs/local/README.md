@@ -287,6 +287,8 @@
 | `vcn-p2f-acceptance.md` | vcn-p2f 检查验收（通过，签 Particle-1，2026-12-31） |
 | `vcn-p2g-avd-list-report.md` | vcn-p2g AVD 列表空根因：GVA board-id 门 |
 | `vcn-p2g-acceptance.md` | vcn-p2g 检查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p2h-boot-check-report.md` | vcn-p2h force 实验：绕过 board-id 门，VA2 err=5 |
+| `vcn-p2h-acceptance.md` | vcn-p2h 检查验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -345,6 +347,7 @@
 | `df6d576` | vcn-p2e：`tools/vtdec.m` 硬件解码探针工具 + Makefile target | `tools/vtdec.m`、`Makefile`、`docs/JOURNAL.md` | `vcn-p2e-report.md`、`vcn-p2e-acceptance.md` |
 | `e529130` | vcn-p2f：解码失败检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2f-boot-check-report.md` |
 | `0852bda` | vcn-p2g：GVA AVD 列表 board-id 门分析（无源码改动） | `docs/JOURNAL.md` | `vcn-p2g-avd-list-report.md` |
+| `3549f6b` | vcn-p2h：force 实验检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2h-boot-check-report.md` |
 
 ## 6. 证据边界
 
