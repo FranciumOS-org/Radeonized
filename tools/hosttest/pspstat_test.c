@@ -139,5 +139,31 @@ int pspstat_tests(void)
     rc = rb_pspstat_snap_scan(buf, sizeof(buf), NULL);
     CHECK(rc == RB_PSPSTAT_E_ARG, "null snapshot output refused");
 
+    /* vcn-p1n: _psp_np_fw_init wrapper decode. */
+    CHECK(rb_pspstat_same_obj((const void *)0, 0) == 0,
+          "NULL psp is never the same object as a zero seen pointer");
+    CHECK(rb_pspstat_same_obj((const void *)0, 0xffffff8012345000ull) == 0,
+          "NULL psp is never the same object as a real seen pointer");
+    CHECK(rb_pspstat_same_obj((const void *)0xffffff8012345000ull,
+                              0xffffff8012345000ull) == 1,
+          "matching psp objects report same_obj 1");
+    CHECK(rb_pspstat_same_obj((const void *)0xffffff8012345000ull,
+                              0xffffff8012346000ull) == 0,
+          "different psp objects report same_obj 0");
+    CHECK(rb_pspstat_same_obj((const void *)0xffffff8012345000ull, 0) == 0,
+          "unseen pointer (0) is not the same object");
+    CHECK(rb_pspstat_init_verdict(0, RB_PSPSTAT_ST_SUBMITTED) == RB_PSPSTAT_INIT_V_RAN,
+          "post status 2 with count 0 means init ran on an empty list");
+    CHECK(rb_pspstat_init_verdict(RB_PSPSTAT_LIST_CAP, RB_PSPSTAT_ST_SUBMITTED) ==
+          RB_PSPSTAT_INIT_V_RAN,
+          "post status 2 at list capacity still means init ran");
+    CHECK(rb_pspstat_init_verdict(0, 0) == RB_PSPSTAT_INIT_V_NOT_RUN,
+          "zero status with count 0 means init did not run");
+    CHECK(rb_pspstat_init_verdict(0, 1) == RB_PSPSTAT_INIT_V_OTHER,
+          "unknown status is OTHER, never a PSP verdict");
+    CHECK(rb_pspstat_init_verdict(RB_PSPSTAT_LIST_CAP + 1u,
+                                  RB_PSPSTAT_ST_SUBMITTED) == RB_PSPSTAT_INIT_V_OTHER,
+          "count above capacity with status 2 is OTHER, not RAN");
+
     return fails;
 }

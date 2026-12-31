@@ -82080,3 +82080,64 @@ count and source entries (then TTL registration), only then consider
 `_IpiSetFwEntry`/TTL count hooks. Do not call the Apple status-wait functions
 or use VCN MMIO. Report: `docs/local/vcn-p1m-boot-check-report.md`
 (uncommitted).
+
+## vcn-p1n (2026-12-31) — `_psp_np_fw_init` read-only hook; `0x280001`/`0x200001` are bool true with high-bit residue
+
+Branch `wujie14-680m`, baseline HEAD `159632f`. User boot (from p1m acceptance):
+`psp_hw_sub_calls=1`, `psp_hw_sub_ret=0`, `psp_hw_init_ret=0x280001`,
+`psp_sw_init_ret=0x200001`, `psp_sw_init_sub_calls=1`, `psp_sw_init_sub_ret=0`,
+`psp_np_fw_load_calls=1`, `psp_np_fw_load_ret=0`, while `pspnp_in_count=0`,
+`pspnp_in_status14=0`.
+
+Static (25G429 `build/re/hwlibs.dis`): `_psp_np_fw_init` 0xc2c0a98 takes
+**rdi=psp, rsi=entries, edx=count** (`0xc2c0aa6 movl %edx,%r14d`,
+`0xc2c0aa9 movq %rsi,%r15`, `0xc2c0aac movq %rdi,%rbx`). Its single xref is
+`_psp_hw_init` 0xc2bc3c7 with rsi from arg2+0x08, edx from arg2+0x04,
+rdi=psp (`0xc2bc3ba/c2bc3bf/c2bc3c4`). Body writes count at psp+0x34a0
+(0xc2c0ac4), copies count*0x28 to psp+0x2c08 (0xc2c0ad6), unconditionally
+writes 2 to all 0x37 status records psp+0xb58+0x64*i (0xc2c0b6d..0xc2c0b96).
+Offset recheck: id14 = 0xb58+0x64*13 = 0x106c, id42 = 0xb58+0x64*41 = 0x1b5c
+(matches `_psp_np_fw_load_wait_and_get_status` 0xc2c18f9/0xc2c1901).
+
+`0x280001` and `0x200001` are **not failures**: real `_psp_sw_init` and
+`_psp_hw_init` return 0 on success (`psp_*_sub_ret=0`). The hooks record full
+EAX from the `_ipi_psp_*_init` wrappers, which declare bool and only write AL:
+`_TlsExecuteIpEntrySeq` tests AL (0xc30b081 movl %eax,%r12d; 0xc30b084
+testb %al,%al; je failure). `_ipi_psp_sw_init` success path 0xc315e8e
+`movb $0x1,%al` follows `_IpiAddNonlocalReserveBytes`, whose `%rax` is the
+aligned reserve size derived from `_psp_sw_init`'s output+0x04 = 0x200000
+(0xc2bbab9) -> EAX 0x200001. `_ipi_psp_hw_init` success path 0xc3163c7
+`movb $0x1,%al` follows the loop 0xc3163b6 that loads arg3+0x12c/0x130/0x134,
+copied by `_psp_hw_init` 0xc2bc113/0xc2bc11a from psp+0x391c..0x3924; this
+boot's last dword is 0x280000 -> EAX 0x280001. Both low bytes = 1 = success.
+Consequence: `_psp_hw_init` did succeed and `_psp_np_fw_init` should have run
+on that object; `pspnp_in_status14=0` still conflicts and is now directly
+testable.
+
+Implementation: new `hooked_psp_np_fw_init` wraps the original and, **after**
+it returns, runs the bounded `rb_pspstat_snap_scan` (no Apple status call, no
+mailbox/register write), gated by `rbgpu_arg("-rbgpupspstat") && !rbgpu_stock()`.
+New keys: `pspinit_calls`, `pspinit_refusal`, `pspinit_arg_count`,
+`pspinit_same_obj`, `pspinit_ret`, `pspinit_post_count`,
+`pspinit_post_ok14`, `pspinit_post_status14`, `pspinit_post_ok42`,
+`pspinit_post_status42`, `pspinit_verdict`. New pure helpers
+`rb_pspstat_same_obj()` and `rb_pspstat_init_verdict()` (status 2 + count<=0x37
+= RAN; zeros = NOT_RUN; otherwise OTHER). `_psp_np_fw_init` RouteRequest added
+in `routePSPRingTmr()`; first 5 bytes 55 48 89 e5 41, no prior route.
+
+Validation: `env -u DYLD_INSERT_LIBRARIES make hosttest` all passed (0 FAIL,
+0 error, 52 pspstat ok incl. 10 new). Break-it 1 (remove NULL branch of
+same_obj): real `FAIL pspstat: NULL psp is never the same object as a zero seen
+pointer`; break-it 2 (drop count<=cap in init_verdict): real `FAIL pspstat:
+count above capacity with status 2 is OTHER, not RAN`; both restored and
+passing, `error:` grepped 0. `make plugin` succeeded; UUID
+`74F859AC-639B-33C3-AABB-F7345A78B517`; `kmutil libraries -p
+build/out/RembrandtGPU.kext | grep -c SystemKernelExtensions.kc` = 0;
+`grep -c IOGraphicsFamily src/plugin/Info.plist` = 0. No default table/2cc/
+display path/hevc change.
+
+Next (user): `sudo tools/efi.sh install` -> `bootarg add -rbgpuvcnfw
+-rbgpupspstat` -> reboot -> read `pspinit_*` + `pspnp_*` + `pspstat_*` ->
+judge (`pspinit_calls=0`: not called; `post_status14=2`: init ran, compare
+`same_obj`; `arg_count=0`: empty TTL list) -> `bootarg remove` rollback.
+Report: `docs/local/vcn-p1n-report.md` (uncommitted).

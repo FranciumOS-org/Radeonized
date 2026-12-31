@@ -299,6 +299,8 @@ typedef int      (*psp_tmr_init_fn_t)(void *psp_buf);
 typedef int      (*psp_tmr_load_fn_t)(void *psp_buf);
 typedef int      (*psp_dtm_init_fn_t)(void *psp_buf);
 typedef int      (*psp_np_fw_load_fn_t)(void *psp_buf);
+/* vcn-p1n: rdi=psp, rsi=entries, edx=count (0xc2c0a98, call site 0xc2bc3c7). */
+typedef int      (*psp_np_fw_init_fn_t)(void *psp_buf, void *entries, uint32_t count);
 
 typedef void     (*kprintf_t)(const char *fmt, ...);
 typedef void     (*iolog_t)(const char *fmt, ...);
@@ -473,6 +475,7 @@ static psp_tmr_init_fn_t                orig_psp_tmr_init                   = nu
 static psp_tmr_load_fn_t                orig_psp_tmr_load                   = nullptr;
 static psp_dtm_init_fn_t                orig_psp_dtm_init                   = nullptr;
 static psp_np_fw_load_fn_t              orig_psp_np_fw_load                 = nullptr;
+static psp_np_fw_init_fn_t              orig_psp_np_fw_init                 = nullptr;
 
 static kprintf_t orig_kprintf = nullptr;
 static iolog_t   orig_iolog   = nullptr;
@@ -1640,6 +1643,63 @@ static int hooked_psp_np_fw_load(void *psp_buf) {
     rbgpu_diag_set_num("psp_np_fw_load_ret", ret);
     g_pspstat_load_seen++;
     g_pspstat_load_done = mach_absolute_time();
+    return ret;
+}
+
+/* vcn-p1n: read-only wrapper around _psp_np_fw_init, same opt-in gate as
+ * -rbgpupspstat.  The original runs first, then the post-call count/status
+ * are read through the bounded snapshot (rb_pspstat_snap_scan refuses a bad
+ * pointer or an out-of-range count without dereferencing past the span).
+ * No mailbox/register write, no Apple status-function call. */
+static uint32_t g_pspinit_calls = 0;
+
+static void rbgpu_pspinit_publish(const rb_pspstat_snap_t *post, uint32_t calls,
+                                  uint32_t arg_count, uint32_t same_obj,
+                                  uint32_t ret, uint32_t refusal)
+{
+    rbgpu_diag_set_num("pspinit_calls", calls);
+    rbgpu_diag_set_num("pspinit_refusal", refusal);
+    rbgpu_diag_set_num("pspinit_arg_count", arg_count);
+    rbgpu_diag_set_num("pspinit_same_obj", same_obj);
+    rbgpu_diag_set_num("pspinit_ret", ret);
+    rbgpu_diag_set_num("pspinit_post_count", post->count);
+    rbgpu_diag_set_num("pspinit_post_ok14", post->ok14);
+    rbgpu_diag_set_num("pspinit_post_status14", post->status14);
+    rbgpu_diag_set_num("pspinit_post_ok42", post->ok42);
+    rbgpu_diag_set_num("pspinit_post_status42", post->status42);
+    rbgpu_diag_set_num("pspinit_verdict",
+                       rb_pspstat_init_verdict(post->count, post->status14));
+}
+
+static int hooked_psp_np_fw_init(void *psp_buf, void *entries, uint32_t count)
+{
+    const int pspinit_on = rbgpu_arg("-rbgpupspstat") && !rbgpu_stock();
+    const uint32_t same_obj = rb_pspstat_same_obj(psp_buf, g_pspstat_obj);
+    int ret = 1;
+    if (orig_psp_np_fw_init) {
+        ret = orig_psp_np_fw_init(psp_buf, entries, count);
+    }
+    if (pspinit_on) {
+        rb_pspstat_snap_t post;
+        post.refusal = RB_PSPSTAT_E_NO_PSP;
+        post.count = 0;
+        post.ok14 = post.size14 = post.status14 = 0;
+        post.ok42 = post.size42 = post.status42 = 0;
+        uint32_t refusal = RB_PSPSTAT_E_NO_PSP;
+        const uint64_t psp = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(psp_buf));
+        if (psp != 0 && rb_pspstat_ptr_ok(psp)) {
+            refusal = rb_pspstat_snap_scan(
+                reinterpret_cast<const void *>(static_cast<uintptr_t>(psp)),
+                RB_PSPSTAT_SNAP_SPAN, &post);
+        }
+        g_pspinit_calls++;
+        rbgpu_pspinit_publish(&post, g_pspinit_calls, count, same_obj,
+                              static_cast<uint32_t>(ret), refusal);
+        rbgpu_log("pspinit: count=%u ret=%d same_obj=%u refusal=%u post_count=%u "
+                  "post_ok14=%u post_status14=%u post_ok42=%u post_status42=%u",
+                  count, ret, same_obj, refusal, post.count, post.ok14,
+                  post.status14, post.ok42, post.status42);
+    }
     return ret;
 }
 
@@ -20904,6 +20964,11 @@ void RGPU::routePSPRingTmr(KernelPatcher &patcher, size_t id, mach_vm_address_t 
             "_psp_np_fw_load",
             hooked_psp_np_fw_load,
             orig_psp_np_fw_load
+        ),
+        KernelPatcher::RouteRequest(
+            "_psp_np_fw_init",
+            hooked_psp_np_fw_init,
+            orig_psp_np_fw_init
         )
     };
 
