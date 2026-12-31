@@ -82385,3 +82385,70 @@ paths. Only `docs/JOURNAL.md` committed; report
   (H.264 was `-12908`); otherwise record exact error, do not treat as pass.
   No code/hardware change in this task.
 Report: `docs/local/vcn-p2a-x6800-recheck-report.md` (uncommitted).
+
+## vcn-p2b (2026-12-31) — VA bundles have no IOKit match; VT still no because the Radeonized accelerator personality omits all IOGVA video keys
+
+Branch `wujie14-680m`, baseline HEAD `de6f894b9665ef3c9499b22a6a03726f95da7619`.
+Read-only static investigation plus live registry/cache/log reads; no source,
+test, Makefile, boot-args or hardware change; no sudo, kext load/unload, reboot
+or push; only `docs/JOURNAL.md` committed. Report
+`docs/local/vcn-p2b-va-driver-report.md` uncommitted.
+
+- **VA bundles are userspace `BNDL`, not kexts, and have no IOKit match.**
+  `AMDRadeonVADriver.bundle` and `AMDRadeonVADriver2.bundle`
+  `Contents/Info.plist` are both 26 lines with only `CFBundle*` keys
+  (`CFBundlePackageType=BNDL`); `plutil -p` has 0 `IOKitPersonalities`, 0
+  `IOClass`, 0 `IOPCIMatch`, 0 `IONameMatch`. Their `Contents/MacOS` is empty on
+  disk, but the dyld shared cache map lists both images (`map:8763/8769`), so
+  they are not missing. They are named by accelerator plist property
+  `IODVDBundleName`, not matched by PCI ID.
+- **The 0x1681 accelerator is created by the Radeonized plugin personality,
+  which drops Apple's video properties.** Live `ioreg` shows
+  `AMDRadeonX6000_AMDNavi21GraphicsAccelerator` with
+  `IOPCIMatch=0x16811002 0x164d1002`, `IOPropertyMatch={LoadAccelerator,RBGPULoad}`
+  and `IOPersonalityPublisher=com.rembrandtgpu.plugin`, matching
+  `src/plugin/Info.plist:159-178`; it has zero `IODVDBundleName`,
+  `IOGVACodec`, `IOGVAHEVCDecode/Encode`, `IOAVD*` keys. Apple's official
+  Navi21 personality (`AMDRadeonX6000.kext/Contents/Info.plist:346-426`) has
+  `IODVDBundleName=AMDRadeonVADriver2` (`:360-361`),
+  `IOGVACodec=AMDVCN2` (`:362-363`), `IOGVAHEVCDecode=1` (`:371-372`),
+  `IOGVAHEVCEncode=1` (`:400-401`) and the capability dicts; its official
+  `IOPCIMatch` at `:425-426` does not contain 0x1681. `AMDRadeonX4000/X5000/X6000`
+  all declare VA2 as `IODVDBundleName`.
+- **VT capability registration is in the decoder plugins, not the VA bundle.**
+  `AppleGVAHEVCDecoder.bundle/Contents/Info.plist:32-63` registers `hvc1`
+  with `IORegistryRequiredKey=IOGVAHEVCDecode` (`:44-45`) and
+  `VTIsHardwareAccelerated=true` (`:62-63`); `AppleGVAHEVCEncoder.bundle`
+  requires `IOGVAHEVCEncode` (`:42-43`). H.264 has no GVA AVC decoder plugin:
+  `AppleVideoDecoder.bundle` AVC requires `IOAVDHEVCDecodeCapabilities`
+  (`:86-87`) and `AppleAVD.kext` only matches `AppleARMIODevice`
+  (`:67-68`), not this x86 AMD machine; `AppleH264SW.bundle` is software
+  (`VTRating=200`, `Apple H.264 (SW)`).
+- **Why `vtcaps` is still no, ranked:** (1) live accelerator lacks the
+  IORegistry capability keys the GVA plugins require (HEVC explicit; H.264
+  via GVA's IOGVACodec/VA path); the historical `-rbgpuhevc` boot that set
+  only `MM_EnableHEVC*` flipped HEVC decode to YES while H.264 stayed NO
+  (`JOURNAL.md:74824`), confirming properties are the switch; (2) VA driver is
+  never selected because `IODVDBundleName` is absent, so no VA->VCN user
+  channel exists; (3) H.264-specific AVD path is Apple Silicon-only and the
+  GVA VCN2/VA properties are missing; (4) VCN firmware is PSP-loaded but the
+  engines are not powered/initialized (Phase 1 result), which is the next
+  barrier after capability exposure, not the current `no` cause.
+- **Opt-in design (not implemented):** no PCI match patch is needed; 0x1681
+  already matches via the plugin. Preferred design is a new default-off token
+  `-rbgpuvahw` gated on `-rbgpuvcnfw` that publishes the official Navi21
+  video property set (`IODVDBundleName`, `IOGVACodec`, and capability dicts)
+  on the accelerator after `configureDevice`
+  (`__ZN37AMDRadeonX6000_AMDGraphicsAccelerator15configureDeviceEP11IOPCIDevice`
+  at `0xbdc3e56`; existing `-rbgpuhevc` injection is
+  `RembrandtGPUPeer.cpp:1617-1655`), copying Apple's plist values, with
+  was/set/readback diagnostics and rollback by removing the token. Alternative:
+  a second IOKit personality gated on a peer-published property. Risks:
+  advertising capability before VCN works diverts apps from software fallback;
+  default must stay off; no hardware writes proposed.
+- **Next:** with approval, one opt-in boot to publish the properties, then read
+  `ioreg` for the keys, `build/out/vtcaps` for H.264/HEVC, and logs/ioreg for
+  `AMDRadeonVADriver2` load. If keys appear but H.264 is still NO, inspect the
+  VideoToolbox/AppleGVA consumer of `IOGVACodec`; if H.264 becomes YES but
+  sessions fail, return to `vcn-p2a` §7.1 read-only VCN power/context
+  observation. Do not mix in 2cc/encode retries.
