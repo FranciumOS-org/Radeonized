@@ -94,6 +94,12 @@
   `hooked_psp_np_fw_load` 入口/出口只读快照 `pspnp_in_*/out_*`（count、id 14/42 的
   ok/size/status），仅 `-rbgpupspstat` 门控；hosttest 全过、break-it 2 项、构建 UUID
   `579DB68F-C281-3259-82B3-BFBF55E42043`。**实机读数待用户采集**。
+- VCN Phase 1m pspnp 读数判读（vcn-p1m，`67b9742`，验收 `docs/local/vcn-p1m-acceptance.md`）：
+  `pspnp_in_count=0`、`pspstat_status=0`；`_psp_np_fw_init` 从未执行（否则状态应为 2），
+  `_psp_np_fw_load` 列表空早退、未提交 cmd 6 → 本 boot 未通过该路径提交 VCN 固件。
+  实测 `psp_hw_sub_calls=1 sub_ret=0` 与 `in_status14=0` 冲突 → 仪器疑点（偏移/对象/时机）；
+  `psp_hw_init_ret=0x280001` 待解释。下一步建议 `vcn-p1n`：只读 hook `_psp_np_fw_init`
+  记录入参与时序。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -230,6 +236,8 @@
 | `vcn-p1k-acceptance.md` | vcn-p1k 检查验收（通过，签 Particle-1，2026-12-31） |
 | `vcn-p1l-report.md` | vcn-p1l `psp_np_fw_load` 入口/出口只读快照报告 |
 | `vcn-p1l-acceptance.md` | vcn-p1l 静态验收（通过）+ 实机采集步骤（待用户） |
+| `vcn-p1m-boot-check-report.md` | vcn-p1m pspnp 读数判读：列表空、init 未跑、仪器疑点 |
+| `vcn-p1m-acceptance.md` | vcn-p1m 检查验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -276,6 +284,7 @@
 | `9076087` | vcn-p1j：只读 `-rbgpupspstat` PSP 固件加载状态探针 | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1j-report.md`、`vcn-p1j-acceptance.md` |
 | `6cdad80` | vcn-p1k：首 pspstat boot 检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1k-boot-check-report.md` |
 | `84e7956` | vcn-p1l：`psp_np_fw_load` 入口/出口只读快照 `pspnp_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1l-report.md`、`vcn-p1l-acceptance.md` |
+| `67b9742` | vcn-p1m：pspnp 读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1m-boot-check-report.md` |
 
 ## 6. 证据边界
 
