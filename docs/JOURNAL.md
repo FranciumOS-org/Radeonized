@@ -82857,3 +82857,72 @@ re-derived: VA2 `0x7ffb10b00000`, AppleGVA `0x7ffa0c5c9000`.
   learn if the post-identify family tables/VCN path is usable; otherwise
   stop or switch to a non-VA2 front-end. Do not add IOGVA properties or
   board-id patches for this err=5.
+
+## vcn-p2j (2026-12-31) — shadow VA2 shim bundle + in-process identify device-id patch (class 10); local test passes
+
+Branch `wujie14-680m`, baseline HEAD `49c9046`. Added `tools/vashim/` (shim.c,
+Info.plist, vashim_test.c, Makefile) and top-level Makefile `vashim`/`vashim-test`
+targets; report `docs/local/vcn-p2j-va2-shim-report.md` uncommitted, build/
+uncommitted. No sudo, no write to `/Library/GPUBundles` (still empty), no system
+cache/bundle change, no kext load/unload, no boot-arg change, no reboot, no
+push, no `vtdec` run, no NootedRed/NootRX read; no hardware register/mailbox
+writes.
+
+- **AppleGVA VA-bundle loader protocol (re-derived, macOS 26.7.2 x86_64):**
+  AppleGVA `__TEXT` base `0x7ffa0c5c9000`; loader at `0x7ffa0c5ec533` builds
+  `<dir><name>.bundle/Contents/MacOS/<name>` where `<dir>` comes from the table
+  at `0x7ffa0c691a24` (index 0 `0x7ffa0c6919f0` = `/Library/GPUBundles/`, index 1
+  `0x7ffa0c691a05` = `/System/Library/Extensions/`) and the suffix is
+  `0x7ffa0c699353` (`.bundle/Contents` + `/MacOS/\0`) plus the name appended
+  again. It checks existence (stub `0x7ffa0c68f09c`), calls
+  `dlopen(path, RTLD_LAZY)` (stub `0x7ffa0c68f036`, `esi=1`), `dlerror`
+  (0x7ffa0c68f030), then `dlsym` (0x7ffa0c68f03c) exactly two symbols:
+  `AVD_CreateAVDAccelerator` (`0x7ffa4341ecc0` → node+0x438) and
+  `AVD_DestroyAVDAccelerator` (`0x7ffa4341ecf0` → node+0x440). Stub bindings
+  were verified at runtime against `dlsym(RTLD_DEFAULT, ...)`: dlopen/dlerror/
+  dlsym respectively. **No CFBundle/Info.plist use** on this path; `/Library/
+  GPUBundles/` is searched first. `VTDecoderXPCService` still has
+  `com.apple.security.cs.disable-library-validation=true`.
+- **Patch point:** VA2 image base `0x7ffb10b00000`; `AVD_CreateAVDAccelerator`
+  +0x9e0, `identify` +0xd98, patch at image **+0xdf2** (identify+0x5a):
+  original `0f b7 05 cb ab ea 32` (`movzwl base+0x32eab9c4,%eax`, u16 device-id)
+  → `b8 ff 73 00 00 90 90` (`movl $0x73ff,%eax; nop; nop`). 0x73ff dispatches to
+  class 10 (identify `0x7ffb10b00f1e` range `0x73e0–0x73ff`, bitmask
+  `0x8000000b` bit31 set → `movl $0xa,%ebx`). class 10 chosen as the
+  representative supported VCN 3.x family (Navi 23-era, VCN 3.0); Rembrandt is
+  VCN 3.1.2 so the family tables are not expected to match exactly — the
+  experiment only tests the post-whitelist path.
+- **Shim:** `tools/vashim/shim.c` builds
+  `build/vashim/AMDRadeonVADriver2.bundle/Contents/MacOS/AMDRadeonVADriver2`
+  (x86_64 dylib, install name under `/Library/GPUBundles/`, ad-hoc signed,
+  minimal Info.plist). Constructor logs `vashim: loaded`, `dlopen`s the real
+  system path from the shared cache, resolves both real symbols, computes
+  `base = real_create - 0x9e0`, checks the 7 original bytes, patches via
+  `mach_vm_protect`/`mprotect` (fails → forward unpatched), restores `R-X`;
+  exports and forwards both AVD functions. Logs via stderr and os_log subsystem
+  `com.rembrandtgpu.vashim`. No disk/system change.
+- **Local verification (`make vashim-test`):** exports `_AVD_CreateAVDAccelerator`
+  and `_AVD_DestroyAVDAccelerator`; `file` x86_64 dylib; `codesign --verify
+  --deep --strict` OK (ad-hoc); test process loaded the shim, got
+  `vashim: patched=1 base=0x7ffb29b40000 site=0x7ffb29b40df2
+  0fb705cbabea32 -> b8ff7300009090` (slide 0x19040000), real create
+  `0x7ffb29b409e0`, 7 bytes read back `b8 ff 73 00 00 90 90`. `/Library/
+  GPUBundles/` untouched/empty.
+- **User steps (never run by the assistant):** `sudo cp -R build/vashim/
+  AMDRadeonVADriver2.bundle /Library/GPUBundles/`; `defaults write
+  com.apple.AppleGVA gvaForceAMDAVCDecode/ gvaForceAMDHEVCDecode -bool true`;
+  `./build/out/vtdec`; check `vcnst_*` via `ioreg -rc RembrandtGPUPeer`; read
+  `/usr/bin/log show --last boot --info --debug --predicate 'process ==
+  "VTDecoderXPCService"'`; rollback deletes both defaults keys and
+  `sudo rm -rf /Library/GPUBundles/AMDRadeonVADriver2.bundle`. Expected
+  readings: `vashim: loaded`/`patched=1`; `AVD_api.Create failed err=5`
+  disappears (or new error, e.g. err=1 from `initDriverCapability`); VCN state
+  leaves `vcnst_verdict=1`/all-0xffffffff only if the post-identify path runs.
+  If `patch REFUSED`/`patch FAILED`, the shim still forwards unpatched.
+- **Risks/open:** real `VTDecoderXPCService` is hardened (`com.apple.developer.
+  hardened-process`); page protection may refuse the patch there (shim logs and
+  falls back safely). Only identify's branch value is changed — the global
+  0x118 info struct still holds 0x1681. Class 10 VCN 3.0 tables may mismatch
+  Rembrandt VCN 3.1.2. Offsets are specific to macOS 26.7.2 x86_64 and are
+  guarded by the original-bytes memcmp. This is a one-shot whitelist probe, not
+  a permanent solution.

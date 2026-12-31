@@ -878,6 +878,14 @@ $(OUT)/fbprobe: tools/fbprobe.c | $(OUT)
 	clang -O2 -Wall -Werror -o $@ $< \
 	      -framework IOKit -framework CoreFoundation
 
+# vashim: shadow AMDRadeonVADriver2 bundle for the one-shot whitelist test.
+# The user installs build/vashim/AMDRadeonVADriver2.bundle into /Library/GPUBundles.
+.PHONY: vashim vashim-test
+vashim:
+	$(MAKE) -C tools/vashim all
+vashim-test:
+	$(MAKE) -C tools/vashim test
+
 dstream: $(OUT)/RBDisplayStream.app
 $(OUT)/dstream: tools/dstream.m | $(OUT)
 	clang -O2 -Wall -Wextra -Wno-deprecated-declarations -fobjc-arc -o $@ $< \
