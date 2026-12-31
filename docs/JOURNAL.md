@@ -81936,3 +81936,67 @@ changes to 2cc, `-rbgpuhevc`, display paths or the default token table.
   (keep `-rbgpuvcnfw`; `-rbgpuvcnstat` is not needed), reboot, read
   `ioreg -rl -c RembrandtGPUPeer`; rollback with `bootarg remove` + reboot.
 Report: `docs/local/vcn-p1j-report.md` (uncommitted).
+
+---
+
+## vcn-p1k (2026-12-31) — first `-rbgpupspstat` boot: count 0 / entry 0 with status 0 is self-contradictory; PSP VCN load still unknown
+
+Branch `wujie14-680m`, baseline HEAD `d010dea`. Read-only analysis of the
+user's first `-rbgpupspstat` boot (readings quoted verbatim in the report) plus
+25G429 `build/re/hwlibs.dis` (running OS is also 25G429). No code/test/
+Makefile change, no sudo, no kext, no boot-args, no reboot, no push.
+
+**The list at `psp+0x34a0` is NOT load-time temporary; nothing frees or clears
+it.** It is an inline array in the PSP object: `0x2c08` + `0x37`x`0x28` =
+`0x34a0` (count). `_psp_np_fw_init` 0xc2c0a98 copies it at 0xc2c0ad6, writes
+the count at 0xc2c0ac4 — the **only** write to `0x34a0` in the binary. Its
+`_psp_cos_zero_memory` 0xc2c0abf covers `[0x20d8,0x2b28)` only. No zero/copy
+call site reaches `0x2c08..0x34a4`. The list is reused after load by
+`_psp_np_fw_save` 0xc2c19c6, `_psp_np_fw_restore` 0xc2c1b94,
+`_psp_np_fw_load_service` 0xc2c1e65, `_psp_np_fw_update_vcn_sram` 0xc2c1d03,
+`_psp_power_up_event` 0xc2bd1ba, `_psp_event_notification` 0xc2bccd6.
+`_psp_np_fw_load` on `count==0` early-returns 0 at 0xc2c1483 -> 0xc2c17eb and
+writes nothing. So `calls=1` + `count=0` means the one intercepted call most
+likely did no work: the PSP was not given VCN through it. `entry_ok=0` is not
+an artifact of the list being released.
+
+**status 0 is a success value, and the reading contradicts count=0.**
+`_psp_np_fw_load_wait_and_get_status` 0xc2c18ba: dword 0 -> caller success at
+0xc2c19a7/return 0; dword 4 -> 4; else 2. `_psp_np_fw_init` sets **every**
+0xb58+0x64*i record to 2 (0xc2c0b74..0xc2c0b96), so 0 is not the default.
+`_psp_np_fw_load` sets 2 (0xc2c165e) then calls `_psp_cmd_km_submit`
+0xc2bfdd2. In this boot `psp+0x28 bit0` is 0 (`pspstat_waitflag=0`; bit is
+`_psp_read_config` 0xc2bb99c / hw_init 0xc2bc039), so `psp_np_fw_load` passes
+slotptr NULL (0xc2c1562..0xc2c1672) and the submit takes the synchronous
+fence_wait 0xc2c0170 -> resp_check 0xc2c021b (writes the response status at
+0xc2c02bb) -> release_buf path; a successful cmd 6 leaves the record at 0.
+That is incompatible with count=0 on the same object (success needs entries;
+count is never cleared). Most likely the sampled object never went through
+`_psp_np_fw_init` (zero count/status), or the sampled object is not the
+boot-initialised one. `slot` is uninitialised with bit0=0: submit gets NULL
+slot; init `release_buf`'s -1 marker only exists on the wait path, so
+`pspstat_slot=0xFFFFFFFF` and `vcn1_slot=0x3b200` are stale memory, not
+evidence.
+
+**calls=1** is `hooked_psp_np_fw_load` (kern_start.cpp:1584) incrementing
+`g_pspstat_load_seen` after `orig_psp_np_fw_load` returns; it proves
+interception and return (object captured, `pspstat_obj=1`, samples=46), not
+that an entry was submitted.
+
+**Verdict: this boot proves neither "PSP loaded VCN" nor "PSP rejected it".**
+`pspstat_loaded=0`, verdict=4 NO_ENTRY; status 0 is success-typed but the
+probe state is internally inconsistent. VCN PSP load remains UNKNOWN.
+
+**Next (all read-only).** (1) No new code/reboot: read the rest of this boot's
+keys — `psp_hw_sub_calls`, `psp_hw_sub_ret` (1386/1405), `psp_np_fw_load_ret`
+(1594), `psp_sw_init_sub_ret`, `psp_dtm_init_ret` — and the plugin log lines
+`_psp_hw_init entered: psp_buf=...` / `_psp_np_fw_load entered: psp_buf=...`;
+`psp_hw_sub_calls=0` or missing hw_init log means the object was never
+initialised through psp_hw_init; a differing psp pointer flags an identity
+problem. (2) New code + reboot: a snapshot inside the existing
+`hooked_psp_np_fw_load` at entry/exit (count, id 14/42 entry, status before
+and after) to see the list before any later change; judge in_count>0 and
+in_ok14. (3) Only if still unresolved: hook `_psp_np_fw_init` 0xc2c0a98 to
+log its count argument and source list. Do not call
+`_psp_get_firmware_load_status` (writes records/slots) and do not use VCN
+MMIO. Full report: `docs/local/vcn-p1k-boot-check-report.md` (uncommitted).
