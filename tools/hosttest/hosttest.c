@@ -41,6 +41,7 @@ int otgprog_tests(void);
 int fwhdr_tests(void);
 int vcn_fw_tests(void);
 int vcn_stat_tests(void);
+int pspstat_tests(void);
 int atombios_tests(void);
 int hardening_ec_tests(void);   /* 3bnd-ec */
 int vfct_tests(void);
@@ -976,6 +977,7 @@ int main(int argc, char **argv)
     failures += fwhdr_tests();
     failures += vcn_fw_tests();
     failures += vcn_stat_tests();
+    failures += pspstat_tests();
     failures += atombios_tests();
     failures += hardening_ec_tests();   /* 3bnd-ec */
     failures += vfct_tests();

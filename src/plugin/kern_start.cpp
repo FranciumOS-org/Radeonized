@@ -34,6 +34,7 @@ const char *rbgpu_board_value(const char *name);
 #include "rb_fwhdr.h"   /* 3fxe: slice the embedded AMD firmware containers */
 #include "rb_vcn_fw.h"  /* vcn-p1: slice/validate yellow_carp_vcn.bin */
 #include "rb_vcn_stat.h" /* vcn-p1d: read-only VCN status register decode */
+#include "rb_pspstat.h" /* vcn-p1j: read-only PSP NP fw status decode */
 #include "rb_dmubfw.h"  /* 3bnd-h: -rbgpudmubfw, the id-35 DMCUB swap decision */
 #include "rb_atombios.h" /* 3vb-c: is this buffer an ATOM VBIOS?            */
 #include "rb_vfct.h"     /* 3vb-c: find our image inside the ACPI VFCT     */
@@ -1375,8 +1376,16 @@ static int hooked_psp_sw_init(void *param1, void *param2) {
     return ret;
 }
 
+/* vcn-p1j: the PSP NP fw load hooks see the psp object; keep it for the
+ * opt-in read-only status sampler.  Stores only, no hardware access. */
+static uint64_t g_pspstat_obj      = 0;
+static uint32_t g_pspstat_load_seen = 0;
+static uint64_t g_pspstat_load_done = 0;
+
 static int hooked_psp_hw_init(void *psp_buf, void *arg2, void *arg3) {
     rbgpu_diag_inc("psp_hw_sub_calls");
+    if (psp_buf)
+        g_pspstat_obj = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(psp_buf));
     uint32_t a2_18 = arg2 ? *reinterpret_cast<uint32_t *>(reinterpret_cast<uintptr_t>(arg2) + 0x18) : 0;
     uint8_t  a2_1c = arg2 ? *reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t>(arg2) + 0x1c) : 0;
     uint8_t  a2_1d = arg2 ? *reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t>(arg2) + 0x1d) : 0;
@@ -1575,12 +1584,16 @@ static int hooked_psp_dtm_init(void *psp_buf) {
 static int hooked_psp_np_fw_load(void *psp_buf) {
     rbgpu_diag_inc("psp_np_fw_load_calls");
     rbgpu_log("_psp_np_fw_load entered: psp_buf=%p", psp_buf);
+    if (psp_buf)
+        g_pspstat_obj = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(psp_buf));
     int ret = 1;
     if (orig_psp_np_fw_load) {
         ret = orig_psp_np_fw_load(psp_buf);
     }
     rbgpu_log("_psp_np_fw_load returned %d", ret);
     rbgpu_diag_set_num("psp_np_fw_load_ret", ret);
+    g_pspstat_load_seen++;
+    g_pspstat_load_done = mach_absolute_time();
     return ret;
 }
 
@@ -12466,10 +12479,193 @@ static void rbgpu_vcnstat_tick(void)
     thread_call_enter_delayed(g_vcnstat_call, deadline);
 }
 
+/* vcn-p1j: -rbgpupspstat.  Opt-in, default off, READ ONLY.
+ *
+ * Reads Apple's PSP NP firmware state fields directly, never through
+ * _psp_get_firmware_load_status: that wrapper's wait branch calls
+ * _psp_cmd_km_completion_wait, whose resp_check writes the status record and
+ * whose release_buf writes the request slot (see rb_pspstat.h).  Here only
+ * psp+0xb58+0x64*(id-1), psp+0x2b28+id*4 and the id's psp+0x2c08 entry are
+ * loaded.  No mailbox, no register, no function call into Apple's loader.
+ *
+ * The sampler runs on the peer refresh thread only after processHWLibs() has
+ * finished AND _psp_np_fw_load was observed returning, plus a settle delay.
+ * Refusals are codes; an invalid pointer is never dereferenced. */
+#define RB_PSPSTAT_PERIOD_MS  2000u
+#define RB_PSPSTAT_SETTLE_MS  1000u
+static int      g_pspstat_on = -1;
+static uint32_t g_pspstat_samples = 0;
+static uint64_t g_pspstat_last_ms = 0;
+static uint32_t g_pspstat_last_sig = 0;
+static uint32_t g_pspstat_last_status = 0xffffffffu;
+static uint32_t g_pspstat_last_vcn1 = 0xffffffffu;
+
+static uint32_t rbgpu_pspstat_rd32(uint64_t psp, uint32_t off)
+{
+    return *reinterpret_cast<const volatile uint32_t *>(
+        static_cast<uintptr_t>(psp) + static_cast<uintptr_t>(off));
+}
+
+static void rbgpu_pspstat_read_id(uint64_t psp, uint32_t count, uint32_t id,
+                                  uint32_t *status, uint32_t *slot,
+                                  uint32_t *entry_ok, uint32_t *entry_size,
+                                  uint64_t *entry_ptr)
+{
+    uint32_t roff = 0, soff = 0;
+    *status = 0; *slot = 0; *entry_ok = 0; *entry_size = 0; *entry_ptr = 0;
+    if (rb_pspstat_rec_off(id, &roff) != 0 ||
+        rb_pspstat_slot_off(id, &soff) != 0)
+        return;
+    *status = rbgpu_pspstat_rd32(psp, roff);
+    *slot   = rbgpu_pspstat_rd32(psp, soff);
+    for (uint32_t i = 0; i < count && i < RB_PSPSTAT_LIST_CAP; i++) {
+        const uint32_t eoff = RB_PSPSTAT_LIST_BASE + i * RB_PSPSTAT_LIST_STRIDE;
+        if (rbgpu_pspstat_rd32(psp, eoff + RB_PSPSTAT_LIST_ID_OFF) != id)
+            continue;
+        *entry_ok = 1;
+        *entry_size = rbgpu_pspstat_rd32(psp, eoff + RB_PSPSTAT_LIST_SIZE_OFF);
+        *entry_ptr = static_cast<uint64_t>(rbgpu_pspstat_rd32(
+                         psp, eoff + RB_PSPSTAT_LIST_PTR_OFF)) |
+                     (static_cast<uint64_t>(rbgpu_pspstat_rd32(
+                         psp, eoff + RB_PSPSTAT_LIST_PTR_OFF + 4u)) << 32);
+        break;
+    }
+}
+
+static void rbgpu_pspstat_sample(void)
+{
+    if (g_pspstat_on != 1)
+        return;
+    if (!rbgpu_hwlibs_patched() || g_pspstat_obj == 0 ||
+        g_pspstat_load_seen == 0) {
+        rbgpu_diag_set_num("pspstat_wait", 1u);
+        return;
+    }
+    uint64_t ld_ns = 0, now_ns = 0;
+    absolutetime_to_nanoseconds(g_pspstat_load_done, &ld_ns);
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+    const uint64_t settle = static_cast<uint64_t>(RB_PSPSTAT_SETTLE_MS) * 1000000ull;
+    if (now_ns < ld_ns || now_ns - ld_ns < settle) {
+        rbgpu_diag_set_num("pspstat_wait", 1u);
+        return;
+    }
+    const uint64_t now_ms = now_ns / 1000000ull;
+    if (g_pspstat_last_ms != 0 &&
+        now_ms - g_pspstat_last_ms < RB_PSPSTAT_PERIOD_MS)
+        return;
+    g_pspstat_last_ms = now_ms;
+    rbgpu_diag_set_num("pspstat_calls", g_pspstat_load_seen);
+    rbgpu_diag_set_num("pspstat_wait", 0u);
+
+    const uint64_t psp = g_pspstat_obj;
+    rbgpu_diag_set_addr("pspstat_obj", psp);
+    if (!rb_pspstat_ptr_ok(psp)) {
+        rbgpu_diag_set_num("pspstat_refusal",
+                           static_cast<uint32_t>(RB_PSPSTAT_E_NO_PSP));
+        rbgpu_log("pspstat: REFUSED %u - psp pointer not in kalloc range (present=%u)",
+                  RB_PSPSTAT_E_NO_PSP, psp ? 1u : 0u);
+        return;
+    }
+    const uint32_t flags = rbgpu_pspstat_rd32(psp, RB_PSPSTAT_PSP_FLAGS_OFF);
+    const uint32_t count = rbgpu_pspstat_rd32(psp, RB_PSPSTAT_COUNT_OFF);
+    rbgpu_diag_set_num("pspstat_waitflag", flags & 1u);
+    rbgpu_diag_set_num("pspstat_count", count);
+    if (count > RB_PSPSTAT_LIST_CAP) {
+        rbgpu_diag_set_num("pspstat_refusal",
+                           static_cast<uint32_t>(RB_PSPSTAT_E_COUNT));
+        rbgpu_log("pspstat: REFUSED %u - PSP fw list count %u exceeds %u",
+                  RB_PSPSTAT_E_COUNT, count, RB_PSPSTAT_LIST_CAP);
+        return;
+    }
+
+    uint32_t st14 = 0, slot14 = 0, ok14 = 0, sz14 = 0;
+    uint64_t ptr14 = 0;
+    uint32_t st42 = 0, slot42 = 0, ok42 = 0, sz42 = 0;
+    uint64_t ptr42 = 0;
+    rbgpu_pspstat_read_id(psp, count, RB_PSPSTAT_FW_ID_VCN0, &st14, &slot14,
+                          &ok14, &sz14, &ptr14);
+    rbgpu_pspstat_read_id(psp, count, RB_PSPSTAT_FW_ID_VCN1, &st42, &slot42,
+                          &ok42, &sz42, &ptr42);
+    const uint32_t v14 = rb_pspstat_verdict(st14, ok14);
+    const uint32_t v42 = rb_pspstat_verdict(st42, ok42);
+    g_pspstat_samples++;
+    rbgpu_diag_set_num("pspstat_refusal", static_cast<uint32_t>(RB_PSPSTAT_OK));
+    rbgpu_diag_set_num("pspstat_samples", g_pspstat_samples);
+    rbgpu_diag_set_num("pspstat_id", RB_PSPSTAT_FW_ID_VCN0);
+    rbgpu_diag_set_num("pspstat_status", st14);
+    rbgpu_diag_set_num("pspstat_slot", slot14);
+    rbgpu_diag_set_num("pspstat_loaded", v14 == RB_PSPSTAT_V_LOADED ? 1u : 0u);
+    rbgpu_diag_set_num("pspstat_ret", rb_pspstat_apple_ret(st14));
+    rbgpu_diag_set_num("pspstat_verdict", v14);
+    rbgpu_diag_set_num("pspstat_entry_ok", ok14);
+    rbgpu_diag_set_num("pspstat_entry_size", sz14);
+    rbgpu_diag_set_addr("pspstat_entry_ptr", ptr14);
+    rbgpu_diag_set_num("pspstat_vcn1_status", st42);
+    rbgpu_diag_set_num("pspstat_vcn1_slot", slot42);
+    rbgpu_diag_set_num("pspstat_vcn1_loaded", v42 == RB_PSPSTAT_V_LOADED ? 1u : 0u);
+    rbgpu_diag_set_num("pspstat_vcn1_ret", rb_pspstat_apple_ret(st42));
+    rbgpu_diag_set_num("pspstat_vcn1_verdict", v42);
+    rbgpu_diag_set_num("pspstat_vcn1_entry_ok", ok42);
+    rbgpu_diag_set_num("pspstat_vcn1_entry_size", sz42);
+    rbgpu_diag_set_addr("pspstat_vcn1_entry_ptr", ptr42);
+
+    const uint32_t sig = (v14 << 24) | (v42 << 16) | (ok14 << 8) | ok42;
+    if (g_pspstat_samples == 1u || st14 != g_pspstat_last_status ||
+        st42 != g_pspstat_last_vcn1 || sig != g_pspstat_last_sig) {
+        rbgpu_log("pspstat: id=14 status=%u slot=0x%x entry=%u size=%u verdict=%u ret=%u; "
+                  "id=42 status=%u slot=0x%x entry=%u size=%u verdict=%u ret=%u "
+                  "(calls=%u samples=%u waitflag=%u count=%u)",
+                  st14, slot14, ok14, sz14, v14, rb_pspstat_apple_ret(st14),
+                  st42, slot42, ok42, sz42, v42, rb_pspstat_apple_ret(st42),
+                  g_pspstat_load_seen, g_pspstat_samples, flags & 1u, count);
+        g_pspstat_last_status = st14;
+        g_pspstat_last_vcn1 = st42;
+        g_pspstat_last_sig = sig;
+    }
+}
+
+static void rbgpu_pspstat_tick(void)
+{
+    if (g_pspstat_on < 0) {
+        g_pspstat_on = (rbgpu_arg("-rbgpupspstat") && !rbgpu_stock()) ? 1 : 0;
+        rbgpu_diag_set_num("pspstat_on", static_cast<uint32_t>(g_pspstat_on));
+        rbgpu_diag_set_num("pspstat_refusal", static_cast<uint32_t>(RB_PSPSTAT_OK));
+        rbgpu_diag_set_num("pspstat_id", RB_PSPSTAT_FW_ID_VCN0);
+        rbgpu_diag_set_num("pspstat_status", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_slot", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_loaded", 0u);
+        rbgpu_diag_set_num("pspstat_ret", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_verdict", RB_PSPSTAT_V_NONE);
+        rbgpu_diag_set_num("pspstat_calls", 0u);
+        rbgpu_diag_set_num("pspstat_samples", 0u);
+        rbgpu_diag_set_num("pspstat_entry_ok", 0u);
+        rbgpu_diag_set_num("pspstat_entry_size", 0u);
+        rbgpu_diag_set_num("pspstat_entry_ptr", 0u);
+        rbgpu_diag_set_num("pspstat_vcn1_status", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_vcn1_slot", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_vcn1_loaded", 0u);
+        rbgpu_diag_set_num("pspstat_vcn1_ret", 0xffffffffu);
+        rbgpu_diag_set_num("pspstat_vcn1_verdict", RB_PSPSTAT_V_NONE);
+        rbgpu_diag_set_num("pspstat_vcn1_entry_ok", 0u);
+        rbgpu_diag_set_num("pspstat_vcn1_entry_size", 0u);
+        rbgpu_diag_set_num("pspstat_vcn1_entry_ptr", 0u);
+        rbgpu_diag_set_num("pspstat_waitflag", 0u);
+        rbgpu_diag_set_num("pspstat_count", 0u);
+        rbgpu_diag_set_num("pspstat_wait", g_pspstat_on ? 1u : 0u);
+        rbgpu_diag_set_num("pspstat_obj", 0u);
+        rbgpu_log("pspstat: -rbgpupspstat %s (read-only PSP NP fw fields, ids 14/42)",
+                  g_pspstat_on ? "ARMED" : "off");
+    }
+    if (g_pspstat_on != 1)
+        return;
+    rbgpu_pspstat_sample();
+}
+
 /* 3bnd-f: the peer's periodic refresh calls this, before its own lock. Bounded
  * by RB_DMUB_SAMPLE_MAX and by the gate, so it costs nothing when the arm is off. */
 void rbgpu_dmub_refresh(void) {
     rbgpu_vcnstat_tick();
+    rbgpu_pspstat_tick();
     rbgpu_dmub_live_arm();
     rbgpu_dmub_publish_sample();
 }

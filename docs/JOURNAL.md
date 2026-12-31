@@ -81873,3 +81873,66 @@ no sudo, no boot-args, no reboot, no push.
   psp+0x2b28+id*4; no new mailbox command). Do not use VCN MMIO/all-ones as a
   PSP verdict, and no mailbox writes.
 Report: `docs/local/vcn-p1i-report.md` (uncommitted).
+
+---
+
+## vcn-p1j (2026-12-31) — opt-in read-only PSP NP fw status (`-rbgpupspstat`); calling Apple's status function is not pure, so raw fields only
+
+Branch `wujie14-680m`, baseline HEAD `18be831`. No hardware access/write,
+no sudo, no kext load/unload, no boot-args change, no reboot, no push; no
+changes to 2cc, `-rbgpuhevc`, display paths or the default token table.
+
+- **Read-only check (25G429 `build/re/AMDRadeonX6000HWLibs`).**
+  `_psp_get_firmware_load_status` 0xc2bcb84 checks rdi and tail-jumps to
+  `_psp_np_fw_load_wait_and_get_status` 0xc2c18ba. That function reads
+  `psp+0xb58+0x64*(id-1)` (0xc2c1901); status 4 returns 4; when bit 0 of
+  `psp+0x28` is set and status != 0 it calls `_psp_cmd_km_completion_wait`
+  0xc2c058d with slot `psp+0x2b28+id*4` (0xc2c195f). That calls
+  `_psp_cmd_km_fence_wait` 0xc2c0170, `_psp_cmd_km_resp_check` 0xc2c021b
+  (writes the caller's status record at 0xc2c02bb..0xc2c032b), and
+  `_psp_cmd_km_release_buf` 0xc2bfd06 (writes `psp+0x770+0x38*slot = 0` and
+  sets the request slot to -1 at 0xc2bfd1b/0xc2bfd26). The success path also
+  writes the caller output at 0xc2c19a7/0xc2c19b1. It does **not** write a
+  PSP C2PMSG/mailbox or an MMIO register, but it is not pure: it mutates the
+  PSP object and shared request state. Therefore the plugin never calls it;
+  it only reads the raw status/slot/list fields.
+- **PSP object.** The existing `_psp_np_fw_load` hook (`hooked_psp_np_fw_load`,
+  kern_start.cpp) and `_psp_hw_init` hook receive the PSP object in rdi;
+  both now store that pointer in `g_pspstat_obj`. `g_pspstat_load_seen` is
+  incremented after `orig_psp_np_fw_load` returns, and its mach time is
+  stored for the settle delay. No symbol call is made.
+- **Implementation.** New pure logic `src/common/rb_pspstat.h` (offsets
+  0xb58/0x64, 0x2b28/4, list 0x2c08/0x28; id bounds; kernel-kalloc pointer
+  floor/ceiling; status decode). New opt-in token `-rbgpupspstat` (not in
+  `rb_defaults.h`; existing `-rbgpupsphw`/`-rbgpupspdmcub` are not prefixes
+  of it and vice versa). Sampler runs on the peer refresh thread after
+  `rbgpu_hwlibs_patched()` AND an observed `_psp_np_fw_load` return, plus
+  1 s settle, then every 2 s. It checks the pointer range before any
+  dereference, caps the list count at 0x37, and scans the list for id 14
+  (VCN0) and 42 (VCN1). No writes, no mailbox, no register access.
+- **Diagnostic keys (RBGPUDiag; pointer values are presence 0/1 unless
+  `-rbgpudbgptr`).** `pspstat_on`, `pspstat_refusal` (0 OK, 1 bad PSP
+  pointer, 3 count too large), `pspstat_wait`, `pspstat_id` (14),
+  `pspstat_status` (raw record dword), `pspstat_slot` (raw completion slot),
+  `pspstat_loaded` (1 only when status 0 AND the VCN entry is in the list),
+  `pspstat_ret` (API-equivalent: 0 for status 0, 4 for status 4, else 2),
+  `pspstat_verdict` (0 none, 1 loaded, 2 pending, 3 failed, 4 no entry,
+  5 other), `pspstat_calls`, `pspstat_samples`, `pspstat_waitflag`,
+  `pspstat_count`, `pspstat_entry_ok`, `pspstat_entry_size`,
+  `pspstat_entry_ptr`, `pspstat_obj`, and the same for id 42 with the
+  `pspstat_vcn1_*` prefix. Status meanings from `_psp_np_fw_init`/`_psp_np_fw_load`:
+  2 = initialised/submitted (0xc2c0b74, 0xc2c165e), 0 = completion response
+  accepted (0xc2c02bb), 4 = capability/unsupported path (0xc2c1901).
+- **Verify.** `make hosttest`: all passed (31 new pspstat checks). Nine
+  break-its each produced a real `FAIL pspstat:` line and passed again after
+  restore: record id upper bound, slot id lower bound, pointer kalloc floor,
+  pointer ceiling, status-4 return, entry_ok gate on LOADED, missing-entry
+  precedence, PENDING branch, refusal leaves output untouched. `make plugin`
+  succeeded; UUID `2CA302B6-EC41-3189-911F-A358AA5891E0`; `kmutil libraries`
+  SystemKernelExtensions.kc count 0; IOGraphicsFamily grep 0.
+- **Not measured.** No user boot yet. `pspstat_loaded=1` would be the PSP
+  acceptance reading; status 2/pending or entry 0 is not acceptance. User
+  steps: install the dev plugin, `tools/efi.sh bootarg add -rbgpupspstat`
+  (keep `-rbgpuvcnfw`; `-rbgpuvcnstat` is not needed), reboot, read
+  `ioreg -rl -c RembrandtGPUPeer`; rollback with `bootarg remove` + reboot.
+Report: `docs/local/vcn-p1j-report.md` (uncommitted).
