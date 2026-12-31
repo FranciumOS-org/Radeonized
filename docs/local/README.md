@@ -90,6 +90,10 @@
   （只可能来自成功响应）；`psp_np_fw_load_calls=1 ret=0`。列表非临时、count=0 时 load 直接
   返回，故最可能是采样对象/生命周期问题。**PSP 接受状态仍 UNKNOWN**。下一步建议
   `vcn-p1l`：在 `psp_np_fw_load` 入口/出口快照列表（只读）。
+- VCN Phase 1l（vcn-p1l，提交 `84e7956`，验收 `docs/local/vcn-p1l-acceptance.md`）：
+  `hooked_psp_np_fw_load` 入口/出口只读快照 `pspnp_in_*/out_*`（count、id 14/42 的
+  ok/size/status），仅 `-rbgpupspstat` 门控；hosttest 全过、break-it 2 项、构建 UUID
+  `579DB68F-C281-3259-82B3-BFBF55E42043`。**实机读数待用户采集**。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -224,6 +228,8 @@
 | `vcn-p1j-acceptance.md` | vcn-p1j 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p1k-boot-check-report.md` | vcn-p1k 首 pspstat boot 检查：矛盾读数与下一步方案 |
 | `vcn-p1k-acceptance.md` | vcn-p1k 检查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p1l-report.md` | vcn-p1l `psp_np_fw_load` 入口/出口只读快照报告 |
+| `vcn-p1l-acceptance.md` | vcn-p1l 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -269,6 +275,7 @@
 | `d28174a` | vcn-p1i：PSP 固件列表静态分析（无源码改动） | `docs/JOURNAL.md` | `vcn-p1i-report.md` |
 | `9076087` | vcn-p1j：只读 `-rbgpupspstat` PSP 固件加载状态探针 | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`hosttest.c`、`Makefile`、`docs/JOURNAL.md` | `vcn-p1j-report.md`、`vcn-p1j-acceptance.md` |
 | `6cdad80` | vcn-p1k：首 pspstat boot 检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1k-boot-check-report.md` |
+| `84e7956` | vcn-p1l：`psp_np_fw_load` 入口/出口只读快照 `pspnp_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1l-report.md`、`vcn-p1l-acceptance.md` |
 
 ## 6. 证据边界
 
