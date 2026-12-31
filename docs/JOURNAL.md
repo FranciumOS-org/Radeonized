@@ -82141,3 +82141,68 @@ Next (user): `sudo tools/efi.sh install` -> `bootarg add -rbgpuvcnfw
 judge (`pspinit_calls=0`: not called; `post_status14=2`: init ran, compare
 `same_obj`; `arg_count=0`: empty TTL list) -> `bootarg remove` rollback.
 Report: `docs/local/vcn-p1n-report.md` (uncommitted).
+
+## vcn-p1o (2026-12-31) — `pspinit_*` contradiction root cause: wrong HWLibs kext was disassembled (X6000 vs loaded X6800)
+
+Branch `wujie14-680m`, HEAD `6900deb`. User boot (vcn-p1n acceptance, UUID
+74F859AC, -rbgpupspstat -rbgpuvcnfw) reads `pspinit_calls=1`,
+`pspinit_arg_count=16`, `pspinit_ret=0`, `pspinit_same_obj=1`,
+`pspinit_refusal=0`, but `pspinit_post_count=0`, `pspinit_post_status14=0`,
+`pspinit_post_ok14=0`, `pspinit_verdict=0`, all `pspnp_*` zero,
+`pspstat_count=0`, `pspstat_status=0`, `pspstat_verdict=4`, while
+`RBFBScaledActive=Yes` etc.
+
+Root cause (static, proven): `build/re/hwlibs.dis` is
+`com.apple.kext.AMDRadeonX6000HWLibs` (UUID F8070234-57B0-3107-AC79-F3AA1C816072,
+__TEXT 0xc273000; `dwarfdump`, `strings`, hwlibs.dis:1) which is NOT loaded on
+this machine, while `kmutil showloaded` loads
+`com.apple.kext.AMDRadeonX6800HWLibs` UUID C3C1D191-CC3D-38F3-BBBE-2F99B74FE0F1
+(the plugin's own target: kern_start.cpp:163/199, routePSPRingTmr called from
+processHWLibs at 21269). Both kexts exist in SystemKernelExtensions.kc
+(`kc_extract.py --list`). Read-only extraction of X6800 to tmp
+(kc_extract.py; UUID matches kmutil) shows its `_psp_np_fw_init` at 0x125a5c0c
+(vs X6000 0xc2c0a98) has the same instruction sequence but every PSP object
+field is shifted by **-0x50**:
+
+| field | X6000 (wrong, cited by p1..p1n) | X6800 (loaded) |
+|---|---|---|
+| zero start | 0x20d8 | 0x2088 |
+| NP list base (stride 0x28) | 0x2c08 | 0x2bb8 |
+| NP count | 0x34a0 | 0x3450 |
+| per-entry flags (+4) | 0x34a4 | 0x3454 |
+| status records base (stride 0x64) | 0xb58 | 0xb08 |
+| id14 / id42 status | 0x106c / 0x1b5c | 0x101c / 0x1b0c |
+| request slot base | 0x2b28 | 0x2ad8 |
+
+X6800 evidence: `125a5c38 movl %r14d,0x3450(%rbx)`; `125a5c4a leaq
+0x2bb8(%rbx),%rdi`; `125a5ce1 movl $0xb08,%edx` then loop `125a5ce8 movl
+$0x2,(%rbx,%rdx)`, `addq $0x64,%rdx`, `cmpq $0x37,%rsi`; `125a5cf8 movl
+%edi,0x3454(%rbx,%rsi,4)`; `_psp_np_fw_load` `125a65f7 cmpl $0,(%rbx+0x3450)`;
+`_psp_np_fw_load_wait_and_get_status` `125a6a6d leal -1(%r15),%eax; 125a6a71
+imulq $0x64,%rax,%rcx; 125a6a75 movl 0xb08(%rbx,%rcx),%eax`; init call site
+`125a153d` in `_psp_hw_init`.
+
+Interpretation: hook works (calls=1, arg_count=16, ret=0, same_obj=1), the
+real X6800 init ran and wrote count=16 at 0x3450, copied the list at 0x2bb8
+and wrote status 2 to 0xb08+0x64*i; the probe reads the X6000 offsets
+(0x34a0/0x106c/0x2c08) which are zero, hence every derived zero and
+`pspstat_verdict=4`. Snapshot helper logic is sound (span 0x34a4 covers both
+layouts; refusal=0; count read as 0 so no E_SPAN). Post snapshot uses local
+`psp_buf` (kern_start.cpp:1689-1693) not `g_pspstat_obj`; `pspinit_*` keys
+have a single writer (rbgpu_pspinit_publish 1656-1672), no overwrite.
+Ranking: (d) wrong binary/offsets decisive > (b) helper fine, constants wrong
+> (a) hook fine > (c) object/timing ruled out by same_obj=1 > (e) return
+convention rdi/rsi/edx correct and ret=0 = success.
+
+Next: zero-reboot re-derive all VCN offsets from the loaded X6800HWLibs
+(regenerate build/re/hwlibs.dis from X6800; re-check every X6000 address in
+p1..p1n). Then one build+reboot with `rb_pspstat.h` constants
+REC_BASE=0xb08, LIST_BASE=0x2bb8, COUNT_OFF=0x3450, SLOT_BASE=0x2ad8
+(optionally also raw-dword cross-read at 0x3450/0x101c/0x1b0c vs old
+0x34a0/0x106c as an in-boot control). Expected: pspinit_post_count=16,
+post_status14/42=2, post_ok14/42=1, pspinit_verdict=1; pspnp_in_count=16,
+pspnp_in_status14=2, pspnp_out_status14=0 on sync success; pspstat_count=16,
+entry_ok=1, status=0, verdict=1 (LOADED). Withdraw p1k/p1m/p1n conclusions
+built on X6000 offsets ("list empty / init never ran / status 0 uninit");
+PSP acceptance of VCN remains UNKNOWN until the corrected read.
+Report: `docs/local/vcn-p1o-boot-check-report.md` (uncommitted).
