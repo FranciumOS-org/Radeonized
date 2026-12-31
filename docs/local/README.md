@@ -100,6 +100,11 @@
   实测 `psp_hw_sub_calls=1 sub_ret=0` 与 `in_status14=0` 冲突 → 仪器疑点（偏移/对象/时机）；
   `psp_hw_init_ret=0x280001` 待解释。下一步建议 `vcn-p1n`：只读 hook `_psp_np_fw_init`
   记录入参与时序。
+- VCN Phase 1n（vcn-p1n，提交 `5be3fae`，验收 `docs/local/vcn-p1n-acceptance.md`）：
+  只读 hook `_psp_np_fw_init`（rdi=psp, rsi=entries, edx=count），新键 `pspinit_*`
+  （calls/arg_count/post_count/post_ok14/post_status14/same_obj/verdict）；`0x280001`/
+  `0x200001` 解释为 IPI 包装 bool true + 高位残留（非错误）。hosttest 全过、break-it 2 项、
+  构建 UUID `74F859AC-639B-33C3-AABB-F7345A78B517`。**实机读数待用户采集**。
 - 此前图形加速/显示修复状态不变：
 - 显示分支构建 HEAD：`10150e3`；最近构建 UUID：
   `512E6678-CEB5-3DD4-AB6A-72BA7381530B`（用户已安装，运行在 1440x900）。
@@ -238,6 +243,8 @@
 | `vcn-p1l-acceptance.md` | vcn-p1l 静态验收（通过）+ 实机采集步骤（待用户） |
 | `vcn-p1m-boot-check-report.md` | vcn-p1m pspnp 读数判读：列表空、init 未跑、仪器疑点 |
 | `vcn-p1m-acceptance.md` | vcn-p1m 检查验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p1n-report.md` | vcn-p1n 只读 `_psp_np_fw_init` hook 报告 |
+| `vcn-p1n-acceptance.md` | vcn-p1n 静态验收（通过）+ 实机采集步骤（待用户） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -285,6 +292,7 @@
 | `6cdad80` | vcn-p1k：首 pspstat boot 检查（无源码改动） | `docs/JOURNAL.md` | `vcn-p1k-boot-check-report.md` |
 | `84e7956` | vcn-p1l：`psp_np_fw_load` 入口/出口只读快照 `pspnp_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1l-report.md`、`vcn-p1l-acceptance.md` |
 | `67b9742` | vcn-p1m：pspnp 读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1m-boot-check-report.md` |
+| `5be3fae` | vcn-p1n：只读 `_psp_np_fw_init` hook + `pspinit_*` | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1n-report.md`、`vcn-p1n-acceptance.md` |
 
 ## 6. 证据边界
 
