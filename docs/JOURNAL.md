@@ -80085,3 +80085,13 @@ With VCN powered and `-rbgpummhub`, the 1-frame encode got past SDMA; then
 every few seconds until reboot (the stuck job stays queued after the process
 is killed). Lead, unchecked: doorbell range for VCN on this NBIO. User removed
 `-rbgpuhevc -rbgpuvcnstatic` (Claude ran `efi.sh` at their request).
+
+## 3bnd-ik (2026-12-31): #20, the HWLibs gate gave up too early
+
+Reporter's cold boot: `hwlibs_gate_ok 0`, `ms 20000`, `hwlibs_patched 1`
+later, no accelerator. Expiry released `LoadAccelerator` into the race the
+gate exists to prevent. Now 25 ms polls to 20 s, then 250 ms to 120 s
+(`rb_hwgate.h`, hosttest), `hwlibs_gate_slow 1` while waiting past 20 s; under
+the sentinel's 180 s. Not reproduced here. Unknown: why HWLibs was late, and
+whether a WindowServer already running picks up a late accelerator
+(`hwlibs_gate_ms` > 20000 with Metal answers it).

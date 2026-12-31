@@ -110,6 +110,7 @@ int pipetry_tests(void);     /* 3bnd-fe */
 int portpick_tests(void);    /* rb_portpick.h */
 int venc_tests(void);        /* rb_venc.h */
 int mmhub_tests(void);       /* rb_mmhub.h */
+int hwgate_tests(void);      /* rb_hwgate.h */
 int follow_tests(void);      /* 3bnd-dr */
 int layers_tests(void);      /* 3bnd-ey */
 int dpstream_tests(void);    /* 3bnd-dt */
@@ -1035,6 +1036,7 @@ int main(int argc, char **argv)
     failures += portpick_tests();     /* rb_portpick.h */
     failures += venc_tests();         /* rb_venc.h */
     failures += mmhub_tests();        /* rb_mmhub.h */
+    failures += hwgate_tests();       /* rb_hwgate.h */
     failures += follow_tests();       /* 3bnd-dr */
     failures += layers_tests();       /* 3bnd-ey */
     failures += dpstream_tests();     /* 3bnd-dt */

@@ -17,6 +17,7 @@
 #include "RembrandtGPUPeer.hpp"
 #include <architecture/i386/pio.h>   /* 3bnd-ee: inl/outl for the config scan */
 #include "rb_defaults.h"
+#include "rb_hwgate.h"  /* 3bnd-ik */
 #include "rb_boardid.h"   /* 3bnd-ee: the board verdict both kexts share */
 #include "rb_health.h"    /* 3bnd-ed: when a held sentinel may clear */
 #include "rb_blobgate.h"  /* 3bnd-ec: blobs withheld without -rbgpudbgptr */
@@ -2890,8 +2891,6 @@ static thread_call_t g_rbSentinelCall = nullptr;
  * delaying HWServices - and therefore without delaying the IOKit matching
  * that is the only thing which loads HWLibs. 3fxb withheld RBGPULoad instead
  * and boot 541 showed that waits on something the gate itself prevents. */
-#define RB_HWLIBS_GATE_MS        20000u   /* total budget before giving up */
-#define RB_HWLIBS_GATE_STEP_MS      25u   /* poll interval */
 
 extern int rbgpu_hwlibs_patched(void);    /* set on processHWLibs' last line */
 
@@ -3056,7 +3055,7 @@ static void rbgpu_hwlibs_gate_publish(const char *why, uint32_t ok) {
     if (!ok) {
         rbgpu_log("3fxc: THE GATE TIMED OUT - HWLibs was not patched in %u ms, "
                   "so our accelerator starts in the same unordered state as "
-                  "Apple's and may lose the same race.", RB_HWLIBS_GATE_MS);
+                  "Apple's and may lose the same race.", RB_HWGATE_MAX_MS);
     }
 }
 
@@ -3065,14 +3064,17 @@ static void rbgpu_hwlibs_gate_action(thread_call_param_t, thread_call_param_t) {
         rbgpu_hwlibs_gate_publish("HWLibs is patched", 1);
         return;
     }
-    if (g_rbHwlibsGateMs >= RB_HWLIBS_GATE_MS) {
+    const uint32_t step = rb_hwgate_step(g_rbHwlibsGateMs);
+    if (step == 0u) {
         rbgpu_hwlibs_gate_publish("the gate's budget ran out", 0);
         return;
     }
-    g_rbHwlibsGateMs += RB_HWLIBS_GATE_STEP_MS;
+    g_rbHwlibsGateMs += step;
     /* 3rgr-c: one mark per 5 s, so a trail ending here says the gate was
      * still open when the machine stopped, and says roughly when. */
-    if (g_rbHwlibsGateMs - g_rbHwlibsGateMarked >= RB_HWLIBS_GATE_MARK_MS) {
+    /* 3bnd-ik: marks stop at 20 s, the trail is 192 bytes. */
+    if (g_rbHwlibsGateMs <= RB_HWGATE_FAST_MS &&
+        g_rbHwlibsGateMs - g_rbHwlibsGateMarked >= RB_HWLIBS_GATE_MARK_MS) {
         g_rbHwlibsGateMarked = g_rbHwlibsGateMs;
         static char pm[64];
         snprintf(pm, sizeof(pm), "hwlibs gate still polling at %u ms",
@@ -3080,7 +3082,10 @@ static void rbgpu_hwlibs_gate_action(thread_call_param_t, thread_call_param_t) {
         rbgpu_hwlibs_gate_mark(601, pm);
     }
     uint64_t deadline = 0;
-    clock_interval_to_deadline(RB_HWLIBS_GATE_STEP_MS, kMillisecondScale, &deadline);
+    if (g_rbHwlibsGateMs == RB_HWGATE_FAST_MS) {
+        rbgpu_diag_set_num("hwlibs_gate_slow", 1);   /* still waiting */
+    }
+    clock_interval_to_deadline(step, kMillisecondScale, &deadline);
     thread_call_enter_delayed(g_rbHwlibsGateCall, deadline);
 }
 
@@ -3191,10 +3196,10 @@ static void rbgpu_hwlibs_gate_arm(IOService *pciDevice) {
     rbgpu_diag_set_num("hwlibs_gate_alloc", 1);
     rbgpu_hwlibs_gate_mark(600, "hwlibs gate armed, LoadAccelerator withheld");
     rbgpu_log("3fxc: gate armed - LoadAccelerator is withheld until HWLibs is "
-              "patched, or %u ms, whichever comes first", RB_HWLIBS_GATE_MS);
+              "patched, or %u ms, whichever comes first", RB_HWGATE_MAX_MS);
 
     uint64_t deadline = 0;
-    clock_interval_to_deadline(RB_HWLIBS_GATE_STEP_MS, kMillisecondScale, &deadline);
+    clock_interval_to_deadline(RB_HWGATE_STEP_MS, kMillisecondScale, &deadline);
     thread_call_enter_delayed(g_rbHwlibsGateCall, deadline);
 }
 
