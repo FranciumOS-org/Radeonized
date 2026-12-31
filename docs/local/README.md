@@ -275,6 +275,8 @@
 | `vcn-p1-final-acceptance.md` | **VCN Phase 1 最终验收（通过，签 Particle-1，2026-12-31）** |
 | `vcn-p2a-x6800-recheck-report.md` | vcn-p2a X6800 静态复核报告与 Phase 2/3 设计建议 |
 | `vcn-p2a-acceptance.md` | vcn-p2a 静态复核验收（通过，签 Particle-1，2026-12-31） |
+| `vcn-p2b-va-driver-report.md` | vcn-p2b VA 驱动匹配与 VT 解码 no 的原因调查 |
+| `vcn-p2b-acceptance.md` | vcn-p2b 调查验收（通过，签 Particle-1，2026-12-31） |
 | `subagent-report-template.md` | 子代理执行报告模板 |
 
 ## 5. 变更列表
@@ -327,6 +329,7 @@
 | `381fcfb` | vcn-p1p：rb_pspstat.h 改用 X6800 偏移 + 旧偏移对照键 | `src/common/rb_pspstat.h`、`src/plugin/kern_start.cpp`、`tools/hosttest/pspstat_test.c`、`docs/JOURNAL.md` | `vcn-p1p-report.md`、`vcn-p1p-acceptance.md` |
 | `72966ef` | vcn-p1q：实机 PSP 加载读数判读（无源码改动） | `docs/JOURNAL.md` | `vcn-p1q-boot-check-report.md` |
 | `99d23fd` | vcn-p2a：X6800 静态复核（无源码改动） | `docs/JOURNAL.md` | `vcn-p2a-x6800-recheck-report.md` |
+| `32b92b4` | vcn-p2b：VA 驱动匹配静态调查（无源码改动） | `docs/JOURNAL.md` | `vcn-p2b-va-driver-report.md` |
 
 ## 6. 证据边界
 
