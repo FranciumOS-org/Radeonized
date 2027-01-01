@@ -82993,3 +82993,45 @@ write. Report `docs/local/vcn-p2k-boot-check-report.md` uncommitted.
   AppleGVA's stream-resolution property call on the created accelerator
   (HEVC -12907, H.264 -12900), with class capability mismatch the leading
   hypothesis and VCN still untouched.
+
+## vcn-p2l (2027-01-01) — vashim force-id made a build variable; class 5/6/7/8/9/10 variant bundles built and locally verified
+
+Branch `wujie14-680m`, baseline HEAD `bd1339c`. Workspace already had user
+changes in `tools/modeset.m`, `.vscode/`, and `__pycache__/` dirs; untouched.
+Source/Makefile/JOURNAL only; no sudo, no system bundle/cache change, no
+`/Library/GPUBundles` write, no kext install/unload, no boot-arg change, no
+reboot/push/main, no NootedRed/NootRX read, `vtdec` not run, no hardware
+register/mailbox writes. Report `docs/local/vcn-p2l-shim-classes-report.md`
+uncommitted; `build/` not committed.
+
+- **shim configurable:** `tools/vashim/shim.c` now builds the 7-byte
+  replacement at compile time from `VASHIM_FORCE_ID`/`VASHIM_CLASS_ID`
+  (default `0x73ff`/10) as `b8 <id32 LE> 90 90`; original-bytes guard
+  `0fb705cbabea32` unchanged. `vashim_test` takes an expected-id argument.
+  `tools/vashim/Makefile` adds `VASHIM_OUT`/`VASHIM_IDENT` and a `variants`
+  target; root `Makefile` adds `vashim-variants` (and `vashim-test` now
+  checks every variant).
+- **Variants built (ad-hoc signed, Info.plist and codesign identifier
+  suffixed `.classN`):** class5 `0x731f` (`b81f7300009090`), class6 `0x7360`
+  (`b8607300009090`), class7 `0x7347` (`b8477300009090`), class8 `0x73bf`
+  (`b8bf7300009090`), class9 `0x73df` (`b8df7300009090`), class10 `0x73ff`
+  (`b8ff7300009090`), each at
+  `build/vashim/classN/AMDRadeonVADriver2.bundle`. Default
+  `build/vashim/AMDRadeonVADriver2.bundle` unchanged (class10).
+- **Local verification:** `make vashim`, `make vashim-variants`, and
+  `make vashim-test` all pass; each variant's in-process VA2 base+0xdf2
+  bytes read back exactly `b8 <id32 LE> 90 90` with `patched=1`, exports
+  `_AVD_CreateAVDAccelerator`/`_AVD_DestroyAVDAccelerator`, x86_64 dylib;
+  `/Library/GPUBundles/` remains empty.
+- **User test:** per class copy
+  `build/vashim/classN/AMDRadeonVADriver2.bundle` to
+  `/Library/GPUBundles/`, set the two `gvaForceAMD*` defaults, run
+  `./build/out/vtdec`, check `vcnst_*` via ioreg and
+  `VTDecoderXPCService` logs; look for `vashim: patched=1` with the
+  variant's forced id/class, whether `Couldn't set the stream resolution`
+  (HEVC -12907) and H.264 -12900 change, and whether VCN state leaves all
+  `0xFFFFFFFF`; roll back by deleting defaults and the bundle. Suggested
+  order: 8, 9, 5, 7, 6, 10 (control).
+- **Open:** which class (if any) passes the stream-resolution property is
+  unmeasured until the user runs the variants; if none, next step is the
+  p2k §5 option 2 AVD-method-table property logging/wrapping.

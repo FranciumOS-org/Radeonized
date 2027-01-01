@@ -880,9 +880,11 @@ $(OUT)/fbprobe: tools/fbprobe.c | $(OUT)
 
 # vashim: shadow AMDRadeonVADriver2 bundle for the one-shot whitelist test.
 # The user installs build/vashim/AMDRadeonVADriver2.bundle into /Library/GPUBundles.
-.PHONY: vashim vashim-test
+.PHONY: vashim vashim-test vashim-variants
 vashim:
 	$(MAKE) -C tools/vashim all
+vashim-variants:
+	$(MAKE) -C tools/vashim variants
 vashim-test:
 	$(MAKE) -C tools/vashim test
 

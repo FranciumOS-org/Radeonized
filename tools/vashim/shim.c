@@ -2,7 +2,7 @@
 // whitelist-bypass experiment. It forwards the two symbols AppleGVA dlsyms
 // (AVD_CreateAVDAccelerator, AVD_DestroyAVDAccelerator) to the real VA2 image
 // in the dyld shared cache and, at load time only, maps the identify()
-// device-id load to 0x73ff (class 10) in this process's memory.
+// device-id load to a build-time selected device-id in this process's memory.
 //
 // No disk file is modified. If anything fails the real symbols are still
 // forwarded unpatched.
@@ -17,6 +17,13 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#ifndef VASHIM_FORCE_ID
+#define VASHIM_FORCE_ID 0x73ffU
+#endif
+#ifndef VASHIM_CLASS_ID
+#define VASHIM_CLASS_ID 10
+#endif
+
 #define VASHIM_REAL_VA2 \
     "/System/Library/Extensions/AMDRadeonVADriver2.bundle/Contents/MacOS/AMDRadeonVADriver2"
 
@@ -29,9 +36,20 @@
 #define VASHIM_PATCH_OFF  0xdf2UL
 
 static const uint8_t kIdentOrig[7] = {0x0f, 0xb7, 0x05, 0xcb, 0xab, 0xea, 0x32};
-// movl $0x73ff,%eax ; nop ; nop   -- skips the loaded device-id, forces
-// 0x73ff, which identify() dispatches to class 10 (0x73e0-0x73ff family).
-static const uint8_t kIdentNew[7] = {0xb8, 0xff, 0x73, 0x00, 0x00, 0x90, 0x90};
+
+static void build_ident_new(uint8_t out[7])
+{
+    uint32_t id = (uint32_t)VASHIM_FORCE_ID;
+    // movl $id,%eax ; nop ; nop   -- skips the loaded device-id, forces the
+    // build-time selected id, which identify() dispatches to VASHIM_CLASS_ID.
+    out[0] = 0xb8;
+    out[1] = (uint8_t)(id & 0xff);
+    out[2] = (uint8_t)((id >> 8) & 0xff);
+    out[3] = (uint8_t)((id >> 16) & 0xff);
+    out[4] = (uint8_t)((id >> 24) & 0xff);
+    out[5] = 0x90;
+    out[6] = 0x90;
+}
 
 typedef int (*create_fn)(void *, void *, void *);
 typedef void (*destroy_fn)(void *);
@@ -61,9 +79,12 @@ static void patch_identify(create_fn real_create)
     uintptr_t base = (uintptr_t)real_create - VASHIM_CREATE_OFF;
     uint8_t *site = (uint8_t *)(base + VASHIM_PATCH_OFF);
 
+    uint8_t ident_new[7];
+    build_ident_new(ident_new);
+
     char orig_hex[32], new_hex[32];
     hexbytes(orig_hex, kIdentOrig, sizeof(kIdentOrig));
-    hexbytes(new_hex, kIdentNew, sizeof(kIdentNew));
+    hexbytes(new_hex, ident_new, sizeof(ident_new));
 
     if (memcmp(site, kIdentOrig, sizeof(kIdentOrig)) != 0) {
         char got_hex[32];
@@ -102,8 +123,8 @@ static void patch_identify(create_fn real_create)
         return;
     }
 
-    memcpy(site, kIdentNew, sizeof(kIdentNew));
-    __builtin___clear_cache((char *)site, (char *)site + sizeof(kIdentNew));
+    memcpy(site, ident_new, sizeof(ident_new));
+    __builtin___clear_cache((char *)site, (char *)site + sizeof(ident_new));
 
     if (used == 1) {
         mach_vm_protect(mach_task_self(), (mach_vm_address_t)page,
@@ -112,15 +133,17 @@ static void patch_identify(create_fn real_create)
         mprotect((void *)page, (size_t)pagesz, PROT_READ | PROT_EXEC);
     }
 
-    int ok = memcmp(site, kIdentNew, sizeof(kIdentNew)) == 0;
+    int ok = memcmp(site, ident_new, sizeof(ident_new)) == 0;
     os_log(g_log,
            "vashim: patched=%{public}d base=%{public}p site=%{public}p %{public}s -> %{public}s "
-           "(forced device-id 0x73ff, class 10)",
-           ok, (void *)base, (void *)site, orig_hex, new_hex);
+           "(forced device-id 0x%04x, class %d)",
+           ok, (void *)base, (void *)site, orig_hex, new_hex,
+           (unsigned)((uint32_t)VASHIM_FORCE_ID & 0xffffU), (int)VASHIM_CLASS_ID);
     fprintf(stderr,
             "vashim: patched=%d base=%p site=%p %s -> %s "
-            "(forced device-id 0x73ff, class 10)\n",
-            ok, (void *)base, (void *)site, orig_hex, new_hex);
+            "(forced device-id 0x%04x, class %d)\n",
+            ok, (void *)base, (void *)site, orig_hex, new_hex,
+            (unsigned)((uint32_t)VASHIM_FORCE_ID & 0xffffU), (int)VASHIM_CLASS_ID);
 }
 
 __attribute__((constructor))
